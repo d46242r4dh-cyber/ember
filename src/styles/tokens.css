@@ -1,0 +1,149 @@
+/*
+ * Ember design tokens.
+ *
+ * The visual idea: the app is one long nutrition label. Black ink on white
+ * paper, structure carried by rules of three weights (thick / mid / hairline)
+ * instead of cards and shadows, heavy condensed numerals, square corners.
+ * Colour is reserved for meaning: the three macros, energy burned (ember),
+ * and status.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* surfaces and ink */
+  --paper: #ffffff;
+  --ink: #000000;
+  --ink-2: #4a4a4a;
+  --ink-3: #737373;
+  --line: #000000;
+  --line-soft: #dcdcdc;
+  --fill-soft: #f1f1f1;
+  --fill-press: #e4e4e4;
+  --on-ink: #ffffff;
+  --scrim: rgba(0, 0, 0, 0.55);
+
+  /* meaning */
+  --ember: #ff4f1a;
+  --on-ember: #000000;
+  --protein: #ec4647;
+  --carbs: #f2a600;
+  --fat: #257de0;
+
+  --good: #0aac23;
+  --good-text: #006c10;
+  --warn: #fbb315;
+  --serious: #f18a59;
+  --critical: #dc3c3d;
+  --critical-text: #b3261e;
+
+  /* one-hue ramps for ordered data, light to dark */
+  --sleep-1: #b6d5f8;
+  --sleep-2: #6aabf1;
+  --sleep-3: #257de0;
+  --sleep-4: #0f4a96;
+  --zone-1: #cfcfcf;
+  --zone-2: #ffc7ad;
+  --zone-3: #ff9466;
+  --zone-4: #f4511e;
+  --zone-5: #a8300b;
+
+  /* type */
+  --font: 'Archivo Variable', 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --fs-micro: 0.75rem;
+  --fs-small: 0.875rem;
+  --fs-body: 1rem;
+  --fs-lead: 1.125rem;
+  --fs-h3: 1.3125rem;
+  --fs-h2: 1.75rem;
+  --fs-h1: 2.25rem;
+  --fs-display: clamp(4rem, 23vw, 6.25rem);
+
+  /* rules */
+  --rule-hair: 1px;
+  --rule-mid: 4px;
+  --rule-thick: 10px;
+
+  /* space */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s7: 32px;
+  --s8: 40px;
+  --s9: 56px;
+
+  --gutter: 16px;
+  --radius: 2px;
+  --tap: 48px;
+  --tabbar-h: 58px;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme='light'])) {
+    color-scheme: dark;
+    --paper: #000000;
+    --ink: #ffffff;
+    --ink-2: #b8b8b8;
+    --ink-3: #8c8c8c;
+    --line: #ffffff;
+    --line-soft: #2e2e2e;
+    --fill-soft: #1a1a1a;
+    --fill-press: #2a2a2a;
+    --on-ink: #000000;
+    --scrim: rgba(0, 0, 0, 0.7);
+    --ember: #ff5a26;
+    --protein: #e5484d;
+    --carbs: #d28e05;
+    --fat: #338ced;
+    --good-text: #3fcf57;
+    --critical-text: #ff7a7b;
+    --sleep-1: #0f4a96;
+    --sleep-2: #1b64be;
+    --sleep-3: #338ced;
+    --sleep-4: #9dc8f7;
+    --zone-1: #4a4a4a;
+    --zone-2: #7a2f14;
+    --zone-3: #b8451c;
+    --zone-4: #f4511e;
+    --zone-5: #ffa07a;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #000000;
+  --ink: #ffffff;
+  --ink-2: #b8b8b8;
+  --ink-3: #8c8c8c;
+  --line: #ffffff;
+  --line-soft: #2e2e2e;
+  --fill-soft: #1a1a1a;
+  --fill-press: #2a2a2a;
+  --on-ink: #000000;
+  --scrim: rgba(0, 0, 0, 0.7);
+  --ember: #ff5a26;
+  --protein: #e5484d;
+  --carbs: #d28e05;
+  --fat: #338ced;
+  --good-text: #3fcf57;
+  --critical-text: #ff7a7b;
+  --sleep-1: #0f4a96;
+  --sleep-2: #1b64be;
+  --sleep-3: #338ced;
+  --sleep-4: #9dc8f7;
+  --zone-1: #4a4a4a;
+  --zone-2: #7a2f14;
+  --zone-3: #b8451c;
+  --zone-4: #f4511e;
+  --zone-5: #ffa07a;
+}
