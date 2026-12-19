@@ -292,11 +292,22 @@ export interface ToggleProps {
   checked: boolean
   onChange: (checked: boolean) => void
   disabled?: boolean
+  /** The id of a line that says more, such as why the switch cannot be used now. */
+  'aria-describedby'?: string
 }
 
-export function Toggle({ label, checked, onChange, disabled }: ToggleProps) {
+export function Toggle({ label, checked, onChange, disabled, 'aria-describedby': describedBy }: ToggleProps) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} className="toggle" disabled={disabled} onClick={() => onChange(!checked)} />
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      aria-describedby={describedBy}
+      className="toggle"
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    />
   )
 }
 

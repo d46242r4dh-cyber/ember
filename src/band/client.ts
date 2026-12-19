@@ -7,16 +7,22 @@
  * Nothing leaves this file for the band except frames built by commands.ts, and every frame is
  * checked against the allowlist once more on its way out.
  */
+import { toISODate } from '@/lib/dates'
 import { ingestSamples, recomputeHealth } from '@/lib/health/store'
-import type { BandDevice, BandSample, ISODate } from '@/lib/types'
+import type { BandSample, ISODate } from '@/lib/types'
 import { bytesToHex } from './bytes'
+import { CHECK_LIVE_MS, buildBandCheck, newCheckFacts } from './check'
+import type { BandCheck, CheckFacts } from './check'
 import {
   CommandRefusedError,
-  DO_NOT_SEND,
   GEN5_HELLO_SEQ,
   abortHistory,
   ackHistory,
+  armAlarm,
   buildCommand,
+  clearAlarm as clearAlarmFrame,
+  doNotSend,
+  framedBodyProblem,
   getBatteryLevel,
   getClock,
   getDataRange,
@@ -25,22 +31,28 @@ import {
   reportVersion,
   safeCommand,
   setClock,
+  readAlarm,
   setRealtimeHr,
   startHistory,
+  testBuzz as testBuzzFrame,
 } from './commands'
 import type { BuiltCommand, ClockOptions } from './commands'
 import { Cmd, PacketType, commandName } from './constants'
 import type { WhoopGeneration } from './constants'
+import { SHARE_LOG, downloadEnding } from './endings'
 import { Deframer, decodeFrame } from './framing'
 import type { Frame, FrameProblem } from './framing'
 import { heartRateSample, hrsRrUnit, parseBatteryLevel, parseDeviceInfoString, parseHeartRateMeasurement } from './hrs'
 import { BandLog, bandLog } from './log'
-import { clockOffsetFor, parseFrame } from './parse'
-import type { BandTime, DataRangeReply, HistoryEndMeta, ParseOptions, ParsedMetadata, ParsedResponse } from './parse'
+import type { EntryOptions } from './log'
+import { MAX_ALARM_LEAD_MS, MIN_ALARM_LEAD_MS, deviceZone, nextWakeInstant, wakeTimeText, wakeWords } from './alarmtime'
+import type { TimeZoneLike } from './alarmtime'
+import { ALARM_DETAIL_TIME_NOT_AHEAD, alarmClearConfirmed, alarmDetailWords, alarmReadMatches, alarmSetAccepted, buzzReplyKind, clockOffsetFor, parseFrame } from './parse'
+import type { AlarmEventInfo, BandTime, DataRangeReply, HistoryEndMeta, ParseOptions, ParsedEvent, ParsedMetadata, ParsedResponse } from './parse'
 import { PROFILES } from './profiles'
 import * as bandStore from './store'
 import { MinuteBatcher, cleanSample, decodeHistoryFrames } from './store'
-import type { IngestFn, RecomputeFn } from './store'
+import type { BandDeviceRecord, IngestFn, RecomputeFn } from './store'
 import { patientTimeout } from './timers'
 import type { PatientTimer } from './timers'
 import { SIM_DEVICE_ID, TransportError, mapGattError, notOwnerError, refusedWithoutTap } from './transport'
@@ -110,7 +122,29 @@ export interface SyncProgress {
   waitedMs: number
   /** How many times the band was asked for history in the current round, at most 3 (the start watchdog asks again). */
   requests: number
+  /**
+   * Set when the download has ended and the health numbers worked out from it finished last
+   * night's sleep (the recompute stored a finished night for today that was not there before).
+   */
+  nightReady: boolean
+  /** True for a download Ember started by itself after connecting (automatic sync); false for one the person started. */
+  automatic: boolean
 }
+
+/**
+ * What this client is doing with the band that must not be cut short; app updates wait for it
+ * (src/app/work.ts). Each is true from its start to its end, whichever way it ends.
+ */
+export interface BandWork {
+  /** A download runs: from the tap (or the automatic start), through its waits for the band, to its last save. Also while it waits for an alarm command to end. */
+  download: boolean
+  /** An alarm or buzz command waits for the band's answer. */
+  alarm: boolean
+  /** The band check of this connection still collects (the handshake, then until live heart rate arrives or 15 s have passed). */
+  check: boolean
+}
+
+const NO_WORK: BandWork = { download: false, alarm: false, check: false }
 
 /**
  * How a download ended. 'handed-over': another Ember tab took the band; this page stopped at
@@ -148,6 +182,8 @@ export interface SyncResult {
 export interface SyncOptions {
   /** Receive and store one batch, then stop without acknowledging: the band keeps everything (PROTOCOL.md 5.3, open question 4). */
   dryRun?: boolean
+  /** Ember started this download by itself after connecting (automatic sync). It runs like any other; the log, the progress and the device record say so. */
+  automatic?: boolean
 }
 
 /**
@@ -179,7 +215,7 @@ export interface ConnectFailure {
 
 export interface BandEvents {
   state: { state: BandState; error: string | null; mode: BandMode | null; notice: string | null }
-  device: BandDevice
+  device: BandDeviceRecord
   live: LiveReading
   battery: { percent: number; charging: boolean | null }
   sync: SyncProgress
@@ -190,6 +226,84 @@ export interface BandEvents {
    * downloading): only then is a quiet automatic reconnect worth trying.
    */
   linkLost: { working: boolean; syncing: boolean }
+  /** An alarm or buzz event from the band (56, 57, 58, 59, 60, 100), live or inside a download. */
+  alarm: AlarmEventNotice
+  /** What this client is doing with the band changed (BandWork). */
+  work: BandWork
+  /** The band check of this connection changed; null when a new connection starts. */
+  check: BandCheck | null
+}
+
+/** An alarm or buzz event from the band, with when it happened by the band's clock (PROTOCOL.md 3.11). */
+export interface AlarmEventNotice extends AlarmEventInfo {
+  /** The band's time stamp, unix seconds. The band clock was checked against this device when it connected. */
+  bandUnix: number
+  /** False when the band's time stamp is not believable (a lost clock). */
+  plausible: boolean
+  /** True when it came inside a history download: the band kept it from earlier. False when it came live. */
+  stored: boolean
+  /** When Ember received it, epoch ms. */
+  at: number
+}
+
+/**
+ * How setAlarm() ended (PROTOCOL.md 3.11). Screens branch on this, never on the sentence.
+ * 'confirmed': the band accepted the alarm and reported exactly that time when read back.
+ * 'accepted': the band accepted it, but reading it back did not show that time (or got no answer).
+ * 'refused': the band said no; `detail` holds its reason code.
+ * 'unknown': no answer within 10 s, or the link was lost: never taken as accepted.
+ * 'unsupported': not a WHOOP 5.0 (a WHOOP 4.0 has no alarm in Ember).
+ * 'blocked': Ember sent nothing; the sentence says why and what to do.
+ */
+export type AlarmSetOutcome = 'confirmed' | 'accepted' | 'refused' | 'unknown' | 'unsupported' | 'blocked'
+
+export interface AlarmSetResult {
+  outcome: AlarmSetOutcome
+  /** The wake instant Ember sent, unix seconds (UTC); null when nothing was sent. */
+  wakeUnix: number | null
+  /** The band's reason code when it refused (10: the time was not later than its clock; 11: bad slot); null otherwise. */
+  detail: number | null
+  /** A plain sentence for the screen. */
+  message: string
+  /** When it ended, epoch ms. */
+  at: number
+}
+
+/**
+ * How clearAlarm() ended. 'cleared': the band confirmed it. 'not-confirmed': no confirmation, so
+ * the alarm may still go off. 'unsupported' and 'blocked' as for setAlarm().
+ */
+export type AlarmClearOutcome = 'cleared' | 'not-confirmed' | 'unsupported' | 'blocked'
+
+export interface AlarmClearResult {
+  outcome: AlarmClearOutcome
+  message: string
+  at: number
+}
+
+/**
+ * How testBuzz() ended. 'played': the band's final reply said the buzz played. 'sent': written,
+ * but the band did not confirm the buzz. 'blocked': Ember sent nothing (not connected, near the
+ * alarm time, battery below 20 %, and the other rules of setAlarm()). 'unsupported': not a WHOOP 5.0.
+ */
+export type BuzzOutcome = 'played' | 'sent' | 'unsupported' | 'blocked'
+
+export interface BuzzResult {
+  outcome: BuzzOutcome
+  message: string
+  at: number
+}
+
+export interface SetAlarmOptions {
+  /** The search for the next wake time starts here (epoch ms) instead of now; never earlier than now. */
+  notBefore?: number
+  /** The time zone the wake time is in; this device's by default. */
+  zone?: TimeZoneLike
+}
+
+export interface TestBuzzOptions {
+  /** An alarm the caller knows is armed (unix seconds): no buzz within 10 minutes of it. */
+  alarmAt?: number | null
 }
 
 /**
@@ -328,7 +442,19 @@ export interface BandTimings {
   maxRequests: number
   /** The last of those requests is sent no earlier than this after the first, so it falls after any earlier transfer's end. */
   lastRequestAfterMs: number
+  /** Reply to an alarm command (66, 67, 69); one write, never retried. Default 10 s. */
+  alarmReplyMs?: number
+  /** Final reply to the test buzz (19), counted from the write; a PENDING reply before it is interim. Default 15 s. */
+  buzzReplyMs?: number
+  /** An alarm command is sent only when no history frame has arrived for this long. Default 5 s. */
+  alarmQuietMs?: number
+  /** The band check waits this long after the handshake for live heart rate to arrive. Default 15 s (CHECK_LIVE_MS). */
+  checkLiveMs?: number
 }
+
+const DEFAULT_ALARM_REPLY_MS = 10_000
+const DEFAULT_BUZZ_REPLY_MS = 15_000
+const DEFAULT_ALARM_QUIET_MS = 5000
 
 export const DEFAULT_TIMINGS: BandTimings = {
   replyMs: 5000,
@@ -348,6 +474,9 @@ export const DEFAULT_TIMINGS: BandTimings = {
   quietRetryMs: 1500,
   maxRequests: 3,
   lastRequestAfterMs: 15_000,
+  alarmReplyMs: DEFAULT_ALARM_REPLY_MS,
+  buzzReplyMs: DEFAULT_BUZZ_REPLY_MS,
+  alarmQuietMs: DEFAULT_ALARM_QUIET_MS,
 }
 
 /** The storage functions the client uses; replaceable in tests. */
@@ -384,8 +513,6 @@ export const LIVE_SERIES_MS = 5 * 60_000
 /** Raw frames stored as 'probe' per connection are capped at this many bytes. */
 const PROBE_CAP_BYTES = 2_000_000
 const MAX_ROUNDS = 2000
-const SHARE_LOG = 'The connection is being recorded: open the diagnostics log on this screen and share it to get help.'
-
 const TRY_AGAIN =
   'Quit the official WHOOP app completely (it holds the band even in the background), hold the band close to this device, switch Bluetooth off and on, and connect again. If the band has been lying unused, put it on its charger for a minute first.'
 
@@ -398,15 +525,18 @@ const VIA_WORDS: Readonly<Record<ConnectVia, string>> = {
 
 /**
  * Throws unless `bytes` is one COMMAND frame whose opcode is on SAFE_COMMANDS for the
- * generation. The last check before any write to the band's command channel.
+ * generation and whose body is exactly the shape the allowlist names (followed only by the
+ * envelope's zero padding). The last check before any write to the band's command channel.
  */
 export function assertSafeFrame(generation: WhoopGeneration, bytes: Uint8Array): void {
   const decoded = decodeFrame(generation, bytes)
   if (!decoded.ok) throw new CommandRefusedError(generation, -1, `not a valid frame (${decoded.reason})`)
   const frame = decoded.frame
   if (frame.type !== PacketType.COMMAND) throw new CommandRefusedError(generation, frame.cmd, 'only COMMAND frames may be written')
-  if (DO_NOT_SEND.some((entry) => entry.cmd === frame.cmd)) throw new CommandRefusedError(generation, frame.cmd, 'on the do-not-send list')
+  if (doNotSend(generation, frame.cmd)) throw new CommandRefusedError(generation, frame.cmd, 'on the do-not-send list')
   if (!safeCommand(generation, frame.cmd)) throw new CommandRefusedError(generation, frame.cmd, 'not on the allowlist for this generation')
+  const problem = framedBodyProblem(generation, frame.cmd, frame.data)
+  if (problem) throw new CommandRefusedError(generation, frame.cmd, problem)
 }
 
 class ReplyTimeout extends Error {
@@ -430,6 +560,8 @@ interface Waiter {
   reject: (error: Error) => void
   /** Null until armed: the reply timer starts once the command has been written. */
   timer: PatientTimer | null
+  /** Alarm and buzz commands only: hears a PENDING reply (interim) and the bytes of every reply, for the log. */
+  heard?: (reply: ParsedResponse, bytes: Uint8Array) => void
 }
 
 /** A reply being waited for; its timer starts with arm(), after the write has gone out (h-sync-review.md 4.10). */
@@ -507,9 +639,15 @@ interface SyncSession {
   unknownRecords: number
   untimedRecords: number
   lastRecordUnix: number
+  /** Started by Ember after connecting (automatic sync). */
+  automatic: boolean
+  /** The page was hidden at some time during this download (setPageVisible). */
+  pageHidden: boolean
+  /** The browser refused to keep the screen on during this download (noteWakeLock). */
+  wakeLockRefused: boolean
 }
 
-const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null, wait: null, waitedMs: 0, requests: 0 }
+const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null, wait: null, waitedMs: 0, requests: 0, nightReady: false, automatic: false }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -519,12 +657,115 @@ function sleep(ms: number): Promise<void> {
 const LIVE_LOG_EVERY_MS = 60_000
 /** History records written to the log in full, at the start of a connection, when the detailed log is on. */
 const RECORDS_LOGGED = 3
+/**
+ * A line that belongs to a download's flow (a batch, an acknowledgement and its reply): log.ts
+ * keeps these apart, so a download of many hours never pushes the connection's notes out.
+ */
+const TRAFFIC: EntryOptions = { traffic: true }
+/** Frames Ember cannot decode that are noted with the connection's notes; later ones during a download go with its traffic. */
+const UNKNOWN_NOTED = 5
 /** Bytes of a data-channel notification shown in the log when the deframer could not use it and the detailed log is off: the header, no readings. */
 const DATA_HEAD_BYTES = 8
 /** The same for any other channel: enough for the packet type and command, not for an identifier further in. */
 const UNREAD_HEAD_BYTES = 16
 /** Beats from the standard heart-rate service this recent mean the band is already streaming heart rate on its own. */
 const STANDARD_BEATS_FRESH_MS = 10_000
+
+/** Opcodes that only setAlarm(), clearAlarm() and testBuzz() send. */
+const ALARM_OPCODES: ReadonlySet<number> = new Set([Cmd.SET_ALARM_TIME, Cmd.GET_ALARM_TIME, Cmd.DISABLE_ALARM, Cmd.RUN_HAPTIC_PATTERN_MAVERICK])
+
+/** The test buzz is refused below this battery level, percent. */
+export const BUZZ_MIN_BATTERY = 20
+/** The test buzz is refused this close (before or after) to an armed alarm: a running buzz can swallow the alarm. */
+export const BUZZ_ALARM_GAP_MS = 10 * 60_000
+
+/** Said with every alarm the band accepted. Never stronger (PROTOCOL.md 3.11). */
+export const ALARM_CAVEAT = "Alarms on WHOOP 5.0 are experimental: Ember can't promise it will vibrate or wake you, so keep a phone alarm."
+/** What the band does if its alarm goes off, and how to stop it. */
+export const ALARM_STOP_HINT = 'If it goes off, it vibrates for up to about 30 seconds. Double-tap the band to stop it.'
+/** Why a WHOOP 4.0 gets no alarm. */
+export const ALARM_UNSUPPORTED_WHOOP4 = "Ember's band alarm works only with a WHOOP 5.0. A WHOOP 4.0 is not supported."
+/** Why a standard heart-rate strap gets no alarm. */
+export const ALARM_UNSUPPORTED_OTHER = 'This heart-rate strap has no alarm that Ember can use.'
+/** What setting the alarm needs first. */
+export const ALARM_NEEDS_CONNECTION = 'Connect to the band to set its alarm.'
+/** Advice for the alarm screen: the official app clears the band's alarm on its own (PROTOCOL.md 3.11). */
+export const ALARM_OFFICIAL_APP_HINT = 'Opening the official WHOOP app may cancel this alarm.'
+
+type AlarmAction = 'set' | 'clear' | 'buzz' | 'read'
+
+/** Words for each alarm action in the sentences that say why Ember sent nothing. */
+const ALARM_ACTION: Readonly<Record<AlarmAction, { connect: string; then: string }>> = {
+  set: { connect: ALARM_NEEDS_CONNECTION, then: 'set the alarm' },
+  clear: { connect: 'Connect to the band to clear its alarm.', then: 'clear the alarm' },
+  buzz: { connect: 'Connect to the band to test its buzz.', then: 'test the buzz' },
+  read: { connect: 'Connect to the band to read its alarm.', then: 'try again' },
+}
+
+/**
+ * How to connect again while the band is still connected, then do `next`. The band screen shows
+ * no Reconnect button while connected, only Disconnect under Advanced. After Disconnect it offers
+ * whichever button connects again (Reconnect, or Connect where this browser can only find the
+ * band through its chooser), so the sentence names no button for that step.
+ */
+function reconnectThen(next: string): string {
+  return `Open Advanced, tap Disconnect, connect again, and then ${next}.`
+}
+
+/**
+ * Why the alarm or the test buzz waits for a band clock that is right (the clock gate, PROTOCOL.md
+ * 3.11), as found on this connection: off and would not take the time, a phone clock too wrong to
+ * copy, or not read. A clock that would not take the time may well refuse it again on the next
+ * connection, so that sentence does not send the person to reconnect for the alarm.
+ */
+function clockGateWords(action: 'set' | 'buzz', gate: 'off' | 'phone-wrong' | 'not-read'): string {
+  const set = action === 'set'
+  switch (gate) {
+    case 'off':
+      return set
+        ? "The band's clock isn't right, and the band didn't take the time from this device, so Ember didn't set the alarm. Keep a phone alarm."
+        : "The band's clock isn't right, and the band didn't take the time from this device, so Ember won't buzz the band. Ember tries to set the band's clock each time it connects."
+    case 'phone-wrong':
+      return `The clock of this device looks wrong, so Ember ${set ? "didn't set the alarm" : "won't buzz the band"}. Correct the date and time of this device. ${reconnectThen(ALARM_ACTION[action].then)}`
+    case 'not-read':
+      return `Ember couldn't check the band's clock on this connection, so it ${set ? "didn't set the alarm" : "won't buzz the band"}. ${reconnectThen(ALARM_ACTION[action].then)}`
+  }
+}
+
+/** The band's alarm and buzz events, for the log. */
+const ALARM_EVENT_WORDS: Readonly<Record<AlarmEventInfo['kind'], string>> = {
+  'alarm-set': 'the band stored an alarm (56)',
+  'alarm-ran': "the band's alarm ran (57)",
+  'app-alarm-ran': 'an alarm started by an app ran (58)',
+  'alarm-cleared': 'the band cleared its alarm (59)',
+  'buzz-started': 'a buzz started (60)',
+  'buzz-ended': 'a buzz ended (100)',
+}
+
+/** The answer to one alarm command: the final reply, none (timeout or link lost), or nothing sent. */
+type AlarmAnswer = { kind: 'answer'; reply: ParsedResponse } | { kind: 'no-answer'; linkLost: boolean } | { kind: 'not-sent'; message: string }
+
+/**
+ * A frame that is part of a history transfer, whoever asked for it: records and metadata on any
+ * channel, and events or console text on the data channel (where they come inside a batch).
+ */
+function isHistoryFrame(role: TransportRole, frame: Frame): boolean {
+  switch (frame.type) {
+    case PacketType.HISTORICAL_DATA:
+    case PacketType.METADATA:
+    case PacketType.PUFFIN_METADATA:
+      return true
+    case PacketType.EVENT:
+    case PacketType.CONSOLE_LOGS:
+      return role === 'data'
+    default:
+      return false
+  }
+}
+
+function isoOf(unixSeconds: number): string {
+  return new Date(unixSeconds * 1000).toISOString().replace('.000Z', 'Z')
+}
 
 /** What a deframer problem on the data characteristic means for the batch being received. */
 function lossWords(problem: FrameProblem): string {
@@ -583,6 +824,9 @@ export class BandClient {
     battery: new Set(),
     sync: new Set(),
     linkLost: new Set(),
+    alarm: new Set(),
+    work: new Set(),
+    check: new Set(),
   }
   private transport: Transport | null = null
   private lastTransport: Transport | null = null
@@ -593,7 +837,9 @@ export class BandClient {
   private currentError: string | null = null
   private currentMode: BandMode | null = null
   private currentNotice: string | null = null
-  private currentDevice: BandDevice | null = null
+  private currentDevice: BandDeviceRecord | null = null
+  /** The firmware the band reported on this connection, for log lines (the device record is saved asynchronously). */
+  private connectionFirmware: string | null = null
   private batteryPct: number | null = null
   private liveReading: LiveReading | null = null
   private series: { t: number; hr: number }[] = []
@@ -617,6 +863,8 @@ export class BandClient {
   private historyLogged = 0
   /** History records that arrived outside a download on this connection (another app's or an earlier transfer's). */
   private outsideRecords = 0
+  /** Frames Ember could not decode on this connection. */
+  private unknownNoted = 0
   private failure: ConnectFailure | null = null
   private probeFrames: Uint8Array[] = []
   private probeBytes = 0
@@ -644,6 +892,35 @@ export class BandClient {
   private keepAliveChoice: string | null = null
   /** History record versions already logged on this connection. */
   private versionsLogged = new Set<number>()
+  /** The alarm or buzz command running now; a download waits for it, the keep-alive skips, and another alarm command is refused. */
+  private alarmOp: Promise<unknown> | null = null
+  /** A download asked for while an alarm command ran: it starts when that command has ended. */
+  private syncAfterAlarm: Promise<SyncResult> | null = null
+  /** When (monotonic ms) the last history frame arrived on this connection: an alarm command waits until it is alarmQuietMs old. */
+  private lastHistoryFrameAt = -Infinity
+  /**
+   * The band clock on this connection, for the alarm's clock gate: 'right' read and within
+   * CLOCK_TOLERANCE_SECONDS of this device (as it was, or once Ember set it); 'off' read, and
+   * still off after Ember set it; 'phone-wrong' this device's own clock looked wrong, so Ember did
+   * not copy it to the band; 'not-read' not read on this connection.
+   */
+  private clockGate: 'right' | 'off' | 'phone-wrong' | 'not-read' = 'not-read'
+  /** The wake instant (unix s) of the last alarm this client sent that the band did not refuse; null after a confirmed clear. */
+  private armedUnix: number | null = null
+  /** What this client is doing with the band, as last announced with a 'work' event. */
+  private workNow: BandWork = NO_WORK
+  /** What the band check of this connection has learned; null before a WHOOP handshake started on this connection. */
+  private checkFacts: CheckFacts | null = null
+  /** The band check as last built and announced; null when there is none for this connection. */
+  private checkNow: BandCheck | null = null
+  /** True while the band check still collects. */
+  private checkRunning = false
+  /** Ends the band check's wait for live heart rate. */
+  private checkTimer: ReturnType<typeof setTimeout> | undefined
+  /** Whether this page is visible, as the controller last said (setPageVisible). */
+  private pageVisible = true
+  /** Live heart rate was switched on by this connection's handshake: the check waits for it. */
+  private checkLiveAsked = false
 
   constructor(deps: Partial<BandClientDeps> = {}) {
     this.deps = {
@@ -686,8 +963,22 @@ export class BandClient {
     return this.currentNotice
   }
 
-  get device(): BandDevice | null {
+  get device(): BandDeviceRecord | null {
     return this.currentDevice
+  }
+
+  /** What this client is doing with the band right now; a change is announced with a 'work' event. */
+  get work(): BandWork {
+    return this.workNow
+  }
+
+  /**
+   * The band check of this connection (or the last one), from what its handshake learned; null
+   * before the first WHOOP handshake and while a new connection opens. A change is announced
+   * with a 'check' event.
+   */
+  get check(): BandCheck | null {
+    return this.checkNow
   }
 
   get battery(): number | null {
@@ -770,8 +1061,8 @@ export class BandClient {
     this.emitState()
   }
 
-  private note(text: string): void {
-    this.deps.log.note(text, this.deps.now())
+  private note(text: string, options?: EntryOptions): void {
+    this.deps.log.note(text, this.deps.now(), options)
   }
 
   private setProgress(patch: Partial<SyncProgress>): void {
@@ -785,7 +1076,14 @@ export class BandClient {
 
   // -------------------------------------------------------------- device record
 
-  private updateDevice(patch: Partial<Omit<BandDevice, 'id'>>): void {
+  private learnFirmware(text: string): void {
+    this.connectionFirmware = text
+    if (this.checkFacts && this.checkRunning) this.checkFacts.firmware = text
+    this.deps.log.setContext({ firmware: text })
+    this.updateDevice({ firmware: text })
+  }
+
+  private updateDevice(patch: Partial<Omit<BandDeviceRecord, 'id'>>): void {
     const transport = this.transport ?? this.lastTransport
     if (!transport) return
     const id = transport.id
@@ -795,6 +1093,13 @@ export class BandClient {
         if ((this.transport ?? this.lastTransport)?.id !== id) return
         this.currentDevice = device
         this.emit('device', device)
+        // The check's Last download row follows the record.
+        const facts = this.checkFacts
+        const last = device.lastDownload ?? null
+        if (facts && (last?.at !== facts.lastDownload?.at || last?.outcome !== facts.lastDownload?.outcome)) {
+          facts.lastDownload = last
+          this.publishCheck()
+        }
       })
       .catch((error: unknown) => this.note(`could not save the device record: ${detailOf(error)}`))
   }
@@ -802,11 +1107,115 @@ export class BandClient {
   private setBattery(percent: number | null | undefined, charging: boolean | null, source: string): void {
     const value = percentOf(percent ?? undefined)
     if (value === null) return
+    if (source === 'standard battery service' && this.checkFacts) this.checkFacts.serviceBattery = value
     this.note(`battery ${value} % (${source})`)
     if (value === this.batteryPct) return
     this.batteryPct = value
     this.emit('battery', { percent: value, charging })
     this.updateDevice({ batteryPct: value })
+  }
+
+  // -------------------------------------------------------------- band work and the band check
+
+  /** Announces what this client is doing with the band (BandWork), when that changed. */
+  private noteWork(): void {
+    const next: BandWork = {
+      download: this.syncing !== null || this.syncAfterAlarm !== null,
+      alarm: this.alarmOp !== null,
+      check: this.checkRunning,
+    }
+    const was = this.workNow
+    if (was.download === next.download && was.alarm === next.alarm && was.check === next.check) return
+    this.workNow = next
+    this.emit('work', next)
+  }
+
+  /**
+   * Whether this page is visible, for the end-of-download sentence: a download during which the
+   * page was hidden says so when it ends badly. The controller calls it on every change.
+   */
+  setPageVisible(visible: boolean): void {
+    this.pageVisible = visible
+    if (!visible && this.session) this.session.pageHidden = true
+  }
+
+  /** The browser refused to keep the screen on (the controller asks during a download), for the end-of-download sentence. */
+  noteWakeLockRefused(): void {
+    if (this.session) this.session.wakeLockRefused = true
+  }
+
+  /** A WHOOP handshake begins: the band check of this connection starts collecting. */
+  private startCheck(wire: WhoopGeneration): void {
+    this.stopCheckTimer()
+    this.checkLiveAsked = false
+    this.checkFacts = newCheckFacts(this.deps.now(), wire, this.currentDevice?.lastDownload ?? null)
+    this.checkFacts.firmware = this.connectionFirmware
+    this.checkRunning = true
+    this.publishCheck()
+    this.noteWork()
+  }
+
+  private stopCheckTimer(): void {
+    if (this.checkTimer !== undefined) clearTimeout(this.checkTimer)
+    this.checkTimer = undefined
+  }
+
+  /** Rebuilds the check from what it has learned and announces it. */
+  private publishCheck(): void {
+    const facts = this.checkFacts
+    if (!facts) return
+    this.checkNow = buildBandCheck(facts, this.deps.now(), this.checkRunning)
+    this.emit('check', this.checkNow)
+  }
+
+  /** Live heart rate arrived (the band's own packets or the standard service). */
+  private liveArrived(): void {
+    const facts = this.checkFacts
+    if (!facts || !this.checkRunning || facts.live === 'arriving') return
+    facts.live = 'arriving'
+    // Waiting for it after the handshake: the check is complete.
+    if (this.checkTimer !== undefined) this.finishCheck()
+  }
+
+  /**
+   * The handshake reached 'ready': the check waits for live heart rate when it was switched on
+   * and has not arrived yet (checkLiveMs at most), and is complete otherwise.
+   */
+  private checkHandshakeDone(epoch: number): void {
+    const facts = this.checkFacts
+    if (!facts || !this.checkRunning) return
+    // The handshake's commands were answered.
+    facts.commands = 'working'
+    if (facts.live === 'arriving' || !this.checkLiveAsked) {
+      this.finishCheck()
+      return
+    }
+    this.publishCheck()
+    this.checkTimer = setTimeout(() => {
+      this.checkTimer = undefined
+      if (epoch !== this.epoch || this.checkFacts !== facts) return
+      if (facts.live !== 'arriving') facts.live = 'silent'
+      this.finishCheck()
+    }, this.deps.timings.checkLiveMs ?? CHECK_LIVE_MS)
+  }
+
+  /**
+   * The check has learned what this connection can tell (or the connection ended first): one
+   * log line, pinned into the log export's header as well, since a long download pushes the
+   * handshake out of the log.
+   */
+  private finishCheck(): void {
+    const facts = this.checkFacts
+    if (!facts || !this.checkRunning) return
+    this.stopCheckTimer()
+    this.checkRunning = false
+    this.publishCheck()
+    const line = this.checkNow?.line
+    if (line) {
+      this.note(line)
+      this.deps.log.setContext({ check: line })
+    }
+    this.noteWork()
   }
 
   // -------------------------------------------------------------- connecting
@@ -855,6 +1264,7 @@ export class BandClient {
     this.liveLoggedAt = -Infinity
     this.historyLogged = 0
     this.outsideRecords = 0
+    this.unknownNoted = 0
     this.probeBytes = 0
     this.versionsLogged.clear()
     this.keepAliveChoice = null
@@ -862,6 +1272,16 @@ export class BandClient {
     this.lastStandardBeatAt = -Infinity
     this.handshakeWaitedMs = 0
     this.handshakeWaiting = null
+    this.lastHistoryFrameAt = -Infinity
+    this.clockGate = 'not-read'
+    this.connectionFirmware = null
+    // The check of an earlier connection is finished (and logged) if it was not, and is no longer shown.
+    this.finishCheck()
+    this.checkFacts = null
+    if (this.checkNow) {
+      this.checkNow = null
+      this.emit('check', null)
+    }
     const via = options.via ?? 'same-page'
     // After a quiet reconnect the screen still shows how the last download ended (it may not have finished).
     if (via !== 'automatic') this.progress = IDLE_PROGRESS
@@ -916,6 +1336,7 @@ export class BandClient {
     // The record is read back before anything else happens, so a screen never shows a connected band without a device.
     await this.deviceWrites
     if (epoch !== this.epoch) return this.currentState
+    if (transport.wire) this.startCheck(transport.wire)
     this.setState('handshaking')
     try {
       if (transport.wire) await this.handshakeBand(transport, transport.wire, options.listenOnly === true, epoch)
@@ -942,6 +1363,7 @@ export class BandClient {
     if (epoch !== this.epoch) return this.currentState
     this.handshakeDoneAt = this.deps.now()
     this.startLiveFlush()
+    this.checkHandshakeDone(epoch)
     this.setState('ready')
     return this.currentState
   }
@@ -975,6 +1397,9 @@ export class BandClient {
         // Nothing but acknowledgements and ABORT may reach a band that is still in a transfer
         // (PROTOCOL.md 5.3, 5.5). The link closes now; the next handshake sets live heart rate again.
         this.note('live heart rate left on: the band may still be in a history transfer, so nothing more is written; the link closes now')
+      } else if (this.alarmOp) {
+        // An alarm command is waiting for its answer: nothing else is written meanwhile, and closing ends it.
+        this.note('live heart rate left on: an alarm command was still waiting for its answer; the link closes now')
       } else {
         try {
           // Leave the band as it was found: live packets off (PROTOCOL.md 5.6).
@@ -1073,6 +1498,8 @@ export class BandClient {
 
   /** Everything that has to happen when a connection ends, however it ends. */
   private async endSession(): Promise<void> {
+    // A check cut short says what it learned; a wait for live heart rate that was cut short is not a finding.
+    this.finishCheck()
     if (this.liveTimer !== undefined) clearInterval(this.liveTimer)
     if (this.keepAliveTimer !== undefined) clearInterval(this.keepAliveTimer)
     if (this.probeTimer !== undefined) clearTimeout(this.probeTimer)
@@ -1123,7 +1550,8 @@ export class BandClient {
     // Nothing is awaited between this check and the write.
     if (transport !== this.transport || !owner.owns(transport)) throw notOwnerError('writing to the band')
     const epoch = this.epoch
-    this.deps.log.frame('tx', 'commandWrite', built.bytes, this.deps.now())
+    // An acknowledgement is part of the download's traffic; every other command is kept with the notes.
+    this.deps.log.frame('tx', 'commandWrite', built.bytes, this.deps.now(), built.cmd === Cmd.HISTORICAL_DATA_RESULT ? TRAFFIC : undefined)
     try {
       // With response, as every working client writes (PROTOCOL.md 1.1).
       await transport.write('commandWrite', built.bytes, true)
@@ -1138,10 +1566,11 @@ export class BandClient {
   }
 
   /** Registers the wait for a reply before its command is written; the timer starts with arm(). */
-  private expect(cmd: number, seq: number, timeoutMs: number): Expected {
+  private expect(cmd: number, seq: number, timeoutMs: number, heard?: Waiter['heard']): Expected {
     let waiter: Waiter | null = null
     const reply = new Promise<ParsedResponse>((resolve, reject) => {
       waiter = { cmd, seq, resolve, reject, timer: null }
+      if (heard) waiter.heard = heard
       this.waiters.push(waiter)
     })
     const arm = (): void => {
@@ -1168,9 +1597,13 @@ export class BandClient {
     this.waiters = this.waiters.filter((w) => !(w.cmd === cmd && w.seq === seq))
   }
 
-  /** Writes a command and waits for its answer (a PENDING reply keeps waiting for the real one). */
-  private async request(built: BuiltCommand, timeoutMs: number): Promise<ParsedResponse> {
-    const expected = this.expect(built.cmd, built.seq, timeoutMs)
+  /**
+   * Writes a command once and waits for its answer (a PENDING reply keeps waiting for the real
+   * one). Never retries: step() does that for the handshake. `heard` (alarm commands) hears every
+   * reply to this command, PENDING included, with its bytes.
+   */
+  private async request(built: BuiltCommand, timeoutMs: number, heard?: Waiter['heard']): Promise<ParsedResponse> {
+    const expected = this.expect(built.cmd, built.seq, timeoutMs, heard)
     expected.reply.catch(() => undefined)
     try {
       await this.writeCommand(built)
@@ -1212,6 +1645,8 @@ export class BandClient {
   async sendCommand(cmd: number, body: readonly number[] = [0x00]): Promise<ParsedResponse | null> {
     const transport = this.transport
     const generation: WhoopGeneration = transport?.wire ?? 'whoop5'
+    // GET_ALARM_TIME is read-only, but every alarm command goes through the alarm methods and their rules.
+    if (ALARM_OPCODES.has(cmd)) throw new CommandRefusedError(generation, cmd, 'alarm and buzz commands are sent only by setAlarm, clearAlarm and testBuzz')
     // Built first: an opcode off the allowlist is refused even with no band connected.
     const built = buildCommand(generation, cmd, nextSeq(this.seq), body)
     if (built.effect !== 'read') throw new CommandRefusedError(generation, cmd, 'only read-only commands may be sent by hand')
@@ -1275,7 +1710,10 @@ export class BandClient {
       if (percent !== null) {
         // A WHOOP 4.0 may report a constant 100 here (PROTOCOL.md 1.2), so a band's own reply is preferred.
         if (useBattery) this.setBattery(percent, null, 'standard battery service')
-        else this.note(`standard battery service reads ${percent} %`)
+        else {
+          this.note(`standard battery service reads ${percent} %`)
+          if (this.checkFacts && this.checkRunning) this.checkFacts.serviceBattery = percent
+        }
       }
     } catch (error) {
       this.note(`read batteryLevel failed: ${detailOf(error)}`)
@@ -1287,10 +1725,7 @@ export class BandClient {
         const text = parseDeviceInfoString(value).slice(0, 40)
         this.note(`${role}: ${text}`)
         if (role === 'modelNumber') this.deps.log.setContext({ model: text })
-        if (role === 'firmwareRevision' && !this.currentDevice?.firmware && !transport.wire) {
-          this.deps.log.setContext({ firmware: text })
-          this.updateDevice({ firmware: text })
-        }
+        if (role === 'firmwareRevision' && !this.currentDevice?.firmware && !transport.wire) this.learnFirmware(text)
       } catch (error) {
         this.note(`read ${role} failed: ${detailOf(error)}`)
       }
@@ -1355,16 +1790,22 @@ export class BandClient {
       throw new TransportError('timeout', 'waiting for the band to answer the first command', `The band connected but did not answer Ember's first question. ${TRY_AGAIN}`)
     }
     const info = helloReply.hello
+    const facts = this.checkFacts
+    if (facts) {
+      // The band answered on its command channel.
+      facts.commands = 'working'
+      if (info) {
+        facts.helloBattery = info.batteryPercent ?? null
+        facts.clockStopped = !info.clock.plausible
+      }
+    }
     if (helloReply.result !== 'success' || !info) {
       this.note(`hello reply: result ${helloReply.result}, ${helloReply.body.length} body bytes, shape not recognised`)
     } else {
       // Never the serial number or the key bytes (PROTOCOL.md 6.6).
       this.note(`hello: firmware ${info.firmware ?? 'not in reply'}, battery ${info.batteryPercent ?? '?'} %, charging ${info.charging}, band clock ${info.clock.plausible ? new Date(info.clock.unix * 1000).toISOString() : 'not set'}, on wrist ${info.wristOn ?? '?'}, heart-rate broadcast ${info.hrBroadcast ?? '?'}`)
       this.helloHrBroadcast = typeof info.hrBroadcast === 'boolean' ? info.hrBroadcast : null
-      if (info.firmware) {
-        this.deps.log.setContext({ firmware: info.firmware })
-        this.updateDevice({ firmware: info.firmware })
-      }
+      if (info.firmware) this.learnFirmware(info.firmware)
       this.setBattery(info.batteryPercent, info.charging, 'hello reply')
     }
     const heart = await this.subscribeStandard(transport)
@@ -1377,10 +1818,7 @@ export class BandClient {
 
     if (wire === 'whoop4') {
       const version = await this.step('firmware version', (seq) => reportVersion(wire, seq))
-      if (version?.version) {
-        this.deps.log.setContext({ firmware: version.version.harvard })
-        this.updateDevice({ firmware: version.version.harvard })
-      }
+      if (version?.version) this.learnFirmware(version.version.harvard)
     }
     await this.syncClock(wire, info?.clock)
     const battery = await this.step('battery level', (seq) => getBatteryLevel(wire, seq))
@@ -1390,6 +1828,10 @@ export class BandClient {
       this.dataRange = range.dataRange
       const d = range.dataRange
       this.note(`data range: ${d.pagesBehind} pages waiting (trim ${d.trimPage}, write ${d.writePage}, capacity ${d.capacityPages}), oldest ${d.oldestUnix ?? 'unknown'}, newest ${d.newestUnix ?? 'unknown'}`)
+      if (this.checkFacts) {
+        this.checkFacts.pagesWaiting = d.pagesBehind
+        this.checkFacts.newestUnix = d.newestUnix ?? null
+      }
     } else {
       this.note(`data range: ${range ? `result ${range.result}, ${range.body.length} body bytes, layout not recognised` : 'no answer'}`)
     }
@@ -1397,6 +1839,9 @@ export class BandClient {
     if (!liveOn || liveOn.result !== 'success') {
       this.note(`live heart rate: ${liveOn ? liveOn.result : 'no answer'}`)
       if (!heart) this.setNotice('The band connected but would not start live heart rate. History may still download; if it does not, share the diagnostics log.')
+      if (this.checkFacts && this.checkFacts.live !== 'arriving') this.checkFacts.live = 'not-on'
+    } else {
+      this.checkLiveAsked = true
     }
     this.currentMode = 'full'
     this.keepAliveTimer = setInterval(() => this.keepAlive(wire), t.keepAliveMs)
@@ -1425,6 +1870,7 @@ export class BandClient {
     if (!this.liveWanted) skip = 'not sent: nothing on a visible screen shows live heart rate'
     else if (this.helloHrBroadcast === true && now - this.lastStandardBeatAt < STANDARD_BEATS_FRESH_MS) skip = 'not sent: the standard heart-rate service is delivering beats'
     else if (this.bandBusy()) skip = 'not sent: the band is busy with a history transfer'
+    else if (this.alarmOp) skip = 'not sent: an alarm command is waiting for its answer'
     const choice = skip ?? `live heart rate re-armed at most every ${Math.round(this.deps.timings.keepAliveMs / 1000)} s while this page shows it`
     if (choice !== this.keepAliveChoice) {
       this.keepAliveChoice = choice
@@ -1459,8 +1905,15 @@ export class BandClient {
     const bandUnix = (time: BandTime) => time.unixRaw + (Number.isFinite(time.subsec) ? time.subsec / 32768 : 0)
     let band = (await read()) ?? fromHello ?? null
     const off = band ? bandUnix(band) - phoneUnix() : null
+    const facts = this.checkFacts
+    if (facts && band) {
+      facts.clockStopped = !band.plausible
+      facts.clockOffsetSeconds = band.plausible ? off : null
+    }
     if (band && band.plausible && off !== null && Math.abs(off) <= CLOCK_TOLERANCE_SECONDS) {
       this.note(`band clock is ${off.toFixed(1)} s from this device: left as it is`)
+      this.clockGate = 'right'
+      if (facts) facts.clockState = 'agrees'
       return
     }
     this.note(band ? `band clock is ${band.plausible ? `${(off ?? 0).toFixed(1)} s off` : 'not set'}: setting it` : 'band clock could not be read: setting it')
@@ -1476,15 +1929,24 @@ export class BandClient {
       // setClock refuses a phone clock outside 2023..2100 rather than write it to the band.
       this.note(`clock not set: ${error.message}`)
       this.setNotice('The clock of this device looks wrong, so Ember did not copy it to the band. Check the date and time of this device.')
+      this.clockGate = 'phone-wrong'
     }
     band = (await read()) ?? band
     if (!band) return
     if (band.plausible && Math.abs(bandUnix(band) - phoneUnix()) <= CLOCK_TOLERANCE_SECONDS) {
       this.note('band clock now agrees with this device')
+      this.clockGate = 'right'
+      if (facts) facts.clockState = 'set'
       return
     }
+    if (this.clockGate !== 'phone-wrong') this.clockGate = 'off'
     // A band that will not take a clock counts from 1970: shift its timestamps instead (PROTOCOL.md 3.4).
+    // A clock that is merely off is not shifted: its records keep the band's times (clockOffsetFor gives 0).
     this.clockOffset = clockOffsetFor(band.unixRaw, phoneUnix())
+    if (facts) {
+      facts.clockState = 'offset'
+      facts.clockShifted = this.clockOffset !== 0
+    }
     this.note(`band clock still ${band.plausible ? 'off' : 'not set'} after setting; decoding with an offset of ${this.clockOffset} s`)
     if (this.clockOffset !== 0) this.setNotice('The band would not take the time from this device. Ember is correcting its timestamps itself; older records may carry wrong times.')
   }
@@ -1493,6 +1955,13 @@ export class BandClient {
   private async handshakeFailed(transport: Transport, error: unknown): Promise<void> {
     this.awaitingHello = false
     this.note(`handshake failed: ${detailOf(error)}`)
+    const facts = this.checkFacts
+    if (facts && error instanceof TransportError) {
+      // What the failure says about the command channel (the pairing wall, or no answer at all).
+      if (error.code === 'security') facts.commands = 'refused'
+      else if (error.code === 'timeout' && facts.commands !== 'working') facts.commands = 'no-reply'
+    }
+    this.finishCheck()
     const open = transport.connected
     let live = false
     if (open && transport.wire) {
@@ -1685,6 +2154,8 @@ export class BandClient {
     const log = this.deps.log
     const session = this.session
     const downloading = this.downloading(session)
+    // Any part of a history transfer, this page's or not: an alarm command waits until the band has been quiet for a while.
+    if (isHistoryFrame(role, frame)) this.lastHistoryFrameAt = this.deps.monotonic()
     // The idle watchdog is re-armed by records, events and console text here, and by metadata
     // further down, where a repeated end of batch can be told apart (it must not keep a dead transfer alive).
     if (downloading && (frame.type === PacketType.HISTORICAL_DATA || frame.type === PacketType.EVENT || frame.type === PacketType.CONSOLE_LOGS)) {
@@ -1715,20 +2186,29 @@ export class BandClient {
         log.summary('rx', role, [frame.bytes], now, `[live packet ${this.realtimeLogged}; one line a minute]`)
       }
       this.lastRealtimeAt = now
+      this.liveArrived()
       const stamped: BandSample = parsed.sample ?? { ts: Math.floor(now / 1000), hr: parsed.hrRaw, rr: parsed.rrRaw }
       this.onLiveSample(cleanSample(stamped, undefined), now)
       return
     }
-    log.frame('rx', role, frame.bytes, now)
+    // What the data channel carries during a download (starts, ends, console text, events) and every
+    // reply to an acknowledgement is the download's traffic; the band saying it is complete is a note.
+    const traffic = (downloading && role === 'data' && !(parsed.kind === 'metadata' && parsed.meta === 'complete')) || (parsed.kind === 'response' && parsed.cmd === Cmd.HISTORICAL_DATA_RESULT)
+    log.frame('rx', role, frame.bytes, now, traffic ? TRAFFIC : undefined)
     // Listening: every frame is kept, except the hello reply with its serial number and key bytes.
     if (this.listening && !(parsed.kind === 'response' && (parsed.cmd === Cmd.GET_HELLO || parsed.cmd === Cmd.GET_HELLO_HARVARD))) this.probe(frame.bytes, false)
 
     switch (parsed.kind) {
       case 'response': {
-        if (parsed.result === 'pending') return
+        if (parsed.result === 'pending') {
+          // Interim: the real answer follows. Only an alarm command's wait hears it (the test buzz answers PENDING first).
+          this.waiters.find((w) => w.heard && w.cmd === parsed.cmd && w.seq === parsed.originSeq)?.heard?.(parsed, frame.bytes)
+          return
+        }
         if (parsed.cmd === Cmd.SEND_HISTORICAL_DATA && parsed.result === 'success' && downloading) session.answers += 1
         const waiter = this.waiters.find((w) => w.cmd === parsed.cmd && w.seq === parsed.originSeq)
         if (!waiter) return
+        waiter.heard?.(parsed, frame.bytes)
         waiter.timer?.cancel()
         this.waiters = this.waiters.filter((w) => w !== waiter)
         waiter.resolve(parsed)
@@ -1736,6 +2216,7 @@ export class BandClient {
       }
       case 'event':
         if (parsed.battery) this.setBattery(parsed.battery.percent, parsed.battery.charging ?? null, 'battery event')
+        if (parsed.alarm) this.onAlarmEvent(parsed, parsed.alarm, role === 'data', now)
         if (downloading && session.batch) this.appendToBatch(session, role, frame)
         return
       case 'metadata':
@@ -1837,7 +2318,9 @@ export class BandClient {
   }
 
   private unknownFrame(frame: Frame, why: string): void {
-    this.note(`frame Ember cannot decode: ${why}`)
+    this.unknownNoted += 1
+    // Every batch of a download can carry one: after the first few of a connection they go with its traffic.
+    this.note(`frame Ember cannot decode: ${why}`, this.unknownNoted > UNKNOWN_NOTED && this.downloading(this.session) ? TRAFFIC : undefined)
     if (!this.session?.batch && !this.listening) this.probe(frame.bytes, false)
     this.setNotice('Your band sent data Ember does not understand yet. Nothing is lost: it is kept on this device, and sharing the diagnostics log from this screen will help to decode it.')
   }
@@ -1879,7 +2362,10 @@ export class BandClient {
       this.deps.log.raw('rx', 'heartRate', chunk, now, measurement ? `standard heart rate ${measurement.hrRaw} bpm, rr ${measurement.rrRaw.join(' ')}, contact ${measurement.contact} [one line a minute]` : 'standard heart rate, too short to read')
     }
     if (!measurement) return
-    if (measurement.hrRaw > 0) this.lastStandardBeatAt = now
+    if (measurement.hrRaw > 0) {
+      this.lastStandardBeatAt = now
+      this.liveArrived()
+    }
     // The band's own live packets are preferred while they flow; the standard service is the fallback.
     if (now - this.lastRealtimeAt < 3000) return
     const sample = heartRateSample(measurement, now / 1000)
@@ -1916,6 +2402,272 @@ export class BandClient {
     }
   }
 
+  // -------------------------------------------------------------- the band's alarm (WHOOP 5.0)
+
+  /** True while an alarm command (set, clear or test buzz) waits for the band's answer. */
+  get alarmBusy(): boolean {
+    return this.alarmOp !== null
+  }
+
+  /**
+   * Resolves once no alarm command waits for the band's answer (at once when none does; at most
+   * 10 to 25 seconds). For the automatic sync and the band check, which send nothing meanwhile.
+   * Never rejects.
+   */
+  alarmSettled(): Promise<void> {
+    const op = this.alarmOp
+    return op ? op.then(() => undefined, () => undefined) : Promise.resolve()
+  }
+
+  /**
+   * How long (ms) an alarm command still has to wait for the band to leave a history transfer:
+   * the band-busy time (this page's and the shared board's) and alarmQuietMs after the last
+   * history frame. 0 when neither holds it up. A download running or waiting is not counted here.
+   */
+  alarmWaitMs(): number {
+    this.readBoard()
+    const mono = this.deps.monotonic()
+    const quietMs = this.deps.timings.alarmQuietMs ?? DEFAULT_ALARM_QUIET_MS
+    return Math.max(0, this.busyUntil - mono, this.lastHistoryFrameAt + quietMs - mono)
+  }
+
+  /**
+   * The wake instant (unix seconds) of the last alarm this client sent that the band did not
+   * refuse (accepted, or unanswered: it may be armed), until a confirmed clear; null otherwise.
+   */
+  get lastAlarmUnix(): number | null {
+    return this.armedUnix
+  }
+
+  /**
+   * Whether the band of this connection (or the last one) can take Ember's alarm: 'yes' for a
+   * WHOOP 5.0 and the simulator, 'whoop4', 'other' for a standard heart-rate strap, 'unknown'
+   * before the first connection.
+   */
+  get alarmSupport(): 'yes' | 'whoop4' | 'other' | 'unknown' {
+    const transport = this.transport ?? this.lastTransport
+    if (!transport) return 'unknown'
+    if (transport.wire === 'whoop5') return 'yes'
+    return transport.wire === 'whoop4' ? 'whoop4' : 'other'
+  }
+
+  /**
+   * Why an alarm command may not be sent now, or null (PROTOCOL.md 3.11): it needs a WHOOP 5.0,
+   * a ready connection in full mode that this tab owns, no download running or waiting, no
+   * transfer the band may still be in (this page's, or another tab's on the shared board), no
+   * history frame for alarmQuietMs, and no other alarm command (`inside`: asked by the running one);
+   * to set the alarm or buzz, also a band clock this connection found right (the clock gate).
+   * Uses the band-busy time the download code keeps; never aborts a transfer to make room.
+   */
+  private alarmBlock(action: AlarmAction, inside = false): { outcome: 'unsupported' | 'blocked'; message: string } | null {
+    const words = ALARM_ACTION[action]
+    const transport = this.transport
+    if (transport && transport.wire !== 'whoop5') {
+      return { outcome: 'unsupported', message: transport.wire === 'whoop4' ? ALARM_UNSUPPORTED_WHOOP4 : ALARM_UNSUPPORTED_OTHER }
+    }
+    const blocked = (message: string) => ({ outcome: 'blocked' as const, message })
+    if (!transport || !transport.connected) return blocked(words.connect)
+    // (A download asked for during an alarm command waits for it, so it does not count here.)
+    if (this.currentState === 'syncing' || this.session || this.syncing) return blocked(`Wait for the download to finish, then ${words.then}.`)
+    if (this.currentState === 'connecting' || this.currentState === 'handshaking') return blocked(`Wait for the band to finish connecting, then ${words.then}.`)
+    if (this.currentState !== 'ready') return blocked(words.connect)
+    if (this.currentMode === 'listen') return blocked(`Listen-only mode sends the band nothing. ${reconnectThen(words.then)}`)
+    if (this.currentMode !== 'full') return blocked(`Ember could not finish greeting the band, so it sends it nothing more. ${reconnectThen(words.then)}`)
+    if (!this.deps.owner.owns(transport)) return blocked(HANDED_OVER)
+    if (!inside && this.alarmOp) return blocked('Ember is still waiting for the band to answer an earlier alarm command. Wait a few seconds, then try again.')
+    this.readBoard()
+    if (this.bandBusy() || this.handshakeWaiting) return blocked(`The band is still finishing a download. Wait a few seconds, then ${words.then}.`)
+    const quietMs = this.deps.timings.alarmQuietMs ?? DEFAULT_ALARM_QUIET_MS
+    if (this.deps.monotonic() - this.lastHistoryFrameAt < quietMs) return blocked(`The band is still sending history. Wait a few seconds, then ${words.then}.`)
+    // The clock gate: the alarm is armed, and the test buzz sent, only when this connection read the
+    // band clock and found it right. The buzz's distance from the band's alarm is measured on this
+    // device's clock, which says nothing about when a band with a wrong clock runs its alarm. A
+    // clear is never held back: it takes an alarm off a band whose clock is wrong.
+    if ((action === 'set' || action === 'buzz') && (this.clockGate !== 'right' || this.clockOffset !== 0)) {
+      return blocked(clockGateWords(action, this.clockGate === 'right' ? 'off' : this.clockGate))
+    }
+    return null
+  }
+
+  /** Runs one alarm operation; while it runs alarmBusy is true and every other alarm command is refused. */
+  private runAlarmOp<T>(run: () => Promise<T>): Promise<T> {
+    // Marked busy before the first byte goes out; the operation starts in the next microtask.
+    const op: Promise<T> = Promise.resolve()
+      .then(run)
+      .finally(() => {
+        if (this.alarmOp === op) this.alarmOp = null
+        this.noteWork()
+      })
+    this.alarmOp = op
+    this.noteWork()
+    return op
+  }
+
+  /**
+   * One alarm or buzz command: checked against the rules once more, written once, never retried,
+   * resent or queued for later, and answered within `timeoutMs` of the write. Every reply is
+   * logged with its bytes, and so is a missing one.
+   */
+  private async alarmCommand(action: AlarmAction, build: (seq: number) => BuiltCommand, timeoutMs: number, about: string): Promise<AlarmAnswer> {
+    const block = this.alarmBlock(action, true)
+    if (block) {
+      this.note(`alarm: nothing sent (${action}): ${block.message}`)
+      return { kind: 'not-sent', message: block.message }
+    }
+    let built: BuiltCommand
+    try {
+      built = build(this.takeSeq())
+    } catch (error) {
+      this.note(`alarm: nothing sent (${action}): ${detailOf(error)}`)
+      return { kind: 'not-sent', message: 'Ember did not send that command to the band. Share the diagnostics log from this screen to get help.' }
+    }
+    const firmware = this.connectionFirmware ?? this.currentDevice?.firmware ?? 'unknown'
+    const what = `${built.name} seq ${built.seq} ${about}, firmware ${firmware}, sent ${new Date(this.deps.now()).toISOString()}`
+    try {
+      const reply = await this.request(built, timeoutMs, (heard, bytes) => {
+        if (heard.result === 'pending') this.note(`alarm: ${built.name} seq ${built.seq} answered PENDING (an interim answer), raw ${bytesToHex(bytes)}`)
+        else this.note(`alarm: ${what}: answered ${heard.result} (result ${heard.resultCode}, body ${bytesToHex(heard.body)}), raw ${bytesToHex(bytes)}`)
+      })
+      return { kind: 'answer', reply }
+    } catch (error) {
+      if (error instanceof TransportError && error.code === 'not-owner') {
+        this.note(`alarm: ${what}: not written, this tab no longer has the band`)
+        return { kind: 'not-sent', message: HANDED_OVER }
+      }
+      const timedOut = error instanceof ReplyTimeout
+      this.note(`alarm: ${what}: ${timedOut ? `no answer within ${timeoutMs / 1000} s` : `no answer: ${detailOf(error)}`}`)
+      return { kind: 'no-answer', linkLost: !timedOut }
+    }
+  }
+
+  /**
+   * Arms the band's own alarm (WHOOP 5.0 only) for the next time this device's clock reads
+   * `wake` ('HH:MM', 24-hour, in this device's time zone), at least 2 minutes and at most 26
+   * hours ahead. Sends SET_ALARM_TIME once and, after an accepted reply, reads the alarm back
+   * once (PROTOCOL.md 3.11). Sent only when the band clock was read on this connection and
+   * agrees with this device: the time is never shifted to make up for a clock that is off.
+   * Resolves, never rejects; see AlarmSetOutcome.
+   */
+  async setAlarm(wake: string, options: SetAlarmOptions = {}): Promise<AlarmSetResult> {
+    const now = this.deps.now()
+    const nothing = (outcome: 'unsupported' | 'blocked', message: string): AlarmSetResult => ({ outcome, wakeUnix: null, detail: null, message, at: now })
+    // Every rule of alarmBlock, the clock gate included: nothing is sent unless this connection
+    // found the band clock right, and the time is never shifted to make up for a clock that is off.
+    const block = this.alarmBlock('set')
+    if (block) return nothing(block.outcome, block.message)
+    const zone = options.zone ?? deviceZone
+    const from = Math.max(now, options.notBefore ?? now)
+    const instant = nextWakeInstant(wake, from, zone)
+    if (instant === null) return nothing('blocked', `Choose a wake time in hours and minutes, like ${wakeTimeText('06:30')}.`)
+    if (instant - now < MIN_ALARM_LEAD_MS || instant - now > MAX_ALARM_LEAD_MS) {
+      return nothing('blocked', 'That wake time is more than 26 hours away, so Ember did not set it yet.')
+    }
+    const wakeUnix = Math.round(instant / 1000)
+    const words = wakeWords(instant, now, zone)
+    return this.runAlarmOp(() => this.armAndReadBack(wakeUnix, words))
+  }
+
+  private async armAndReadBack(wakeUnix: number, words: string): Promise<AlarmSetResult> {
+    const result = (outcome: AlarmSetOutcome, message: string, detail: number | null = null): AlarmSetResult => ({
+      outcome,
+      wakeUnix: outcome === 'blocked' ? null : wakeUnix,
+      detail,
+      message,
+      at: this.deps.now(),
+    })
+    const replyMs = this.deps.timings.alarmReplyMs ?? DEFAULT_ALARM_REPLY_MS
+    const set = await this.alarmCommand('set', (seq) => armAlarm('whoop5', seq, wakeUnix), replyMs, `for ${isoOf(wakeUnix)} (${wakeUnix})`)
+    if (set.kind === 'not-sent') return result('blocked', set.message)
+    if (set.kind === 'no-answer') {
+      // Never taken as accepted, but it may be armed: the test buzz keeps clear of it.
+      this.armedUnix = wakeUnix
+      return result(
+        'unknown',
+        set.linkLost
+          ? "The connection was lost before the band answered, so Ember can't tell whether the alarm was set. Keep a phone alarm, and set the alarm again once the band is connected."
+          : "The band didn't answer, so Ember can't tell whether the alarm was set. Keep a phone alarm, and set the alarm again while the band is connected.",
+      )
+    }
+    const reply = set.reply
+    if (!alarmSetAccepted(reply)) {
+      const detail = reply.alarm?.detail ?? null
+      if (reply.result === 'unsupported') {
+        return result('refused', "The band answered that it doesn't support this alarm. Keep a phone alarm. Sharing the diagnostics log from this screen helps to find out why.", detail)
+      }
+      if (detail === ALARM_DETAIL_TIME_NOT_AHEAD) {
+        // The band's clock is ahead of the time Ember checked on connecting: a new connection checks it again.
+        return result('refused', `The band didn't take the alarm: ${alarmDetailWords(detail)}. Ember checks the band's clock when it connects. ${reconnectThen('set the alarm again')}`, detail)
+      }
+      return result('refused', `The band didn't take the alarm: ${alarmDetailWords(detail ?? undefined)}. Keep a phone alarm. Sharing the diagnostics log from this screen helps to find out why.`, detail)
+    }
+    this.armedUnix = wakeUnix
+    const accepted = `The band accepted an alarm for ${words}.`
+    const read = await this.alarmCommand('read', (seq) => readAlarm('whoop5', seq), replyMs, `slot 1, expecting ${isoOf(wakeUnix)} (${wakeUnix})`)
+    if (read.kind === 'answer' && alarmReadMatches(read.reply, wakeUnix)) return result('confirmed', `${accepted} ${ALARM_CAVEAT} ${ALARM_STOP_HINT}`)
+    const reported = read.kind === 'answer' ? read.reply.alarm?.wakeUnix : undefined
+    this.note(`alarm: read back unclear: ${read.kind === 'answer' ? `the band reported ${reported === undefined ? 'no time' : `${reported}`} with result ${read.reply.result}` : read.kind === 'no-answer' ? 'no answer' : 'not sent'}; the alarm counts as accepted, not confirmed`)
+    return result('accepted', `${accepted} Ember couldn't read the alarm back. ${ALARM_CAVEAT} ${ALARM_STOP_HINT}`)
+  }
+
+  /**
+   * Clears the band's alarm in slot 1 (DISABLE_ALARM 02 01, WHOOP 5.0 only), once. It does not stop
+   * a buzz that is already running: a double tap on the band does. Resolves, never rejects.
+   */
+  async clearAlarm(): Promise<AlarmClearResult> {
+    const now = this.deps.now()
+    const block = this.alarmBlock('clear')
+    if (block) return { outcome: block.outcome, message: block.message, at: now }
+    return this.runAlarmOp(async (): Promise<AlarmClearResult> => {
+      const replyMs = this.deps.timings.alarmReplyMs ?? DEFAULT_ALARM_REPLY_MS
+      const answer = await this.alarmCommand('clear', (seq) => clearAlarmFrame('whoop5', seq), replyMs, 'slot 1')
+      const at = this.deps.now()
+      if (answer.kind === 'not-sent') return { outcome: 'blocked', message: answer.message, at }
+      if (answer.kind === 'answer' && alarmClearConfirmed(answer.reply)) {
+        this.armedUnix = null
+        return { outcome: 'cleared', message: 'The band cleared its alarm. A buzz that is already running stops with a double tap on the band.', at }
+      }
+      return { outcome: 'not-confirmed', message: "The band didn't confirm that it cleared the alarm, so it may still go off. Keep the band connected and try again.", at }
+    })
+  }
+
+  /**
+   * One short buzz (WHOOP 5.0 only), to feel what the band does. Call it only from a tap. Refused
+   * within 10 minutes of an armed alarm (this client's last one, or `alarmAt`), below 20 % battery
+   * or when the battery is not known, and under every rule of setAlarm(), the clock gate included:
+   * those 10 minutes are measured on this device's clock, so a band whose clock this connection did
+   * not find right gets no buzz. A PENDING reply is interim; 'played' needs the final reply with
+   * detail 5 within 15 s. Resolves, never rejects.
+   */
+  async testBuzz(options: TestBuzzOptions = {}): Promise<BuzzResult> {
+    const now = this.deps.now()
+    const block = this.alarmBlock('buzz')
+    if (block) return { outcome: block.outcome, message: block.message, at: now }
+    if (this.batteryPct === null) return { outcome: 'blocked', message: `Ember hasn't read the band's battery on this connection, so it won't buzz the band. ${reconnectThen('test the buzz')}`, at: now }
+    if (this.batteryPct < BUZZ_MIN_BATTERY) return { outcome: 'blocked', message: `The band's battery is below ${BUZZ_MIN_BATTERY} %, so Ember won't buzz it. Charge the band, then try again.`, at: now }
+    for (const armed of [this.armedUnix, options.alarmAt ?? null]) {
+      if (armed !== null && Math.abs(armed * 1000 - now) <= BUZZ_ALARM_GAP_MS) {
+        return { outcome: 'blocked', message: "The band's alarm is due within 10 minutes, so Ember won't buzz the band now: a buzz could get in the way of the alarm.", at: now }
+      }
+    }
+    return this.runAlarmOp(async (): Promise<BuzzResult> => {
+      const buzzMs = this.deps.timings.buzzReplyMs ?? DEFAULT_BUZZ_REPLY_MS
+      const answer = await this.alarmCommand('buzz', (seq) => testBuzzFrame('whoop5', seq), buzzMs, 'one short buzz')
+      const at = this.deps.now()
+      if (answer.kind === 'not-sent') return { outcome: 'blocked', message: answer.message, at }
+      if (answer.kind === 'answer' && buzzReplyKind(answer.reply) === 'played') return { outcome: 'played', message: 'The band played the test buzz.', at }
+      return { outcome: 'sent', message: "Ember sent the test buzz, but the band didn't confirm the buzz.", at }
+    })
+  }
+
+  /** An alarm or buzz event: logged in words (its bytes are in the line above) and handed to listeners. */
+  private onAlarmEvent(event: ParsedEvent, info: AlarmEventInfo, stored: boolean, now: number): void {
+    const time = event.time
+    const when = time.plausible ? isoOf(time.unix) : `a time that is not believable (${time.unixRaw})`
+    const cause = info.cause ? `, ended by ${info.cause}` : ''
+    this.note(`alarm event: ${ALARM_EVENT_WORDS[info.kind]}${cause}, stamped ${when}${stored ? ', kept by the band and sent in a download' : ''}`)
+    this.emit('alarm', { ...info, bandUnix: time.unix, plausible: time.plausible, stored, at: now })
+  }
+
   // -------------------------------------------------------------- history download
 
   /**
@@ -1925,6 +2677,24 @@ export class BandClient {
    */
   syncNow(options: SyncOptions = {}): Promise<SyncResult> {
     if (this.syncing) return this.syncing
+    const alarm = this.alarmOp
+    if (alarm) {
+      // An alarm command is waiting for its answer (10 to 15 s at most): the download starts after
+      // it, if the connection is still there then (syncNow() checks again and says why not).
+      if (this.syncAfterAlarm) return this.syncAfterAlarm
+      this.note('download waits for the alarm command to finish')
+      const waiting = alarm
+        .catch(() => undefined)
+        .then(() => {
+          this.syncAfterAlarm = null
+          const next = this.syncNow(options)
+          this.noteWork()
+          return next
+        })
+      this.syncAfterAlarm = waiting
+      this.noteWork()
+      return waiting
+    }
     const refusal = this.syncRefusal()
     if (refusal) {
       this.setProgress({ ...IDLE_PROGRESS, message: refusal, outcome: 'refused' })
@@ -1932,8 +2702,10 @@ export class BandClient {
     }
     const run = this.runSync(options).finally(() => {
       this.syncing = null
+      this.noteWork()
     })
     this.syncing = run
+    this.noteWork()
     return run
   }
 
@@ -2073,7 +2845,7 @@ export class BandClient {
     if (session.handled.has(token) || session.strays.has(token)) {
       // The band sends an unanswered end again about every 2.5 s (PROTOCOL.md 5.5).
       this.strayFrame()
-      this.note(`repeat of the end of batch ${token}; already being handled`)
+      this.note(`repeat of the end of batch ${token}; already being handled`, TRAFFIC)
       return
     }
     const mono = this.deps.monotonic()
@@ -2107,16 +2879,16 @@ export class BandClient {
     this.armIdle(session)
     const epoch = session.epoch
     const received = batch.frames.length
-    this.deps.log.summary('rx', 'data', batch.frames.map((f) => f.bytes), this.deps.now(), `[batch: ${received} frames received, band counted ${end.packetCount}]`)
-    if (batch.repeats > 0) this.note(`batch: ${batch.repeats} exact repeats of frames already received were left out`)
+    this.deps.log.summary('rx', 'data', batch.frames.map((f) => f.bytes), this.deps.now(), `[batch: ${received} frames received, band counted ${end.packetCount}]`, TRAFFIC)
+    if (batch.repeats > 0) this.note(`batch: ${batch.repeats} exact repeats of frames already received were left out`, TRAFFIC)
     // packetCount is the number of frames strictly between HISTORY_START and HISTORY_END (the
     // owner's log: 34 of 34 batches). Fewer means something was lost (PROTOCOL.md 5.3); more loses nothing.
     const counted = batch.counted.size
     if (this.transport?.wire === 'whoop5') {
       if (counted < end.packetCount) batch.damaged ??= `${end.packetCount - counted} of the ${end.packetCount} frames the band counted did not arrive`
-      else if (counted > end.packetCount) this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount}; nothing is missing`)
+      else if (counted > end.packetCount) this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount}; nothing is missing`, TRAFFIC)
     } else if (counted !== end.packetCount) {
-      this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount} (not checked on this generation)`)
+      this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount} (not checked on this generation)`, TRAFFIC)
     }
 
     session.saveChain = session.saveChain.then(async () => {
@@ -2391,9 +3163,12 @@ export class BandClient {
       unknownRecords: 0,
       untimedRecords: 0,
       lastRecordUnix: 0,
+      automatic: options.automatic === true,
+      pageHidden: !this.pageVisible,
+      wakeLockRefused: false,
     }
     this.session = session
-    this.progress = { ...IDLE_PROGRESS, running: true, message: 'Asking the band for its history…' }
+    this.progress = { ...IDLE_PROGRESS, running: true, message: 'Asking the band for its history…', automatic: session.automatic }
     this.setState('syncing')
     this.emit('sync', this.progress)
 
@@ -2447,16 +3222,28 @@ export class BandClient {
       this.note(`could not store decoded samples: ${detailOf(error)}; the raw frames are kept and will be decoded again later`)
     }
     const totals = session.batcher.totals
+    let nightReady = false
     try {
-      if (totals.days.length > 0) await this.deps.recompute(totals.days, this.deps.now())
+      if (totals.days.length > 0) {
+        const recomputed = await this.deps.recompute(totals.days, this.deps.now())
+        // "Last night" is the night that ended today, by this device's calendar.
+        const today = toISODate(this.deps.now())
+        nightReady = typeof recomputed === 'object' && recomputed !== null && Array.isArray(recomputed.nights) && recomputed.nights.includes(today)
+      }
     } catch (error) {
       this.note(`recomputing health numbers failed: ${detailOf(error)}`)
     }
     const finished = outcome === 'complete' || outcome === 'caught-up' || outcome === 'quiet'
-    const patch: Partial<Omit<BandDevice, 'id'>> = {}
-    if (finished) patch.lastSyncAt = this.deps.now()
+    const endedAt = this.deps.now()
+    const p = this.progress
+    const patch: Partial<Omit<BandDeviceRecord, 'id'>> = {}
+    if (finished) patch.lastSyncAt = endedAt
+    // Only a download that got to the end of what the band holds counts for the automatic sync's
+    // rules; one that went quiet sets lastSyncAt above but not this.
+    if (!session.dryRun && (outcome === 'complete' || outcome === 'caught-up')) patch.fullSyncAt = endedAt
     if (session.lastRecordUnix > 0) patch.lastRecordTs = session.lastRecordUnix
-    if (finished || session.lastRecordUnix > 0) this.updateDevice(patch)
+    patch.lastDownload = { outcome, at: endedAt, records: p.records, ...(session.automatic ? { automatic: true } : {}) }
+    this.updateDevice(patch)
     await this.deps.storage.pruneRawChunks(this.deps.now()).catch((error: unknown) => this.note(`pruning raw frames failed: ${detailOf(error)}`))
 
     if (session.unknownRecords > 0) {
@@ -2464,50 +3251,29 @@ export class BandClient {
       this.setNotice('Some of what your band sent is in a format Ember does not understand yet. Nothing is lost: it is kept on this device, and sharing the diagnostics log from this screen will help to decode it.')
     }
     if (session.untimedRecords > 0) this.note(`${session.untimedRecords} records carried a time that is not believable and gave no heart-rate sample`)
-    const p = this.progress
-    const waited = waitedSentence(p.waitedMs)
-    const message = (session.failure?.message ?? this.outcomeMessage(outcome, p.records, session.requests, session.answers)) + waited
-    this.note(`download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows${p.waitedMs > 0 ? `, waited ${(p.waitedMs / 1000).toFixed(1)} s for the band` : ''}`)
-    this.setProgress({ running: false, message, outcome, wait: null, remaining: finished && outcome !== 'quiet' ? null : p.remaining })
+    // A finished download says only what it downloaded; the screen shows the wait beside it (SyncProgress.waitedMs).
+    const done = (outcome === 'complete' || outcome === 'caught-up') && p.records > 0 && !session.failure
+    const waited = done ? '' : waitedSentence(p.waitedMs)
+    const ending = downloadEnding({
+      outcome,
+      records: p.records,
+      from: p.from,
+      to: p.to,
+      requests: session.requests,
+      answers: session.answers,
+      remainingPages: p.remaining?.pages ?? null,
+      check: this.checkNow,
+      pageHidden: session.pageHidden,
+      wakeLockRefused: session.wakeLockRefused,
+      overflowed: session.overflows > 0,
+      nightReady,
+    })
+    const message = (session.failure?.message ?? ending) + waited
+    this.note(
+      `download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows${p.waitedMs > 0 ? `, waited ${(p.waitedMs / 1000).toFixed(1)} s for the band` : ''}${session.automatic ? ', automatic' : ''}${session.pageHidden ? ', page hidden during it' : ''}${nightReady ? ", last night's sleep finished" : ''}`,
+    )
+    this.setProgress({ running: false, message, outcome, wait: null, remaining: finished && outcome !== 'quiet' ? null : p.remaining, nightReady })
     if (epoch === this.epoch && this.currentState === 'syncing') this.setState(outcome === 'ack-failed' ? 'disconnected' : 'ready', outcome === 'ack-failed' ? message : null)
     return { outcome, records: p.records, batches: p.batches, bytes: p.bytes, from: this.progress.from, to: this.progress.to, minutes: totals.minutes, days: totals.days, message }
-  }
-
-  private outcomeMessage(outcome: SyncOutcome, records: number, requests: number, answers: number): string {
-    const got = records === 1 ? '1 record' : `${records} records`
-    switch (outcome) {
-      case 'complete':
-      case 'caught-up':
-        return records > 0 ? `Up to date: ${got} downloaded.` : 'Up to date: the band had nothing new. If you expected history, the band may not have been recording (flat battery or a lost clock); wear it for a while and sync again.'
-      case 'quiet':
-        // The band was answering (the transfer started), so nothing points at another app or the pairing (h-sync-review.md 4.6).
-        return records > 0
-          ? `The band went quiet after ${got}. Everything received is saved; sync again to fetch the rest.`
-          : `The band started sending but went quiet before any history arrived. Hold the band close to this device and sync again. ${SHARE_LOG}`
-      case 'no-start': {
-        // What was seen, and nothing more: no claim about why (h-real-log.md D3).
-        const times = requests === 1 ? 'once' : requests === 2 ? 'twice' : `${requests} times`
-        const before = records > 0 ? `${got} downloaded and saved. Then Ember` : 'Ember'
-        const rest = records > 0 ? ' The band keeps the rest.' : ''
-        if (answers === 0) return `${before} asked the band for its history ${times} and got no answer.${rest} Hold the band close to this device, reconnect and sync again. If it happens again, share the diagnostics log from this screen.`
-        return `${before} asked the band for its history ${times}. The band answered but did not start sending. It may still be finishing an earlier transfer, or another app may be connected to it.${rest} Wait a minute and sync again. If it happens again, share the diagnostics log from this screen.`
-      }
-      case 'link-lost':
-        return `The connection dropped during the download. ${got} received so far are saved, and the next sync continues where the band left off. Hold the band close and reconnect.`
-      case 'cancelled':
-        return `Download stopped. ${got} received so far are saved; the band keeps the rest.`
-      case 'dry-run':
-        return `Trial download: ${got} received and saved. Nothing was confirmed to the band, so it still holds everything. The band needs about 15 s before the next download.`
-      case 'damaged':
-        return `Part of the download kept arriving incomplete or damaged, so Ember did not confirm it and the band still holds it. ${got} are saved. Hold the band closer to this device, away from other Bluetooth devices, and sync again.`
-      case 'save-failed':
-        return 'Ember could not save what the band sent and stopped the download. The band still holds it. Free some storage on this device and sync again.'
-      case 'ack-failed':
-        return 'The band stopped accepting confirmations. Everything received is saved. Reconnect and sync again.'
-      case 'refused':
-        return 'History cannot be downloaded right now.'
-      case 'handed-over':
-        return `Another Ember tab took over the band, so this download stopped. ${got} received so far are saved; the band keeps the rest for the next download.`
-    }
   }
 }

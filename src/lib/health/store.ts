@@ -84,16 +84,18 @@ function mainOf(sessions: readonly SleepSession[]): SleepSession | undefined {
  * after each (a night belongs to the day of waking), then let changed
  * baselines flow forward for up to 14 days. Earlier results for those days are
  * replaced; sleeps the person entered by hand are kept and only re-measured.
- * Running it again with the same data changes nothing.
+ * Running it again with the same data changes nothing. Says which nights of
+ * sleep this run finished (RecomputeResult).
  */
-export async function recomputeHealth(days: readonly ISODate[], now: number = Date.now()): Promise<void> {
+export async function recomputeHealth(days: readonly ISODate[], now: number = Date.now()): Promise<RecomputeResult> {
   const targets = new Set<ISODate>()
   for (const d of days) {
     if (!isISODate(d)) continue
     targets.add(d)
     targets.add(addDays(d, 1))
   }
-  if (targets.size === 0) return
+  const nights: ISODate[] = []
+  if (targets.size === 0) return { nights }
   const ordered = [...targets].sort()
 
   await db.transaction('rw', [db.hrMinutes, db.sleeps, db.dailyHealth, db.profile, db.weights], async () => {
@@ -115,6 +117,8 @@ export async function recomputeHealth(days: readonly ISODate[], now: number = Da
         if (night) taken.push({ start: night.session.start, end: night.session.end })
         // An unfinished night is not stored: its numbers would be scored on half a night.
         if (night?.finished) fresh.push(night.session)
+        // A finished night where there was none before: this run produced it.
+        if (night?.finished && !before) nights.push(day)
       }
       // Tonight's sleep, however far it has got, is not a nap of today.
       const upcoming = detectNight(rows, addDays(day, 1), now)
@@ -162,6 +166,13 @@ export async function recomputeHealth(days: readonly ISODate[], now: number = Da
       if (history.has(day)) await summariseDay(day, history, profile, weights, now)
     }
   })
+  return { nights }
+}
+
+/** What recomputeHealth finished. */
+export interface RecomputeResult {
+  /** The days (each night belongs to the day of waking) that now have a finished night of sleep stored where there was none before this run. */
+  nights: ISODate[]
 }
 
 function sameSession(a: SleepSession, b: SleepSession): boolean {

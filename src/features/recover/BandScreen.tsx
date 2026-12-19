@@ -2,6 +2,8 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react
 import { BatteryCharging, Bluetooth, ChevronDown, ChevronUp, Compass, Copy, ExternalLink, RotateCw, Share2, Smartphone } from 'lucide-react'
 import { goBack, navigate, useRoute } from '@/app/router'
 import {
+  ALARM_UNSUPPORTED_OTHER,
+  ALARM_UNSUPPORTED_WHOOP4,
   AUTO_FAILED,
   AUTO_NEEDS_TAP,
   BAND_STILL_BUSY,
@@ -49,6 +51,9 @@ import {
   type BandScreenPlan,
   type BandTexts,
 } from './logic'
+import { AlarmCard } from './AlarmCard'
+import { AutoDownloadCard } from './AutoDownload'
+import { BandCheckCard } from './BandCheck'
 import { useElementWidth, useNow } from './parts'
 import './recover.css'
 
@@ -716,6 +721,18 @@ export function BandScreen(_props: Record<string, never>) {
   // ?fixture=NAME drives the simulated band. In a production build both are always null.
   const override = import.meta.env.DEV ? supportOverride(route.query.get('as')) : null
   const fixture = import.meta.env.DEV ? route.query.get('fixture') : null
+  // ?alarm=whoop4|strap shows the alarm card as it is for a band without an alarm Ember can use, and
+  // ?alarm=whoop5 as it is for a WHOOP 5.0 (with a stand-in strap in another tab, say). The band module
+  // still decides: it sends an alarm command only to a WHOOP 5.0.
+  const alarmAs = import.meta.env.DEV ? route.query.get('alarm') : null
+  const alarmPreview =
+    alarmAs === 'whoop4'
+      ? { supported: 'no' as const, reason: ALARM_UNSUPPORTED_WHOOP4 }
+      : alarmAs === 'strap'
+        ? { supported: 'no' as const, reason: ALARM_UNSUPPORTED_OTHER }
+        : alarmAs === 'whoop5'
+          ? { supported: 'yes' as const, reason: null }
+          : null
   useEffect(() => {
     if (!import.meta.env.DEV || !fixture) return
     void import('./fixtures').then((m) => m.runBandFixture(fixture))
@@ -734,6 +751,12 @@ export function BandScreen(_props: Record<string, never>) {
   // The diagnostics log's buttons are shown once: with a failure, under a download that did not finish, or in Advanced.
   const syncTrouble = connected && b.mode === 'full' && !b.sync.running && syncSummary(b.sync, { connected: true })?.tone === 'warn'
   const logShown = plan.problem?.steps === true || syncTrouble
+  // The alarm, the automatic-download switch and the band check belong to a band Ember can connect
+  // to: the simulated one, or a real one in a browser that can reach it; never the sample band of the demo data.
+  const kind = deviceKind(device)
+  const ownBand = kind === 'simulator' || (kind === 'real' && (supported || connected))
+  // A heart-rate strap is never checked: a check on screen would be of a WHOOP band used earlier.
+  const checked = ownBand && device?.generation !== 'hrs'
 
   return (
     <Screen title="Band" onBack={() => goBack('/recover')}>
@@ -750,11 +773,26 @@ export function BandScreen(_props: Record<string, never>) {
       {b.notice ? <Banner kind="info">{b.notice}</Banner> : null}
       {connected || (view === 'not-connected' && state === 'error' && hasReading) ? <LiveCard /> : null}
       {connected ? <SyncCard mode={b.mode} state={state} sync={b.sync} /> : null}
+      {connected && ownBand ? (
+        <>
+          <AutoDownloadCard connected />
+          <AlarmCard view={view} preview={alarmPreview} />
+          {checked ? <BandCheckCard connected /> : null}
+        </>
+      ) : null}
 
       {settled ? (
         <>
           {plan.checklist ? <Checklist /> : null}
           <ConnectButtons plan={plan} />
+          {/* Right under the buttons that connect, so the alarm's "Connect to the band" has them at hand. */}
+          {ownBand ? (
+            <>
+              <AlarmCard view={view} preview={alarmPreview} />
+              <AutoDownloadCard connected={false} />
+              {checked ? <BandCheckCard connected={false} /> : null}
+            </>
+          ) : null}
         </>
       ) : null}
 
@@ -764,7 +802,7 @@ export function BandScreen(_props: Record<string, never>) {
         <div className="stack stack--tight">
           <div className="t-label">What Ember does to your band</div>
           <p className="t-small t-muted">
-            Ember only reads from the band. It never updates the band's firmware and never erases it. Downloaded history is confirmed to the band, which lets the band free that memory, only after it is safely stored on this device.
+            Ember reads from the band and keeps its clock right. On a WHOOP 5.0 it also stores the alarm you set, and asks for a test buzz when you tap Test buzz. It never updates the band's firmware and never erases it. Downloaded history is confirmed to the band, which lets the band free that memory, only after it is safely stored on this device.
           </p>
         </div>
       </Card>

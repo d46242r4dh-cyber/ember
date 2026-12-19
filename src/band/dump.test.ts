@@ -311,11 +311,11 @@ describe('a download after a Trial download', () => {
     const { rig: t, result, from } = await trialThenSync(r, (2000 * r) / BAND_R)
     expect(result.outcome).toBe('complete')
     expect(result.records).toBe(HISTORY_SECONDS)
-    // It waited, said so while it did, and says so at the end.
+    // It waited and said so while it did; a finished download then says only how much it brought in.
     expect(t.progress.some((p) => p.running && p.wait?.reason === 'band-busy' && p.wait.seconds >= 1)).toBe(true)
     expect(t.client.sync.waitedMs).toBeGreaterThan(0)
     expect(t.client.sync.wait).toBeNull()
-    expect(result.message).toMatch(/The band was still finishing an earlier transfer, so Ember waited \d+ s before asking\.$|^Up to date/)
+    expect(result.message).toMatch(/^Downloaded \d+ minutes\.$/)
     // The trial's end was sent again during the wait and was never acknowledged.
     const firstStart = t.band.seen.findIndex((s, i) => i >= from && s.what === 'start')
     expect(t.band.seen.slice(from, firstStart).some((s) => s.what === 'end')).toBe(true)
@@ -486,7 +486,7 @@ describe('a band still in an earlier transfer', () => {
     expect(t.progress.some((p) => p.running && p.requests === 3)).toBe(true)
     expect(t.band.count('ack')).toBe(0)
     expect(result.message).toBe(
-      'Ember asked the band for its history 3 times. The band answered but did not start sending. It may still be finishing an earlier transfer, or another app may be connected to it. Wait a minute and sync again. If it happens again, share the diagnostics log from this screen.',
+      'Ember asked the band for its history 3 times. The band answered but did not start sending. About 11 minutes of recording are waiting on the band (an estimate). It may still be finishing an earlier transfer, or another app may be connected to it. Wait a minute and sync again. If it happens again, share the diagnostics log from this screen.',
     )
     expect(result.message).not.toMatch(/membership|subscription|firmware|official|update/i)
     expect(t.client.sync).toMatchObject({ running: false, outcome: 'no-start', wait: null })

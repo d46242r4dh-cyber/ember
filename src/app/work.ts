@@ -2,12 +2,15 @@ import { useEffect, useSyncExternalStore } from 'react'
 
 /**
  * What the person is in the middle of, which reloading the page would throw
- * away: something being logged in a sheet, setup, a workout on screen, or
- * Settings changes that are not saved yet. Screens report it with useWork; the
- * update notice reads it, so that a new version never reloads the page under
- * it (see updates.ts and pwa.ts).
+ * away: something being logged in a sheet, setup, a workout on screen,
+ * Settings changes that are not saved yet, or work with the band in this tab
+ * (a download, including its wait for the band to finish an earlier transfer,
+ * an alarm command, or the band check after connecting). Screens report it
+ * with useWork, the band module with startWork; the update notice reads it, so
+ * that a new version never reloads the page under it (see updates.ts and
+ * pwa.ts).
  */
-export type WorkKind = 'logging' | 'setup' | 'workout' | 'settings'
+export type WorkKind = 'logging' | 'setup' | 'workout' | 'settings' | 'band'
 
 export interface Work {
   kind: WorkKind

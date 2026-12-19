@@ -359,3 +359,94 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* ---------------------------------------------------------------- band: alarm, automatic download, band check */
+
+/* A switch in a card: a 44 px touch target, and no extra space above the first setting line. */
+.recover-switch .toggle::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.recover-switch > .setting {
+  padding: 0;
+  min-height: 44px;
+}
+
+/* Why something did not happen, under a setting's description. */
+.recover-why {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
+/*
+ * The alarm's report, scrolled into view after a tap the band answered: it stops below the sticky
+ * top bar (the safe area and about 64 px) and above the bottom safe area, not under them.
+ */
+.recover-alarm__status {
+  scroll-margin-top: calc(var(--safe-top) + 72px);
+  scroll-margin-bottom: calc(var(--safe-bottom) + var(--s4));
+}
+
+/* The alarm's report takes no space while there is nothing to report. */
+.recover-alarm__status:empty {
+  display: none;
+}
+
+.recover-alarm__time {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.recover-alarm__line--info {
+  color: var(--ink-2);
+}
+
+.recover-alarm__line--good {
+  color: var(--good-text);
+}
+
+.recover-alarm__line--warn {
+  color: var(--warn-text);
+}
+
+.recover-alarm__buzz {
+  padding-top: var(--s4);
+  border-top: 1px solid var(--line-soft);
+}
+
+.recover-check__item {
+  border-top: 1px solid var(--line-soft);
+}
+
+.recover-check__item:first-child {
+  border-top: 0;
+}
+
+.recover-check__meaning {
+  margin-bottom: var(--s3);
+  color: var(--warn-text);
+}
+
+.recover-check__value--warn {
+  color: var(--warn-text);
+}
+
+.recover-check__value--unknown {
+  color: var(--ink-3);
+  font-weight: 520;
+}
+
+/* On a narrow phone a check's value goes under its name, so a long one is not squeezed into a column. */
+@media (max-width: 359px) {
+  .recover-check .row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+
+  .recover-check .row__value {
+    text-align: left;
+  }
+}

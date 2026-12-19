@@ -63,8 +63,12 @@ export function heldOffer(held: boolean, before: number, after: number, sameMess
 /** The key of the update notice and of the message a held tap gets: each replaces the other, so only one shows. */
 export const UPDATE_TOAST_KEY = 'update'
 
-/** Which work is named when several things are open: the one on top first. */
-const ORDER: readonly WorkKind[] = ['logging', 'setup', 'workout', 'settings']
+/**
+ * Which work is named when several things are open: the one on top first. The band's work
+ * runs behind every screen and finishes by itself, so it is named last: what the person can
+ * finish now comes first, and the next tap names the band.
+ */
+const ORDER: readonly WorkKind[] = ['logging', 'setup', 'workout', 'settings', 'band']
 
 /** What to tell the person when an update waits for their work: what to finish first. */
 export function holdMessage(work: readonly Work[]): string {
@@ -76,6 +80,8 @@ export function holdMessage(work: readonly Work[]): string {
       return 'Your workout is saved. Go back to Train, then update'
     case 'settings':
       return `Save or discard your changes in Settings, ${first.where ?? 'the page you changed'}, then update`
+    case 'band':
+      return 'Wait for the band to finish, then update'
     default:
       return 'Finish or close what you are logging, then update'
   }

@@ -46,12 +46,18 @@ function describeParsed(parsed: Parsed): string {
       }
       if (parsed.version) parts.push(`firmware ${parsed.version.harvard}`)
       if (parsed.dataRange) parts.push(`${parsed.dataRange.pagesBehind} pages waiting`)
+      if (parsed.alarm) {
+        const wake = parsed.alarm.wakeUnix
+        if (wake !== undefined) parts.push(wake === 0 ? 'alarm time 0' : `alarm time ${clock({ unix: wake, unixRaw: wake, subsec: 0, plausible: true })}`)
+        else if (parsed.alarm.detail !== undefined) parts.push(`detail ${parsed.alarm.detail}`)
+      }
       return parts.join(', ')
     }
     case 'event': {
       const parts = [`event ${parsed.name}`]
       if (parsed.battery?.percent !== undefined) parts.push(`${parsed.battery.percent} %`)
       if (parsed.battery?.millivolts !== undefined) parts.push(`${parsed.battery.millivolts} mV`)
+      if (parsed.alarm?.cause) parts.push(`ended by ${parsed.alarm.cause}`)
       parts.push(clock(parsed.time))
       return parts.join(', ')
     }

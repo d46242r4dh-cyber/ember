@@ -37,6 +37,16 @@ export interface SimFaults {
   loseRecord?: number
   /** Deliver the history record with this number (counted from 1 per connection) twice, byte for byte. */
   repeatRecord?: number
+  /** Leave this many alarm and buzz commands (66, 67, 69, 19) unanswered. */
+  alarmSilent?: number
+  /** Refuse the next SET_ALARM_TIME with this detail code (10: time not later than the clock; 11: bad slot), once. */
+  alarmRefuse?: number
+  /** What the next GET_ALARM_TIME reports instead of the stored alarm: another time, or an empty slot. Once. */
+  alarmReadBack?: 'other-time' | 'empty'
+  /** Drop the link when the next alarm or buzz command arrives, before answering it. */
+  dropLinkOnAlarm?: boolean
+  /** The test buzz answers PENDING and starts, but its final reply never comes. Once. */
+  buzzNoFinal?: boolean
 }
 
 export interface SimOptions {
@@ -65,6 +75,13 @@ export interface SimOptions {
   clockSubsec?: number
   /** Whether the standard heart-rate broadcast (0x2A37) is switched on. Off on the simulated band by default. */
   hrBroadcast?: boolean
+  /** How long the test buzz runs before its final reply, ms (about 1.2 s on a real band). */
+  buzzMs?: number
+  /**
+   * True time (epoch ms) from which the band recorded nothing, as when it ran flat: its history
+   * ends there and the data range's newest page is from then. Default: it records until now.
+   */
+  stoppedRecordingAt?: number
   faults?: SimFaults
 }
 
@@ -268,7 +285,16 @@ interface OpenBatch {
   /** Frames strictly between HISTORY_START and HISTORY_END, the band's packetCount. */
   count: number
   repeats: number
+  /** Events the band kept while no one listened, sent in this batch; let go of when it is acknowledged. */
+  kept: Uint8Array[]
 }
+
+/** The alarm record's fixed bytes after the wake time (PROTOCOL.md 3.11), as GET_ALARM_TIME reports them. */
+const ALARM_TAIL = [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x1e, 0x00]
+/** The only buzz body the simulated band plays (the test buzz). */
+const BUZZ_BODY = [0x01, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+/** Longest wait setTimeout takes. */
+const MAX_TIMER_MS = 2_147_483_647
 
 /**
  * A transfer ("dump") as a WHOOP 5.0 runs it (PROTOCOL.md 5.5): one batch at a time; an
@@ -324,6 +350,14 @@ export class SimTransport implements Transport {
   private strangeSent = false
   /** Bumped on every connect and disconnect, so work queued for an old link is dropped. */
   private epoch = 0
+  /** Alarm slot 1: the wake time by the band's clock (unix s), or null. Kept across connections, like a band does. */
+  private alarmUnix: number | null = null
+  private alarmTimer: ReturnType<typeof setTimeout> | undefined
+  /** Events that happened while nothing listened; the next history batch carries them. */
+  private keptEvents: Uint8Array[] = []
+  private readonly buzzMs: number
+  /** The second from which the band recorded nothing (true time), or null while it records. */
+  private readonly stoppedUnix: number | null
 
   constructor(options: SimOptions = {}) {
     this.now = options.now ?? (() => Date.now())
@@ -337,10 +371,12 @@ export class SimTransport implements Transport {
     this.clockError = Math.trunc(options.clockErrorSeconds ?? 0)
     this.clockSubsec = Math.min(32767, Math.max(0, Math.trunc(options.clockSubsec ?? 0)))
     this.hrBroadcast = options.hrBroadcast === true
+    this.buzzMs = Math.max(0, options.buzzMs ?? 1200)
     this.faults = { ...options.faults }
     const nowUnix = Math.floor(this.now() / 1000)
     const history = Math.max(0, Math.floor(options.historySeconds ?? 2 * 86400))
-    this.trimUnix = nowUnix - history
+    this.stoppedUnix = options.stoppedRecordingAt === undefined ? null : Math.floor(options.stoppedRecordingAt / 1000)
+    this.trimUnix = Math.min(nowUnix - history, this.stoppedUnix ?? Infinity)
     // The one workout falls on the day before the newest data.
     const yesterday = new Date((nowUnix - 86400) * 1000)
     this.workoutDay = Math.floor((nowUnix - 86400 - yesterday.getTimezoneOffset() * 60) / 86400)
@@ -352,7 +388,12 @@ export class SimTransport implements Transport {
 
   /** Seconds of history the band still holds. */
   get backlogSeconds(): number {
-    return Math.max(0, Math.floor(this.now() / 1000) - this.trimUnix)
+    return Math.max(0, this.recordedUntil() - this.trimUnix)
+  }
+
+  /** The end of what the band has recorded (true time, unix s): now, or when it stopped recording. */
+  private recordedUntil(): number {
+    return Math.min(this.nowUnix(), this.stoppedUnix ?? Infinity)
   }
 
   /** True while the band is in a transfer: a new SEND_HISTORICAL_DATA would start nothing. */
@@ -366,6 +407,47 @@ export class SimTransport implements Transport {
 
   private bandUnix(): number {
     return this.nowUnix() + this.clockError
+  }
+
+  /** The wake time in alarm slot 1 by the band's clock (unix s), or null when the slot is empty. */
+  get alarm(): number | null {
+    return this.alarmUnix
+  }
+
+  /** Moves the band's clock by `seconds`, as a band whose clock jumped (a test of the alarm rules). */
+  jumpClock(seconds: number): void {
+    this.clockError += Math.trunc(seconds)
+    this.checkAlarm()
+  }
+
+  /**
+   * Runs the alarm if the band's clock has reached it: event 57 (the alarm ran) and event 60 (a
+   * buzz started), then the slot is empty. Called by a timer, and by tests that move the clock.
+   * With nothing listening, the events are kept for the next history batch.
+   */
+  checkAlarm(): void {
+    const wake = this.alarmUnix
+    if (wake === null || this.bandUnix() < wake) {
+      this.armAlarmTimer()
+      return
+    }
+    this.alarmUnix = null
+    this.armAlarmTimer()
+    this.stampedEvent(EventId.STRAP_DRIVEN_ALARM_EXECUTED, [0x01], wake)
+    this.stampedEvent(EventId.HAPTICS_FIRED, [0x01], wake)
+  }
+
+  /** Sets the timer that runs the alarm when the band's clock reaches it. */
+  private armAlarmTimer(): void {
+    if (this.alarmTimer !== undefined) clearTimeout(this.alarmTimer)
+    this.alarmTimer = undefined
+    const wake = this.alarmUnix
+    if (wake === null) return
+    const ms = Math.min(MAX_TIMER_MS, Math.max(0, (wake - this.bandUnix()) * 1000))
+    const timer = setTimeout(() => this.checkAlarm(), ms)
+    // A band's alarm must not keep a test run alive.
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') timer.unref()
+    this.alarmTimer = timer
   }
 
   async connect(): Promise<void> {
@@ -498,7 +580,14 @@ export class SimTransport implements Transport {
   }
 
   private event(id: number, payload: readonly number[]): void {
-    this.emit('events', fromBand(PacketType.EVENT, this.nextSeq(), id, [0, ...u32(this.bandUnix()), ...u16(0), ...u16(payload.length), ...payload]))
+    this.stampedEvent(id, payload, this.bandUnix())
+  }
+
+  /** An event stamped `unix` by the band's clock: sent live, or, with no link, kept for the next history batch. */
+  private stampedEvent(id: number, payload: readonly number[], unix: number): void {
+    const frame = fromBand(PacketType.EVENT, this.nextSeq(), id, [0, ...u32(unix), ...u16(0), ...u16(payload.length), ...payload])
+    if (this.linked) this.emit('events', frame)
+    else this.keptEvents.push(frame)
   }
 
   private metadata(metaType: number, count: number, token: readonly number[]): Uint8Array {
@@ -561,12 +650,12 @@ export class SimTransport implements Transport {
         const view = viewOf(reply)
         reply[0] = 1
         view.setUint32(5, pageOf(this.trimUnix), true)
-        view.setUint32(9, pageOf(this.nowUnix()), true)
+        view.setUint32(9, pageOf(this.recordedUntil()), true)
         view.setUint32(13, pageOf(this.trimUnix), true)
         view.setUint32(17, 16, true)
         view.setUint32(21, CAPACITY_PAGES, true)
         view.setUint32(33, this.trimUnix + this.clockError, true)
-        view.setUint32(57, this.bandUnix(), true)
+        view.setUint32(57, this.recordedUntil() + this.clockError, true)
         this.respond(cmd, seq, ResultCode.SUCCESS, [...reply])
         return
       }
@@ -603,6 +692,7 @@ export class SimTransport implements Transport {
         }
         // From here the band has let go of the batch: it will never be served again.
         this.trimUnix = open.next
+        this.keptEvents = this.keptEvents.filter((frame) => !open.kept.includes(frame))
         dump.open = null
         if (this.repeatTimer !== undefined) clearTimeout(this.repeatTimer)
         this.repeatTimer = undefined
@@ -630,9 +720,103 @@ export class SimTransport implements Transport {
         this.respond(cmd, seq, ResultCode.SUCCESS)
         return
       }
+      case Cmd.SET_ALARM_TIME:
+      case Cmd.GET_ALARM_TIME:
+      case Cmd.DISABLE_ALARM:
+      case Cmd.RUN_HAPTIC_PATTERN_MAVERICK:
+        this.handleAlarm(cmd, seq, body)
+        return
       default:
         // Includes the 146 / 147 clock pair, which no client has been seen to use.
         this.respond(cmd, seq, ResultCode.UNSUPPORTED)
+    }
+  }
+
+  /**
+   * The band's alarm and buzz, as PROTOCOL.md 3.11 describes a WHOOP 5.0: one alarm in slot 1,
+   * refused with detail 10 when its time is not later than the band's clock, reported by
+   * GET_ALARM_TIME, cleared by DISABLE_ALARM [02 01]; events 56 on set and 59 on clear. The buzz
+   * answers PENDING, sends event 60, then the final reply with detail 5 and event 100.
+   */
+  private handleAlarm(cmd: number, seq: number, body: Uint8Array): void {
+    if (this.faults.dropLinkOnAlarm) {
+      this.faults.dropLinkOnAlarm = false
+      this.outbox.push({ kind: 'drop' })
+      this.pump()
+      return
+    }
+    if ((this.faults.alarmSilent ?? 0) > 0) {
+      this.faults.alarmSilent = (this.faults.alarmSilent ?? 1) - 1
+      return
+    }
+    switch (cmd) {
+      case Cmd.SET_ALARM_TIME: {
+        if (body.length < 21 || body[0] !== 0x04 || !ALARM_TAIL.every((value, i) => body[6 + i] === value)) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x02])
+          return
+        }
+        if (body[1] !== 0x01) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x0b])
+          return
+        }
+        const refuse = this.faults.alarmRefuse
+        if (refuse !== undefined) {
+          this.faults.alarmRefuse = undefined
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, refuse])
+          return
+        }
+        const wake = viewOf(body).getUint32(2, true)
+        if (wake <= this.bandUnix()) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x0a])
+          return
+        }
+        this.alarmUnix = wake
+        this.armAlarmTimer()
+        this.respond(cmd, seq, ResultCode.SUCCESS, [0x04, 0x01])
+        this.event(EventId.STRAP_DRIVEN_ALARM_SET, [0x01, ...u32(wake)])
+        return
+      }
+      case Cmd.GET_ALARM_TIME: {
+        if (body[0] !== 0x04 || body[1] !== 0x01) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x0b])
+          return
+        }
+        const fault = this.faults.alarmReadBack
+        this.faults.alarmReadBack = undefined
+        let wake = this.alarmUnix ?? 0
+        if (fault === 'other-time') wake += 3600
+        if (fault === 'empty') wake = 0
+        this.respond(cmd, seq, ResultCode.SUCCESS, [0x04, wake === 0 ? 0x00 : 0x01, ...u32(wake), ...ALARM_TAIL])
+        return
+      }
+      case Cmd.DISABLE_ALARM: {
+        if (body[0] !== 0x02 || body[1] !== 0x01) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x02])
+          return
+        }
+        this.alarmUnix = null
+        this.armAlarmTimer()
+        this.respond(cmd, seq, ResultCode.SUCCESS, [0x02])
+        this.event(EventId.STRAP_DRIVEN_ALARM_DISABLED, [0x01])
+        return
+      }
+      default: {
+        if (body.length < BUZZ_BODY.length || !BUZZ_BODY.every((value, i) => body[i] === value)) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x01, 0x02])
+          return
+        }
+        this.respond(cmd, seq, ResultCode.PENDING, [0x01, 0x01])
+        this.event(EventId.HAPTICS_FIRED, [0x01])
+        const silent = this.faults.buzzNoFinal === true
+        this.faults.buzzNoFinal = false
+        const epoch = this.epoch
+        setTimeout(() => {
+          if (epoch !== this.epoch) return
+          if (!silent) this.respond(cmd, seq, ResultCode.SUCCESS, [0x01, 0x05])
+          // [revision][cause]: 0, the buzz ran its course.
+          this.event(EventId.HAPTICS_TERMINATED, [0x01, 0x00])
+        }, this.buzzMs)
+      }
     }
   }
 
@@ -651,7 +835,7 @@ export class SimTransport implements Transport {
   private sendBatch(): void {
     const dump = this.dump
     if (!this.linked || !dump || dump.stopped) return
-    const nowUnix = this.nowUnix()
+    const nowUnix = this.recordedUntil()
     const from = this.trimUnix
     if (from >= nowUnix) {
       // "Dump complete": the band leaves the transfer itself, and a new request starts at once.
@@ -663,6 +847,12 @@ export class SimTransport implements Transport {
     this.emit('data', this.metadata(MetadataType.HISTORY_START, 0, [0, 0, 0, 0, 0, 0, 0, 0]))
     // packetCount: every frame the band sends strictly between HISTORY_START and HISTORY_END (PROTOCOL.md 4.2).
     let count = 0
+    // Events the band kept while nobody listened (an alarm that ran overnight) come inside the batch.
+    const kept = [...this.keptEvents]
+    for (const frame of kept) {
+      count += 1
+      this.emit('data', frame)
+    }
     let lines = 0
     const line = (): void => {
       lines += 1
@@ -711,7 +901,7 @@ export class SimTransport implements Transport {
     }
     while (lines < this.consoleLines) line()
     const token = Uint8Array.from([...u32(pageOf(to)), ...u32(16)])
-    dump.open = { token, next: to, count, repeats: 0 }
+    dump.open = { token, next: to, count, repeats: 0, kept }
     this.emit('data', this.metadata(MetadataType.HISTORY_END, count, [...token]))
     this.armRepeat(dump)
   }

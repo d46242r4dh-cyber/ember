@@ -8,7 +8,7 @@ const TRIGGERS: readonly UpdateTrigger[] = ['tap', 'takeover', 'fallback']
 
 describe('updateStep', () => {
   it('never reloads while something is in progress, whatever asks for it', () => {
-    const busy: readonly (readonly Work[])[] = [[logging], [{ kind: 'settings', where: 'Goal and plan' }], [{ kind: 'workout' }], [{ kind: 'setup' }], [{ kind: 'workout' }, logging]]
+    const busy: readonly (readonly Work[])[] = [[logging], [{ kind: 'settings', where: 'Goal and plan' }], [{ kind: 'workout' }], [{ kind: 'setup' }], [{ kind: 'workout' }, logging], [{ kind: 'band' }], [{ kind: 'band' }, logging]]
     for (const work of busy) {
       for (const trigger of TRIGGERS) {
         for (const takenOver of [false, true]) {
@@ -115,6 +115,16 @@ describe('heldOffer', () => {
     expect(playWork([workout, logging], [[workout], [workout, logging], [workout], []])).toEqual({ offeredAt: [0, 3], held: false })
   })
 
+  it('holds an update through a band download and offers it once the band has finished', () => {
+    const band: Work = { kind: 'band' }
+    // Held during a download; a meal is logged meanwhile (the tap would only be told about the band again); the download ends.
+    expect(playWork([band], [[band, logging], [band], []])).toEqual({ offeredAt: [2], held: false })
+    // Held while a meal was being logged during a download: closing the meal leaves the band to name.
+    expect(playWork([band, logging], [[band], []])).toEqual({ offeredAt: [0, 1], held: false })
+    // The download ends first: a tap would still be told about the meal, so it comes back once the meal is closed.
+    expect(playWork([band, logging], [[logging], []])).toEqual({ offeredAt: [1], held: false })
+  })
+
   it('does nothing without a hold, or while nothing is finished', () => {
     expect(heldOffer(false, 2, 0)).toEqual({ offer: false, release: false })
     expect(heldOffer(true, 1, 1)).toEqual({ offer: false, release: false })
@@ -134,6 +144,16 @@ describe('holdMessage', () => {
     // A meal sheet open over a workout: the sheet is what is in front of the person.
     expect(holdMessage([{ kind: 'settings', where: 'Profile' }, { kind: 'workout' }, logging])).toBe('Finish or close what you are logging, then update')
     expect(holdMessage([{ kind: 'settings', where: 'Profile' }, { kind: 'workout' }])).toBe('Your workout is saved. Go back to Train, then update')
+  })
+
+  it('asks to wait for the band, after anything the person can finish on screen', () => {
+    expect(holdMessage([{ kind: 'band' }])).toBe('Wait for the band to finish, then update')
+    expect(holdMessage([{ kind: 'band' }, { kind: 'band' }])).toBe('Wait for the band to finish, then update')
+    // The band runs behind every screen: what is open on screen is named first, whatever started first.
+    expect(holdMessage([{ kind: 'band' }, logging])).toBe('Finish or close what you are logging, then update')
+    expect(holdMessage([{ kind: 'band' }, { kind: 'workout' }])).toBe('Your workout is saved. Go back to Train, then update')
+    expect(holdMessage([{ kind: 'band' }, { kind: 'settings', where: 'Profile' }])).toBe('Save or discard your changes in Settings, Profile, then update')
+    expect(holdMessage([{ kind: 'band' }, { kind: 'setup' }])).toBe('Finish setting up, then update')
   })
 
   it('still says something useful when the page is not named', () => {

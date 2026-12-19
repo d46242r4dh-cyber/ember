@@ -11,21 +11,50 @@
  * link drops. It never opens the device chooser by itself and never connects the simulator by
  * itself; Disconnect and Forget switch the automatic reconnect off for that band until the
  * person connects by hand again.
+ *
+ * Once a connection is ready it downloads history by itself (automatic download, on by default)
+ * when a download the person started has finished on this band before and the last finished one
+ * is at least 15 minutes old: never a trial, never two at once, never while an alarm command runs,
+ * only in the tab that has the band and only with the page in front (PROTOCOL.md 6.7). While this
+ * tab downloads, runs an alarm command or checks the band, it reports band work (src/app/work.ts),
+ * so an app update waits for it.
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { startWork } from '@/app/work'
+import type { Work } from '@/app/work'
 import { ingestSamples, recomputeHealth } from '@/lib/health/store'
 import { getKv, setKv } from '@/lib/settings'
 import type { BandDevice } from '@/lib/types'
-import { AUTO_NEEDS_TAP, BandClient } from './client'
-import type { BandClientDeps, BandEvents, BandMode, BandState, ConnectVia, LiveReading, SyncOptions, SyncProgress, SyncWait } from './client'
+import { dailyRearmFrom, localClockText, parseWakeTime, wakeTimeText } from './alarmtime'
+import { ALARM_NEEDS_CONNECTION, ALARM_UNSUPPORTED_OTHER, ALARM_UNSUPPORTED_WHOOP4, AUTO_NEEDS_TAP, BandClient, HANDED_OVER } from './client'
+import type {
+  AlarmClearOutcome,
+  AlarmClearResult,
+  AlarmEventNotice,
+  AlarmSetOutcome,
+  AlarmSetResult,
+  BandClientDeps,
+  BandEvents,
+  BandMode,
+  BandState,
+  BandWork,
+  BuzzOutcome,
+  BuzzResult,
+  ConnectVia,
+  LiveReading,
+  SyncOptions,
+  SyncProgress,
+  SyncWait,
+} from './client'
+import type { BandCheck } from './check'
 import { bandLog } from './log'
 import type { BandLog } from './log'
 import { BandOwnership, browserOwnershipEnv } from './owner'
 import type { AcquireResult, BandOwner, OwnershipEnv } from './owner'
 import { SimTransport } from './sim'
 import type { SimOptions } from './sim'
-import { forgetDevice, hasRealDevice, isRealDevice, listDevices, noteSimulatedRange, preferredDevice, purgeSimulatedData, reprocessRawChunks } from './store'
-import type { IngestFn, RecomputeFn, ReprocessResult } from './store'
+import { SAMPLE_DEVICE_ID, forgetDevice, hasRealDevice, isRealDevice, listDevices, noteSimulatedRange, preferredDevice, purgeSimulatedData, reprocessRawChunks } from './store'
+import type { BandDeviceRecord, IngestFn, RecomputeFn, ReprocessResult } from './store'
 import { SIM_DEVICE_ID, TransportError, WebBluetoothTransport, detectSupport, supportMessage } from './transport'
 import type { RememberResult, SupportHint, Transport } from './transport'
 
@@ -60,6 +89,127 @@ export interface AutoReconnectStatus {
   enabled: boolean
 }
 
+/** Why no automatic download started when the band connected (h-sync-review.md 4.2). */
+export type AutoSyncSkip =
+  /** The person switched automatic download off. */
+  | 'off'
+  /** Not a WHOOP band connected normally: the demo band, a heart-rate strap, or listen-only mode. */
+  | 'not-band'
+  /** Another Ember tab has the band. */
+  | 'other-tab'
+  /** No download the person started has finished on this band yet: the first, long one is theirs to start. */
+  | 'never-completed'
+  /** The last download that finished ended less than 15 minutes ago. */
+  | 'recent'
+  /** The last download ran into trouble (damaged, unconfirmed or not saved) less than an hour ago. */
+  | 'trouble'
+  /** A download was already running, or waiting to start. */
+  | 'busy'
+  /** An alarm command was waiting for the band's answer. */
+  | 'alarm'
+  /** The page was not in front; the download starts when it is back in front, if the connection is still there. */
+  | 'hidden'
+  /** The connection ended, or another one started, before the download could start. */
+  | 'connection-ended'
+
+/** The automatic download after connecting, as a screen shows it. */
+export interface AutoSyncStatus {
+  /** The switch: on unless the person turned it off; kept on this device (kv band:autoSync). */
+  enabled: boolean
+  /** True from the moment Ember decides to download by itself until that download has ended, its waits for the band included. */
+  running: boolean
+  /** Why none started on the last connection that became ready; null when one started, or before any connection. */
+  skipped: AutoSyncSkip | null
+  /** A plain sentence for `skipped`, or null. */
+  message: string | null
+}
+
+/** Where the automatic-download switch is kept: the kv table (band:autoSync) by default. */
+export interface AutoSyncStore {
+  /** True, false, or null when it was never set (which counts as on). */
+  get(): Promise<boolean | null>
+  set(on: boolean, now: number): Promise<void>
+}
+
+/** Rules of the automatic download after connecting (h-sync-review.md 4.2). */
+export interface AutoSyncTimings {
+  /** No automatic download while the last finished one is younger than this (PROTOCOL.md 5.4: working clients download every 10 to 15 minutes). */
+  minGapMs: number
+  /** No automatic download while the last download ran into trouble (damaged, unconfirmed or not saved) this recently. */
+  troubleMs: number
+}
+
+export const DEFAULT_AUTO_SYNC_TIMINGS: AutoSyncTimings = { minGapMs: 15 * 60_000, troubleMs: 60 * 60_000 }
+
+/** Where the automatic-download switch is kept (kv table). */
+export const AUTO_SYNC_KEY = 'band:autoSync'
+
+/** How often the band's alarm goes off: once, or every day (Ember arms the next day's on each connection). */
+export type AlarmRepeat = 'once' | 'daily'
+
+/**
+ * What the band last said about the alarm Ember sent it (PROTOCOL.md 3.11):
+ * 'confirmed': accepted, and read back with the same time.
+ * 'accepted': accepted, but the read-back did not show that time.
+ * 'refused': the band did not take it (the last result says why).
+ * 'unknown': no answer, so it may or may not be set.
+ * 'cleared': the band confirmed that it cleared the alarm.
+ * 'not-confirmed': Ember asked the band to clear it and got no confirmation: it may still go off.
+ * 'none': Ember has not set an alarm on this band.
+ */
+export type BandAlarmState = 'none' | 'confirmed' | 'accepted' | 'refused' | 'unknown' | 'cleared' | 'not-confirmed'
+
+/** The band alarm as kept on this device only, in the kv table under 'band:alarm'. */
+export interface StoredBandAlarm {
+  /** The local wake time the person chose, 'HH:MM' (24-hour, this device's clock). */
+  time: string
+  repeat: AlarmRepeat
+  /** On until the person turns it off, or until the time of a one-time alarm has passed. */
+  enabled: boolean
+  /** The band it was set on (its transport id): it is never armed on another band. */
+  deviceId: string
+  /** The wake instant (unix ms) of the last alarm Ember sent the band, whatever the answer. */
+  armedAt: number | null
+  /** What the band said about it. */
+  armedState: BandAlarmState
+  /** When (unix ms) the band said so. */
+  armedWhen: number | null
+  /** The instant before armedAt that the band took or may have taken, so its report of running (event 57) still counts when it arrives late. */
+  armedBefore: number | null
+  /** When the band last reported that its alarm ran (the stamp of event 57, unix ms), or null. */
+  ranAt: number | null
+}
+
+/** The last thing an alarm action did, for the screen to show as it is. */
+export interface AlarmLastResult {
+  /** 'renew' is the automatic daily re-arm; the others are the actions of the same name. */
+  action: 'set' | 'clear' | 'buzz' | 'renew'
+  outcome: AlarmSetOutcome | AlarmClearOutcome | BuzzOutcome
+  /** A plain sentence, never stronger than the band's answer (PROTOCOL.md 3.11). */
+  message: string
+  at: number
+}
+
+/** The band's own alarm (WHOOP 5.0), as a screen shows it. */
+export interface BandAlarmSnapshot {
+  /** 'yes' for a WHOOP 5.0 (and the demo band), 'no' for a WHOOP 4.0 or a heart-rate strap, 'unknown' before a band was connected. */
+  supported: 'yes' | 'no' | 'unknown'
+  /** Why not ('no'), or what to do first ('unknown'), as a sentence; null for 'yes'. */
+  reason: string | null
+  /** What the person asked for on this band, or null when they have not set an alarm on it. */
+  asked: { time: string; repeat: AlarmRepeat; enabled: boolean } | null
+  /** What the band reported about the last alarm Ember sent it: its state, its wake instant (unix ms) and when the band said so (unix ms). */
+  band: { state: BandAlarmState; wakeAt: number | null; at: number | null }
+  /** True while an alarm command waits for the band's answer: up to 20 seconds to set (the alarm and its read-back), 10 to clear, 15 for the test buzz. */
+  busy: boolean
+  /** The last result as a sentence, or null. */
+  last: AlarmLastResult | null
+  /** The band's report that its alarm ran (event 57 stamped at or after the armed time): when (unix ms) and the sentence to show. */
+  lastRan: { at: number; message: string } | null
+  /** Set when the automatic daily re-arm failed on this connection: a short sentence; nothing else changed. */
+  notice: string | null
+}
+
 /** Everything a screen reads. Replaced as a whole on every change; never changed in place. */
 export interface BandSnapshot {
   /** False when this browser cannot do Bluetooth at all; `supportHint` says why. */
@@ -68,8 +218,12 @@ export interface BandSnapshot {
   state: BandState
   /** A plain sentence, or null. Held back while an automatic reconnect runs; shown if it fails. */
   error: string | null
-  /** The connected band, or the one last used on this device (a real band before the simulator or the sample band). */
-  device: BandDevice | null
+  /**
+   * The connected band, or the one last used on this device (a real band before the simulator or
+   * the sample band), with when a download last finished (fullSyncAt) and how the last one ended
+   * (lastDownload).
+   */
+  device: BandDeviceRecord | null
   live: LiveReading | null
   /** About the last five minutes of live heart rate, oldest first. */
   liveSeries: readonly { t: number; hr: number }[]
@@ -96,6 +250,17 @@ export interface BandSnapshot {
   auto: AutoReconnectStatus
   /** True when the detailed log (Advanced) is on: the log then keeps history records with their readings. */
   detailedLog: boolean
+  /** The band's own alarm (WHOOP 5.0 only). */
+  alarm: BandAlarmSnapshot
+  /**
+   * The band check of the connection, or of the last one on this page: rows a screen can show one
+   * by one, each with a one-line meaning when something is wrong. Null before the first WHOOP connection.
+   */
+  check: BandCheck | null
+  /** What this tab is doing with the band right now: a download (its waits included), an alarm command, the band check. An app update waits while any is true. */
+  work: BandWork
+  /** The automatic download after connecting: the switch, whether one runs, and why none started. */
+  autoSync: AutoSyncStatus
 }
 
 export interface BandActions {
@@ -129,6 +294,26 @@ export interface BandActions {
   useBandHere(): Promise<void>
   /** Switches the detailed log (Advanced) on or off. Off by default; kept on this device only. */
   setDetailedLog(on: boolean): void
+  /**
+   * Sets the band's own alarm (WHOOP 5.0) for the next time this device's clock reads `time`
+   * ('HH:MM', 24-hour), at least 2 minutes ahead; 'daily' arms the next day's on each later
+   * connection. Needs a connection: without one nothing changes and the result says "Connect to
+   * the band to set its alarm." Resolves with the band's answer (also in `alarm.last`); never rejects.
+   */
+  setAlarm(time: string, repeat: AlarmRepeat): Promise<AlarmSetResult>
+  /**
+   * Changes whether the alarm that is on goes off once or every day, on this device only. Ember
+   * sends the band nothing for it: the band already holds the next alarm, and Ember renews a daily
+   * alarm when it next connects. Needs a connection, like the other alarm actions; does nothing
+   * when no alarm is on. Resolves true when the repeat changed; never rejects.
+   */
+  setAlarmRepeat(repeat: AlarmRepeat): Promise<boolean>
+  /** Clears the band's alarm and turns it off here. Needs a connection. Resolves with what the band said; never rejects. */
+  clearAlarm(): Promise<AlarmClearResult>
+  /** One short buzz, to feel what the band does. Call it straight from a tap; Ember never buzzes the band by itself. */
+  testBuzz(): Promise<BuzzResult>
+  /** Switches the automatic download after connecting on or off. On by default; kept on this device. */
+  setAutoSync(on: boolean): void
 }
 
 /** The page events the controller follows. */
@@ -184,6 +369,88 @@ export interface BandControllerOptions {
   autoStore?: AutoStore
   /** For tests: shorter waits and other limits for automatic reconnect. */
   autoTimings?: Partial<AutoTimings>
+  /** For tests: the waits of the daily alarm re-arm. */
+  alarmTimings?: Partial<AlarmTimings>
+  /** For tests: where the automatic-download switch is kept. */
+  autoSyncStore?: AutoSyncStore
+  /** For tests: the rules of the automatic download. */
+  autoSyncTimings?: Partial<AutoSyncTimings>
+  /** For tests: how band work is reported to the app (startWork of src/app/work.ts by default); returns the function that ends it. */
+  reportWork?: (work: Work) => () => void
+}
+
+/** Waits of the daily alarm re-arm. */
+export interface AlarmTimings {
+  /** After a connection is ready: how long the re-arm waits for a download to start before it runs by itself. */
+  rearmWaitMs: number
+}
+
+export const DEFAULT_ALARM_TIMINGS: AlarmTimings = { rearmWaitMs: 5000 }
+
+/** Where the band alarm is kept (kv table). */
+export const ALARM_KEY = 'band:alarm'
+
+/** An event 57 counts as the band's report that Ember's alarm ran when it is stamped this long after the armed time at most. */
+const RAN_WINDOW_MS = 60 * 60_000
+
+const ALARM_STATES: readonly BandAlarmState[] = ['none', 'confirmed', 'accepted', 'refused', 'unknown', 'cleared', 'not-confirmed']
+
+/** States in which the band holds, or may hold, the alarm Ember sent. */
+function mayBeArmed(state: BandAlarmState): boolean {
+  return state === 'confirmed' || state === 'accepted' || state === 'unknown' || state === 'not-confirmed'
+}
+
+/** The record as stored, or null when it is missing or not one Ember wrote. */
+function readStoredAlarm(value: unknown): StoredBandAlarm | null {
+  if (typeof value !== 'object' || value === null) return null
+  const v = value as Record<string, unknown>
+  const time = typeof v.time === 'string' && parseWakeTime(v.time) ? v.time : null
+  const repeat = v.repeat === 'once' || v.repeat === 'daily' ? v.repeat : null
+  const state = ALARM_STATES.find((s) => s === v.armedState) ?? null
+  const instant = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null)
+  if (time === null || repeat === null || state === null || typeof v.enabled !== 'boolean' || typeof v.deviceId !== 'string') return null
+  return {
+    time,
+    repeat,
+    enabled: v.enabled,
+    deviceId: v.deviceId,
+    armedAt: instant(v.armedAt),
+    armedState: state,
+    armedWhen: instant(v.armedWhen),
+    armedBefore: instant(v.armedBefore),
+    ranAt: instant(v.ranAt),
+  }
+}
+
+/** A one-time alarm whose time has passed counts as off, even before the record says so. */
+function enabledNow(record: StoredBandAlarm, now: number): boolean {
+  return record.enabled && !(record.repeat === 'once' && record.armedAt !== null && now > record.armedAt)
+}
+
+function sameAlarm(a: BandAlarmSnapshot, b: BandAlarmSnapshot): boolean {
+  return (
+    a.supported === b.supported &&
+    a.reason === b.reason &&
+    a.asked?.time === b.asked?.time &&
+    a.asked?.repeat === b.asked?.repeat &&
+    a.asked?.enabled === b.asked?.enabled &&
+    a.band.state === b.band.state &&
+    a.band.wakeAt === b.band.wakeAt &&
+    a.band.at === b.band.at &&
+    a.busy === b.busy &&
+    a.last === b.last &&
+    a.lastRan?.at === b.lastRan?.at &&
+    a.lastRan?.message === b.lastRan?.message &&
+    a.notice === b.notice
+  )
+}
+
+/** The short notice a failed daily re-arm leaves; never stronger than the band's answer (PROTOCOL.md 3.11). */
+function rearmNotice(result: AlarmSetResult, time: string): string {
+  const at = wakeTimeText(time)
+  if (result.outcome === 'unknown') return `The band didn't answer when Ember renewed the daily alarm for ${at}, so it may not go off. Keep a phone alarm.`
+  if (result.outcome === 'refused') return `The band didn't take the daily alarm for ${at}, so it may not go off. Keep a phone alarm, and set the alarm again.`
+  return `Ember couldn't renew the daily alarm for ${at} on this connection, so it may not go off. Keep a phone alarm, and set the alarm again.`
 }
 
 const AUTO_KEY_PREFIX = 'band:auto:'
@@ -194,6 +461,52 @@ const kvAutoStore: AutoStore = {
     return typeof value === 'object' && value !== null && typeof (value as { on?: unknown }).on === 'boolean' ? (value as { on: boolean }).on : null
   },
   set: (deviceId, on, now) => setKv(AUTO_KEY_PREFIX + deviceId, { on, changedAt: now }),
+}
+
+const kvAutoSyncStore: AutoSyncStore = {
+  get: async () => {
+    const value = await getKv<unknown>(AUTO_SYNC_KEY, null)
+    return typeof value === 'object' && value !== null && typeof (value as { on?: unknown }).on === 'boolean' ? (value as { on: boolean }).on : null
+  },
+  set: (on, now) => setKv(AUTO_SYNC_KEY, { on, changedAt: now }),
+}
+
+/** How a download ended that leaves the next one to the person for a while (h-sync-review.md 4.2). */
+const TROUBLE_OUTCOMES: ReadonlySet<string> = new Set(['damaged', 'ack-failed', 'save-failed'])
+
+function minutesWords(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  return minutes === 1 ? '1 minute' : `${minutes} minutes`
+}
+
+/** Why no automatic download started, as a sentence for the band screen. */
+function autoSyncMessage(skip: AutoSyncSkip, timings: AutoSyncTimings): string {
+  switch (skip) {
+    case 'off':
+      return 'Automatic download is off, so Ember downloads only when you ask.'
+    case 'not-band':
+      return 'Ember downloads by itself only from a WHOOP band connected normally.'
+    case 'other-tab':
+      return 'Another Ember tab has the band.'
+    case 'never-completed':
+      return 'Ember downloads by itself once a download you started has finished. Start the first one yourself and keep Ember open in front until it ends.'
+    case 'recent':
+      return `The last download finished less than ${minutesWords(timings.minGapMs)} ago.`
+    case 'trouble':
+      return `The last download ran into trouble less than ${timings.troubleMs >= 3_600_000 && timings.troubleMs % 3_600_000 === 0 ? (timings.troubleMs === 3_600_000 ? 'an hour' : `${timings.troubleMs / 3_600_000} hours`) : minutesWords(timings.troubleMs)} ago, so Ember leaves the next one to you.`
+    case 'busy':
+      return 'A download was already running.'
+    case 'alarm':
+      return 'The band was busy with an alarm command.'
+    case 'hidden':
+      return 'Ember was not in front when the band connected. It downloads once you come back to it, if the band is still connected.'
+    case 'connection-ended':
+      return 'The connection ended before the download could start.'
+  }
+}
+
+function sameAutoSync(a: AutoSyncStatus, b: AutoSyncStatus): boolean {
+  return a.enabled === b.enabled && a.running === b.running && a.skipped === b.skipped && a.message === b.message
 }
 
 function browserPage(): PageEnv {
@@ -285,7 +598,7 @@ export class BandController {
   /** The clock of the log notes (the client's, so that test logs stay in order). */
   private readonly logNow: () => number
   private snapshot: BandSnapshot
-  private stored: BandDevice | null = null
+  private stored: BandDeviceRecord | null = null
   private notice: string | null = null
   private localError: string | null = null
   private started: boolean
@@ -324,6 +637,49 @@ export class BandController {
   private linkLostPending = false
   /** Mounted components that show live heart rate (wantLive). */
   private liveWants = 0
+  /** The client's clock: the alarm arithmetic and the log notes use it. */
+  private readonly clock: () => number
+  private readonly alarmTimings: AlarmTimings
+  /** The band alarm kept on this device: undefined until read, null when there is none. */
+  private alarmRecord: StoredBandAlarm | null | undefined = undefined
+  /** Bumped by every change of alarmRecord, so a read that was started earlier does not undo it. */
+  private alarmVersion = 0
+  private alarmLoading: Promise<StoredBandAlarm | null> | null = null
+  private alarmLast: AlarmLastResult | null = null
+  private alarmNotice: string | null = null
+  /** The client state last seen, to tell a new connection from the end of a download. */
+  private lastState: BandState
+  /** Connections that reached 'ready' on this page; the daily re-arm runs once for each. */
+  private connections = 0
+  /** The connection the daily re-arm ran for (or found nothing to do on). */
+  private rearmedFor = -1
+  /** The connection on which the person set or cleared the alarm: no re-arm then. */
+  private alarmTouchedFor = -1
+  private rearmRun: Promise<void> | null = null
+  private rearmTimer: ReturnType<typeof setTimeout> | null = null
+  /** A download started (or the automatic sync said one would) on this connection: the re-arm waits for its end. */
+  private downloadExpected = false
+  /** A download is running (as last reported by the client). */
+  private downloadRunning = false
+  /** Turns a one-time alarm off once its time has passed. */
+  private onceTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly autoSyncStore: AutoSyncStore
+  private readonly autoSyncTimings: AutoSyncTimings
+  /** The automatic-download switch as last read or set; null until read (counts as on). */
+  private autoSyncOn: boolean | null = null
+  /** Why no automatic download started on the last connection that became ready; null when one did. */
+  private autoSyncSkipped: AutoSyncSkip | null = null
+  /** The automatic download Ember decided on, from that moment until it has ended; null otherwise. */
+  private autoSyncRun: Promise<void> | null = null
+  /** True from the decision to download by itself until the download has been asked for. */
+  private autoSyncStarting = false
+  /** The connection that became ready while the page was in the background: it decides again once the page is in front. -1: none. */
+  private autoSyncHiddenFor = -1
+  private readonly reportWork: (work: Work) => () => void
+  /** Ends the band work this page reported (src/app/work.ts); null while none is reported. */
+  private workEnd: (() => void) | null = null
+  /** The page is going away (pagehide): no band work is reported until it is shown again. */
+  private pageGone = false
 
   constructor(options: BandControllerOptions = {}) {
     const ingest: IngestFn = async (samples, src) => {
@@ -338,10 +694,15 @@ export class BandController {
     this.recompute = options.clientDeps?.recompute ?? recomputeHealth
     this.log = options.clientDeps?.log ?? bandLog
     this.logNow = options.clientDeps?.now ?? (() => Date.now())
+    this.clock = this.logNow
+    this.alarmTimings = { ...DEFAULT_ALARM_TIMINGS, ...options.alarmTimings }
     this.page = options.page ?? browserPage()
     this.findRemembered = options.remembered ?? ((device) => WebBluetoothTransport.remembered(device.id, device.name))
     this.autoStore = options.autoStore ?? kvAutoStore
     this.autoTimings = { ...DEFAULT_AUTO_TIMINGS, ...options.autoTimings }
+    this.autoSyncStore = options.autoSyncStore ?? kvAutoSyncStore
+    this.autoSyncTimings = { ...DEFAULT_AUTO_SYNC_TIMINGS, ...options.autoSyncTimings }
+    this.reportWork = options.reportWork ?? startWork
     const env = options.ownership === undefined ? browserOwnershipEnv(this.log.tabId) : options.ownership
     this.ownership = new BandOwnership(env ? { ...env, tabId: env.tabId ?? this.log.tabId } : null, {
       lost: () => this.onOwnershipLost(),
@@ -350,6 +711,8 @@ export class BandController {
         this.refresh()
         // Another tab started, ended or handed over a connection, and stored its log as it did.
         void this.log.refresh()
+        // It may have set or cleared the band's alarm too.
+        void this.loadAlarm(true).then(() => this.refresh())
       },
       note: (text) => this.note(text),
     })
@@ -384,12 +747,22 @@ export class BandController {
       otherTabDownloading: false,
       auto: { running: false, possible: false, reason: 'no-band', message: AUTO_MESSAGES['no-band'], enabled: true },
       detailedLog: this.log.detailed,
+      alarm: { supported: 'unknown', reason: ALARM_NEEDS_CONNECTION, asked: null, band: { state: 'none', wakeAt: null, at: null }, busy: false, last: null, lastRan: null, notice: null },
+      check: this.client.check,
+      work: this.client.work,
+      autoSync: { enabled: true, running: false, skipped: null, message: null },
     }
+    this.lastState = this.client.state
+    this.client.setPageVisible(this.page.visible())
     const refresh = () => this.refresh()
     this.client.on('state', ({ state }) => {
       if (state === 'ready') this.readyAt = Date.now()
+      // A new connection, not the end of a download on the same one.
+      const fresh = state === 'ready' && this.lastState !== 'ready' && this.lastState !== 'syncing'
       this.holdScreen()
       this.syncOwnership()
+      this.onAlarmState(state)
+      if (fresh) this.onConnectionReady()
     })
     this.client.on('state', refresh)
     this.client.on('device', refresh)
@@ -397,9 +770,16 @@ export class BandController {
     this.client.on('battery', refresh)
     this.client.on('sync', (progress) => {
       this.announceDownload(progress)
+      this.onAlarmSync(progress)
       this.refresh()
     })
     this.client.on('linkLost', (event) => this.onLinkLost(event))
+    this.client.on('alarm', (event) => void this.onAlarmEvent(event))
+    this.client.on('check', refresh)
+    this.client.on('work', () => {
+      this.syncWork()
+      this.refresh()
+    })
     this.updateLiveWanted()
     this.unlisten.push(
       this.page.on('visible', () => this.onVisible()),
@@ -426,6 +806,11 @@ export class BandController {
         this.log.setDetailed(on, this.logNow())
         this.refresh()
       },
+      setAlarm: (time, repeat) => this.setAlarm(time, repeat),
+      setAlarmRepeat: (repeat) => this.setAlarmRepeat(repeat),
+      clearAlarm: () => this.clearAlarm(),
+      testBuzz: () => this.testBuzz(),
+      setAutoSync: (on) => this.setAutoSync(on),
     }
   }
 
@@ -456,6 +841,9 @@ export class BandController {
       const devices = await listDevices()
       this.stored = preferredDevice(devices)
       if (this.stored && isRealDevice(this.stored)) await this.readAutoFlag(this.stored.id)
+      await this.readAutoSync()
+      await this.loadAlarm()
+      await this.checkOnce()
     } catch (error) {
       this.note(`start: ${error instanceof Error ? error.message : 'could not read stored band data'}`)
     }
@@ -501,6 +889,11 @@ export class BandController {
   /** For tests: stops following the page and closes the hand-over channel. */
   dispose(): void {
     for (const stop of this.unlisten.splice(0)) stop()
+    this.pageGone = true
+    this.syncWork()
+    this.clearRearmTimer()
+    if (this.onceTimer) clearTimeout(this.onceTimer)
+    this.onceTimer = null
     this.ownership.dispose()
   }
 
@@ -555,6 +948,8 @@ export class BandController {
       (error: unknown) => {
         if (!this.screenNoted) this.note(`screen wake lock: refused (${errorName(error)})`)
         this.screenNoted = true
+        // The download's last sentence can then say why the page may have been paused.
+        this.client.noteWakeLockRefused()
       },
     )
   }
@@ -582,6 +977,10 @@ export class BandController {
     const fresh = this.autoStatus()
     const auto = sameAuto(s.auto, fresh) ? s.auto : fresh
     const detailedLog = this.log.detailed
+    const alarmNow = this.alarmSnapshot()
+    const alarm = sameAlarm(s.alarm, alarmNow) ? s.alarm : alarmNow
+    const autoSyncNow = this.autoSyncStatus()
+    const autoSync = sameAutoSync(s.autoSync, autoSyncNow) ? s.autoSync : autoSyncNow
     if (
       !force &&
       s.state === c.state &&
@@ -597,11 +996,15 @@ export class BandController {
       s.owner === owner &&
       s.otherTabDownloading === otherTabDownloading &&
       s.auto === auto &&
-      s.detailedLog === detailedLog
+      s.detailedLog === detailedLog &&
+      s.alarm === alarm &&
+      s.check === c.check &&
+      s.work === c.work &&
+      s.autoSync === autoSync
     ) {
       return
     }
-    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, handshakeWait: c.handshakeWait, mode: c.mode, notice, owner, otherTabDownloading, auto, detailedLog }
+    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, handshakeWait: c.handshakeWait, mode: c.mode, notice, owner, otherTabDownloading, auto, detailedLog, alarm, check: c.check, work: c.work, autoSync }
     for (const listener of [...this.listeners]) listener()
   }
 
@@ -620,7 +1023,9 @@ export class BandController {
     } finally {
       if (this.manualRun === attempt) this.manualRun = null
       const transport = this.client.knownTransport
-      if (this.client.state === 'ready' && transport && transport.id !== SIM_DEVICE_ID && transport.generation !== 'sim') {
+      // 'syncing': the automatic download may already have started on the connection the tap made.
+      const connected = this.client.state === 'ready' || this.client.state === 'syncing'
+      if (connected && transport && transport.id !== SIM_DEVICE_ID && transport.generation !== 'sim') {
         // Connecting by hand switches automatic reconnect on for this band, and clears a block a tap has fixed.
         this.autoBlocked = null
         await this.writeAutoFlag(transport.id, true)
@@ -1087,6 +1492,502 @@ export class BandController {
     }
   }
 
+  // -------------------------------------------------------------- automatic download after connecting
+
+  private async readAutoSync(): Promise<void> {
+    try {
+      const on = await this.autoSyncStore.get()
+      // A switch set on this page while it was being read wins.
+      if (this.autoSyncOn === null) this.autoSyncOn = on ?? true
+    } catch {
+      // Never set, or unreadable: on.
+      this.autoSyncOn ??= true
+    }
+  }
+
+  /** The switch, from a tap. A download that is running goes on; Cancel stops it. */
+  private setAutoSync(on: boolean): void {
+    const was = this.autoSyncOn !== false
+    this.autoSyncOn = on
+    if (was !== on) this.note(`automatic download: switched ${on ? 'on' : 'off'}`)
+    void this.autoSyncStore.set(on, Date.now()).catch(() => undefined)
+    this.refresh()
+  }
+
+  private autoSyncStatus(): AutoSyncStatus {
+    const skipped = this.autoSyncSkipped
+    return {
+      enabled: this.autoSyncOn !== false,
+      running: this.autoSyncRun !== null,
+      skipped,
+      message: skipped ? autoSyncMessage(skipped, this.autoSyncTimings) : null,
+    }
+  }
+
+  /**
+   * Why Ember may not download by itself now; null when it may (h-sync-review.md 4.2): the switch
+   * is on, a WHOOP band is connected normally in this tab and the page is in front, a download
+   * the person started has finished on this band before (fullSyncAt), the last finished one is at
+   * least minGapMs old, the last download did not run into trouble within troubleMs, and no
+   * download (or its wait) and no alarm command is running.
+   */
+  private autoSyncSkip(): AutoSyncSkip | null {
+    const c = this.client
+    if (this.autoSyncOn === false) return 'off'
+    const transport = c.knownTransport
+    if (!transport || transport.generation === 'sim' || transport.id === SIM_DEVICE_ID || transport.id === SAMPLE_DEVICE_ID || c.mode !== 'full') return 'not-band'
+    if (!this.ownership.isOwner()) return 'other-tab'
+    if (!this.page.visible()) return 'hidden'
+    const device = c.device
+    const full = device?.fullSyncAt
+    if (full === undefined) return 'never-completed'
+    const now = this.clock()
+    // A time ahead of the clock (the clock was set back) does not hold the download back.
+    const age = now - full
+    if (age >= 0 && age < this.autoSyncTimings.minGapMs) return 'recent'
+    const last = device?.lastDownload
+    if (last && TROUBLE_OUTCOMES.has(last.outcome) && now - last.at >= 0 && now - last.at < this.autoSyncTimings.troubleMs) return 'trouble'
+    if (c.work.download || c.sync.running) return 'busy'
+    if (c.work.alarm || c.alarmBusy) return 'alarm'
+    return null
+  }
+
+  /**
+   * A new connection became ready. When the rules allow it, a normal download starts (never a
+   * trial), once the tap or the automatic reconnect that made the connection has finished. The
+   * daily alarm re-arm waits for it, and runs once it has ended, however it ended.
+   */
+  private onConnectionReady(): void {
+    const connection = this.connections
+    const skip = this.autoSyncRun ? 'busy' : this.autoSyncSkip()
+    this.autoSyncHiddenFor = skip === 'hidden' ? connection : -1
+    if (skip) {
+      this.skipAutoSync(skip)
+      return
+    }
+    this.expectDownload()
+    this.autoSyncSkipped = null
+    this.autoSyncStarting = true
+    const run = this.runAutoSync(connection)
+      .catch((error: unknown) => this.note(`automatic download: stopped by an unexpected error (${errorName(error)})`))
+      .finally(() => {
+        if (this.autoSyncRun === run) this.autoSyncRun = null
+        this.autoSyncStarting = false
+        this.syncWork()
+        this.refresh()
+        // However it ended, or if it never started: the daily alarm re-arm runs now if it is due.
+        void this.afterDownload()
+      })
+    this.autoSyncRun = run
+    this.syncWork()
+    this.refresh()
+  }
+
+  private async runAutoSync(connection: number): Promise<void> {
+    // The tap or the automatic reconnect that made the connection reads the state it reached first.
+    await sleep(0)
+    for (let i = 0; i < 3 && (this.manualRun || this.autoRun); i++) await (this.manualRun ?? this.autoRun)?.catch(() => undefined)
+    if (this.autoSyncOn === null) await this.readAutoSync()
+    // The connection it was decided for is gone (or another one is opening): nothing to download from.
+    const state = this.client.state
+    const ended = connection !== this.connections || !this.client.linkOpen || (state !== 'ready' && state !== 'syncing')
+    const skip = ended ? 'connection-ended' : this.autoSyncSkip()
+    if (skip) {
+      this.skipAutoSync(skip)
+      return
+    }
+    const full = this.client.device?.fullSyncAt
+    const hours = full !== undefined ? ((this.clock() - full) / 3_600_000).toFixed(1) : '?'
+    this.note(`automatic download: starting (last full download ${hours} h ago)`)
+    const download = this.client.syncNow({ automatic: true })
+    this.autoSyncStarting = false
+    this.syncWork()
+    this.refresh()
+    await download
+  }
+
+  private skipAutoSync(skip: AutoSyncSkip): void {
+    this.autoSyncSkipped = skip
+    this.note(`automatic download: not starting (${skip})`)
+    this.refresh()
+  }
+
+  // -------------------------------------------------------------- band work
+
+  /**
+   * Reports band work to the app (src/app/work.ts) while this tab downloads (its waits for the
+   * band included), runs an alarm command or checks the band, so an update never reloads the
+   * page under it; and ends the report on every way out: finished, failed, cancelled, link lost,
+   * the band taken by another tab, or the page going away for good.
+   */
+  private syncWork(): void {
+    const w = this.client.work
+    const busy = !this.pageGone && (w.download || w.alarm || w.check || this.autoSyncStarting)
+    if (busy && !this.workEnd) {
+      this.workEnd = this.reportWork({ kind: 'band' })
+    } else if (!busy && this.workEnd) {
+      const end = this.workEnd
+      this.workEnd = null
+      end()
+    }
+  }
+
+  // -------------------------------------------------------------- the band's alarm (WHOOP 5.0)
+
+  /**
+   * For the automatic sync: a download will start on this connection, later than the re-arm
+   * would wait for one (rearmWaitMs after 'ready'). The daily re-arm then waits for the download
+   * to end; call afterDownload() when it has ended, or when it did not start after all.
+   */
+  expectDownload(): void {
+    if (!this.connectedNow()) return
+    this.downloadExpected = true
+    this.clearRearmTimer()
+  }
+
+  /**
+   * For the automatic sync: the download it started on this connection has ended, however it
+   * ended. Runs the daily alarm re-arm now if it is due: once per connection, in the tab that
+   * owns the band, after the band has left the transfer. A download that ends re-arms by itself
+   * too; calling this as well does no harm. Resolves when the re-arm, if any, has ended; never rejects.
+   */
+  afterDownload(): Promise<void> {
+    return this.rearm('the download ended')
+  }
+
+  private connectedNow(): boolean {
+    const state = this.client.state
+    return state === 'ready' || state === 'syncing'
+  }
+
+  /** A new connection reached 'ready': the daily re-arm waits a little for a download, then runs by itself. */
+  private onAlarmState(state: BandState): void {
+    const before = this.lastState
+    this.lastState = state
+    if (state === 'ready' && before !== 'ready' && before !== 'syncing') {
+      this.connections += 1
+      this.downloadExpected = this.downloadRunning
+      this.clearRearmTimer()
+      this.rearmTimer = setTimeout(() => {
+        this.rearmTimer = null
+        if (!this.downloadExpected) void this.rearm('no download started')
+      }, this.alarmTimings.rearmWaitMs)
+      void this.checkOnce().then(() => this.refresh())
+      return
+    }
+    if (state !== 'ready' && state !== 'syncing') this.clearRearmTimer()
+  }
+
+  /** A download started or ended: the daily re-arm waits for it, and runs once it has ended. */
+  private onAlarmSync(progress: SyncProgress): void {
+    if (progress.running && !this.downloadRunning) {
+      this.downloadRunning = true
+      this.downloadExpected = true
+      this.clearRearmTimer()
+    } else if (!progress.running && this.downloadRunning) {
+      this.downloadRunning = false
+      void this.rearm('the download ended')
+    }
+  }
+
+  private clearRearmTimer(): void {
+    if (this.rearmTimer) clearTimeout(this.rearmTimer)
+    this.rearmTimer = null
+  }
+
+  /** The band alarm kept on this device; read once (or again with `fresh`), then kept in step with every change. */
+  private loadAlarm(fresh = false): Promise<StoredBandAlarm | null> {
+    if (this.alarmRecord !== undefined && !fresh) return Promise.resolve(this.alarmRecord)
+    if (this.alarmLoading) return this.alarmLoading
+    const version = this.alarmVersion
+    const loading = getKv<unknown>(ALARM_KEY, null)
+      .then(
+        (value) => {
+          // A change made while this was read wins over what was read.
+          if (this.alarmVersion === version) this.alarmRecord = readStoredAlarm(value)
+        },
+        () => {
+          this.alarmRecord ??= null
+        },
+      )
+      .then(() => {
+        this.alarmLoading = null
+        this.scheduleOnce()
+        return this.alarmRecord ?? null
+      })
+    this.alarmLoading = loading
+    return loading
+  }
+
+  private async saveAlarm(record: StoredBandAlarm): Promise<void> {
+    this.alarmRecord = record
+    this.alarmVersion += 1
+    this.scheduleOnce()
+    this.refresh()
+    try {
+      await setKv(ALARM_KEY, record)
+    } catch (error) {
+      this.note(`alarm: could not store the alarm setting (${errorName(error)}); kept for this page`)
+    }
+  }
+
+  /** The record, when it belongs to the band of this connection (or the band last used): an alarm is never carried to another band. */
+  private alarmOf(record: StoredBandAlarm | null | undefined): StoredBandAlarm | null {
+    const id = this.client.knownTransport?.id ?? this.stored?.id ?? null
+    return record && id !== null && record.deviceId === id ? record : null
+  }
+
+  /** A one-time alarm turns off once its time has passed; a timer does it while the page is open. */
+  private async checkOnce(): Promise<void> {
+    const record = await this.loadAlarm()
+    if (!record || record.repeat !== 'once' || !record.enabled || record.armedAt === null) return
+    if (this.clock() <= record.armedAt) {
+      this.scheduleOnce()
+      return
+    }
+    this.note('alarm: the time of the one-time alarm has passed; it is off now')
+    await this.saveAlarm({ ...record, enabled: false })
+  }
+
+  private scheduleOnce(): void {
+    if (this.onceTimer) clearTimeout(this.onceTimer)
+    this.onceTimer = null
+    const record = this.alarmRecord
+    if (!record || record.repeat !== 'once' || !record.enabled || record.armedAt === null) return
+    const wait = record.armedAt - this.clock() + 1000
+    // A wait of more than a day is checked again when the page next becomes visible or connects.
+    if (wait <= 0 || wait > 26 * 3_600_000) return
+    const timer = setTimeout(() => {
+      this.onceTimer = null
+      void this.checkOnce().then(() => this.refresh())
+    }, wait)
+    ;(timer as { unref?: () => void }).unref?.()
+    this.onceTimer = timer
+  }
+
+  private alarmSupport(): Pick<BandAlarmSnapshot, 'supported' | 'reason'> {
+    let kind = this.client.alarmSupport
+    const stored = this.stored
+    if (kind === 'unknown' && stored && stored.id !== SAMPLE_DEVICE_ID) {
+      const g = stored.generation
+      kind = g === 'whoop5' || g === 'sim' ? 'yes' : g === 'whoop4' ? 'whoop4' : g === 'hrs' ? 'other' : 'unknown'
+    }
+    if (kind === 'yes') return { supported: 'yes', reason: null }
+    if (kind === 'whoop4') return { supported: 'no', reason: ALARM_UNSUPPORTED_WHOOP4 }
+    if (kind === 'other') return { supported: 'no', reason: ALARM_UNSUPPORTED_OTHER }
+    return { supported: 'unknown', reason: ALARM_NEEDS_CONNECTION }
+  }
+
+  private alarmSnapshot(): BandAlarmSnapshot {
+    const record = this.alarmOf(this.alarmRecord)
+    const now = this.clock()
+    return {
+      ...this.alarmSupport(),
+      asked: record ? { time: record.time, repeat: record.repeat, enabled: enabledNow(record, now) } : null,
+      band: record ? { state: record.armedState, wakeAt: record.armedAt, at: record.armedWhen } : { state: 'none', wakeAt: null, at: null },
+      busy: this.client.alarmBusy,
+      last: this.alarmLast,
+      lastRan: record && record.ranAt !== null ? { at: record.ranAt, message: `The band reported that its alarm ran at ${localClockText(record.ranAt)}.` } : null,
+      notice: this.alarmNotice,
+    }
+  }
+
+  /** Runs one alarm command of the client, showing it as busy while it waits for the band. */
+  private async alarmCall<T>(run: () => Promise<T>): Promise<T> {
+    const pending = run()
+    this.refresh()
+    try {
+      return await pending
+    } finally {
+      this.refresh()
+    }
+  }
+
+  private async setAlarm(time: string, repeat: AlarmRepeat): Promise<AlarmSetResult> {
+    if (repeat !== 'once' && repeat !== 'daily') {
+      const result: AlarmSetResult = { outcome: 'blocked', wakeUnix: null, detail: null, message: 'Choose whether the alarm goes off once or every day.', at: this.clock() }
+      this.alarmLast = { action: 'set', outcome: result.outcome, message: result.message, at: result.at }
+      this.refresh()
+      return result
+    }
+    const previous = await this.loadAlarm()
+    const transport = this.client.knownTransport
+    // Another tab has the band: this tab has no connection, and says where the band is.
+    const otherTab = this.ownership.owner() === 'other-tab' && !this.connectedNow()
+    const result: AlarmSetResult = otherTab
+      ? { outcome: 'blocked', wakeUnix: null, detail: null, message: HANDED_OVER, at: this.clock() }
+      : await this.alarmCall(() => this.client.setAlarm(time))
+    if (transport && result.wakeUnix !== null && result.outcome !== 'blocked' && result.outcome !== 'unsupported') {
+      // Sent: what the person asked for is kept, with what the band said. Nothing is kept when nothing was sent.
+      this.alarmTouchedFor = this.connections
+      const mine = this.alarmOf(previous)
+      const before = mine && mine.armedAt !== null && mayBeArmed(mine.armedState) ? mine.armedAt : null
+      // Read again: an event 57 may have been noted while the band answered.
+      const latest = this.alarmRecord && this.alarmRecord.deviceId === transport.id ? this.alarmRecord : null
+      await this.saveAlarm({
+        time,
+        repeat,
+        enabled: true,
+        deviceId: transport.id,
+        armedAt: result.wakeUnix * 1000,
+        armedState: result.outcome === 'confirmed' || result.outcome === 'accepted' || result.outcome === 'refused' ? result.outcome : 'unknown',
+        armedWhen: result.at,
+        armedBefore: before,
+        ranAt: latest?.ranAt ?? null,
+      })
+      this.alarmNotice = null
+      this.note(`alarm: set by hand for ${time} (${repeat}): ${result.outcome}`)
+    }
+    this.alarmLast = { action: 'set', outcome: result.outcome, message: result.message, at: result.at }
+    this.refresh()
+    return result
+  }
+
+  /**
+   * The Every day switch while an alarm is on: only what is kept here changes. The band holds a
+   * single alarm instant either way (PROTOCOL.md 3.11); Ember arms the next day's when it connects
+   * for a daily alarm, and a one-time alarm turns off once its instant has passed. Counts as a
+   * change by hand on this connection, so the daily re-arm sends nothing more on it.
+   */
+  private async setAlarmRepeat(repeat: AlarmRepeat): Promise<boolean> {
+    if (repeat !== 'once' && repeat !== 'daily') return false
+    const mine = this.alarmOf(await this.loadAlarm())
+    if (!mine || !enabledNow(mine, this.clock()) || mine.repeat === repeat || !this.connectedNow()) return false
+    this.alarmTouchedFor = this.connections
+    // Read again: an event 57 may have been noted meanwhile.
+    const latest = this.alarmOf(this.alarmRecord) ?? mine
+    await this.saveAlarm({ ...latest, repeat })
+    this.note(`alarm: repeat changed by hand to ${repeat} (nothing sent to the band)`)
+    return true
+  }
+
+  private async clearAlarm(): Promise<AlarmClearResult> {
+    await this.loadAlarm()
+    const otherTab = this.ownership.owner() === 'other-tab' && !this.connectedNow()
+    const result: AlarmClearResult = otherTab ? { outcome: 'blocked', message: HANDED_OVER, at: this.clock() } : await this.alarmCall(() => this.client.clearAlarm())
+    if (result.outcome === 'cleared' || result.outcome === 'not-confirmed') {
+      this.alarmTouchedFor = this.connections
+      // Off here either way: the person asked for it. The band state says whether it may still go off.
+      const mine = this.alarmOf(this.alarmRecord)
+      if (mine) await this.saveAlarm({ ...mine, enabled: false, armedState: result.outcome, armedWhen: result.at })
+      this.alarmNotice = null
+      this.note(`alarm: cleared by hand: ${result.outcome}`)
+    }
+    this.alarmLast = { action: 'clear', outcome: result.outcome, message: result.message, at: result.at }
+    this.refresh()
+    return result
+  }
+
+  private async testBuzz(): Promise<BuzzResult> {
+    const mine = this.alarmOf(await this.loadAlarm())
+    // An alarm set on an earlier visit counts too: no buzz within 10 minutes of it.
+    const alarmAt = mine && mine.armedAt !== null && mayBeArmed(mine.armedState) ? Math.round(mine.armedAt / 1000) : null
+    const otherTab = this.ownership.owner() === 'other-tab' && !this.connectedNow()
+    const result: BuzzResult = otherTab ? { outcome: 'blocked', message: HANDED_OVER, at: this.clock() } : await this.alarmCall(() => this.client.testBuzz({ alarmAt }))
+    this.alarmLast = { action: 'buzz', outcome: result.outcome, message: result.message, at: result.at }
+    this.refresh()
+    return result
+  }
+
+  /**
+   * The daily re-arm: once per connection, after the download of that connection has ended (or
+   * when none started within rearmWaitMs), the band's alarm is armed for the next occurrence of
+   * the daily time and read back. Only for a daily alarm that is on and was set on this band, in
+   * the tab that has it. A failure leaves a short notice and changes nothing else.
+   */
+  private rearm(trigger: string): Promise<void> {
+    if (this.rearmRun) return this.rearmRun
+    const connection = this.connections
+    if (this.rearmedFor === connection || !this.connectedNow()) return Promise.resolve()
+    this.rearmedFor = connection
+    this.clearRearmTimer()
+    const run = this.runRearm(trigger, connection)
+      .catch((error: unknown) => this.note(`alarm: the daily re-arm stopped by an unexpected error (${errorName(error)})`))
+      .finally(() => {
+        if (this.rearmRun === run) this.rearmRun = null
+        this.refresh()
+      })
+    this.rearmRun = run
+    return run
+  }
+
+  private async runRearm(trigger: string, connection: number): Promise<void> {
+    const first = this.alarmOf(await this.loadAlarm())
+    if (!first || first.repeat !== 'daily' || !first.enabled) return
+    if (this.client.alarmSupport !== 'yes' || this.client.mode !== 'full') return
+    this.note(`alarm: renewing the daily alarm for ${first.time} (${trigger})`)
+    if (!(await this.alarmQuiet(connection))) {
+      this.note('alarm: daily alarm not renewed: the connection ended first')
+      return
+    }
+    if (this.alarmTouchedFor === connection) {
+      this.note('alarm: daily alarm not renewed: it was set or cleared by hand on this connection')
+      return
+    }
+    // Read again: the person may have changed it while the download ran.
+    const record = this.alarmOf(this.alarmRecord)
+    if (!record || record.repeat !== 'daily' || !record.enabled) return
+    const armed = record.armedAt !== null && mayBeArmed(record.armedState) ? record.armedAt : null
+    const from = dailyRearmFrom(this.clock(), armed)
+    if (from === null) {
+      this.note("alarm: daily alarm not renewed: the band's alarm is due within 2 minutes")
+      return
+    }
+    const result = await this.alarmCall(() => this.client.setAlarm(record.time, { notBefore: from }))
+    this.note(`alarm: daily alarm renewal ${result.outcome}: ${result.message}`)
+    if ((result.outcome === 'confirmed' || result.outcome === 'accepted') && result.wakeUnix !== null) {
+      const wakeAt = result.wakeUnix * 1000
+      // Read again: an event 57 may have been noted while the band answered.
+      const latest = this.alarmOf(this.alarmRecord) ?? record
+      await this.saveAlarm({
+        ...latest,
+        armedAt: wakeAt,
+        armedState: result.outcome,
+        armedWhen: result.at,
+        armedBefore: armed !== null && armed !== wakeAt ? armed : latest.armedBefore,
+      })
+      this.alarmLast = { action: 'renew', outcome: result.outcome, message: result.message, at: result.at }
+      this.alarmNotice = null
+      return
+    }
+    this.alarmNotice = rearmNotice(result, record.time)
+  }
+
+  /**
+   * Waits until the band could take an alarm command on `connection`: no download running and the
+   * band out of any transfer (client.alarmWaitMs). False when that connection ended first.
+   */
+  private async alarmQuiet(connection: number): Promise<boolean> {
+    for (;;) {
+      if (connection !== this.connections || !this.connectedNow()) return false
+      const c = this.client
+      const left = c.state === 'syncing' || c.sync.running || c.alarmBusy ? 500 : c.alarmWaitMs()
+      if (left <= 0) return true
+      await sleep(Math.min(left + 20, 1000))
+    }
+  }
+
+  /**
+   * The band reported that its alarm ran (event 57): kept when it is stamped at or after an alarm
+   * Ember armed on it. Only a report of the alarm the record holds now (armedAt) turns a one-time
+   * alarm off; a late report of the one before it (armedBefore) is shown and changes nothing else,
+   * because the band still holds the newer alarm.
+   */
+  private async onAlarmEvent(event: AlarmEventNotice): Promise<void> {
+    if (event.kind !== 'alarm-ran' || !event.plausible) return
+    const record = this.alarmOf(await this.loadAlarm())
+    if (!record) return
+    const at = event.bandUnix * 1000
+    const matches = (armed: number | null): boolean => armed !== null && at >= armed && at - armed <= RAN_WINDOW_MS
+    const own = record.armedAt !== null && mayBeArmed(record.armedState) && matches(record.armedAt)
+    if (!own && !matches(record.armedBefore)) {
+      this.note('alarm: the band reported that an alarm ran, at a time that matches no alarm Ember set; not shown')
+      return
+    }
+    if (record.ranAt !== null && record.ranAt >= at) return
+    await this.saveAlarm({ ...record, ranAt: at, enabled: record.repeat === 'once' && own ? false : record.enabled })
+  }
+
   // -------------------------------------------------------------- the page
 
   private connectionActive(): boolean {
@@ -1102,6 +2003,7 @@ export class BandController {
   }
 
   private onHidden(): void {
+    this.client.setPageVisible(false)
     this.updateLiveWanted()
     this.hiddenAt = Date.now()
     this.ownership.pageHidden()
@@ -1112,6 +2014,7 @@ export class BandController {
   }
 
   private onVisible(): void {
+    this.client.setPageVisible(true)
     this.updateLiveWanted()
     if (this.hiddenNoted && this.hiddenAt !== null) this.note(`page visible again after ${Math.round((Date.now() - this.hiddenAt) / 1000)} s`)
     this.hiddenAt = null
@@ -1122,12 +2025,24 @@ export class BandController {
     // On an iPhone, Bluetooth comes from a Safari extension the person sets up in another app and then comes back from.
     this.recheckSupport()
     void this.log.refresh()
+    // Another tab may have changed the alarm, and a one-time alarm's time may have passed while the page slept.
+    void this.loadAlarm(true)
+      .then(() => this.checkOnce())
+      .then(() => this.refresh())
+    // A connection that became ready while the page was in the background downloads now, if the rules still allow it.
+    const hiddenFor = this.autoSyncHiddenFor
+    this.autoSyncHiddenFor = -1
+    if (hiddenFor === this.connections && this.client.state === 'ready') this.onConnectionReady()
     const trigger = this.linkLostPending ? 'link-lost' : 'visible'
     this.linkLostPending = false
     void this.autoReconnect(trigger)
   }
 
   private onPageShow(persisted: boolean): void {
+    // Back from the back-forward cache: band work is reported again (there is none until a connection starts).
+    this.pageGone = false
+    this.client.setPageVisible(this.page.visible())
+    this.syncWork()
     // A page restored from the back-forward cache keeps its old answer about Bluetooth.
     this.recheckSupport()
     if (persisted) void this.autoReconnect('pageshow')
@@ -1135,6 +2050,11 @@ export class BandController {
 
   /** The page is going away (or into the back-forward cache): close the link at once without writing, and let go of the band. */
   private onPageHide(): void {
+    // Hidden for good (or into the back-forward cache): whatever the band was doing ends with the
+    // link below, and an update no longer waits for it.
+    this.pageGone = true
+    this.syncWork()
+    this.client.setPageVisible(false)
     this.stopAuto()
     this.client.release('page-closing')
     void this.ownership.release()

@@ -488,6 +488,92 @@ async function band(browser) {
   check('band: the wait ended without an error', !/did not finish|did not start/.test(await bodyText(page)))
   await checkFits(page, 'band: synced')
   await shot(page, 'band-synced')
+  // The band check, with what the download changed.
+  check(
+    'band: the band check shows each row in plain words',
+    await seen(page, /Band check[\s\S]*Checked when Ember connected[\s\S]*Software[\s\S]*Battery[\s\S]*Clock[\s\S]*Answers Ember[\s\S]*Recording[\s\S]*Waiting to download[\s\S]*Live heart rate[\s\S]*Last download/),
+  )
+  check('band: the band check has the finished download', /Last download\s*Finished, (just now|\d+ min ago)/.test(await bodyText(page)))
+  check('band: the band check does not keep a backlog the download fetched', /Waiting to download\s*Nothing, as of the last download/.test(await bodyText(page)))
+  // The automatic-download switch: on by default, with what it does not do; it switches off and on.
+  const autoSwitch = page.getByRole('switch', { name: 'Download new history when Ember connects', exact: true })
+  check('band: the automatic download switch is on, with its note', (await autoSwitch.getAttribute('aria-checked')) === 'true' && /It starts only after a download you started yourself has completed\./.test(await bodyText(page)))
+  await autoSwitch.click()
+  const switchedOff = (await autoSwitch.getAttribute('aria-checked')) === 'false'
+  await autoSwitch.click()
+  check('band: the automatic download switch turns off and on', switchedOff && (await autoSwitch.getAttribute('aria-checked')) === 'true')
+  // The band's alarm: experimental, and how Every day works.
+  check('band: the alarm says it is experimental', /Alarms on WHOOP 5\.0 are experimental: Ember can't promise it will vibrate or wake you, so keep a phone alarm\./.test(await bodyText(page)))
+  check('band: Every day says how it works', /Ember sets the next alarm whenever it connects to the band, for example at the morning download\. The official WHOOP app may clear it if it connects\./.test(await bodyText(page)))
+  // A wake time three hours ahead, as this browser's clock reads it, so the test buzz is never within 10 minutes of it.
+  // The card writes times the way the browser does (12-hour with AM and PM in en-US), so the words come from the browser too.
+  const wake = await page.evaluate(() => {
+    const at = new Date(Date.now() + 3 * 3600_000)
+    const words = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(at)
+    return { field: `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`, words: words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+  })
+  await field(page, 'Wake time').fill(wake.field)
+  const acceptedLine = new RegExp(`The band accepted an alarm for ${wake.words} (today|tomorrow)\\.`)
+  let accepted = false
+  for (let attempt = 0; attempt < 4 && !accepted; attempt++) {
+    await page.getByRole('button', { name: 'Set alarm', exact: true }).click()
+    accepted = await seen(page, acceptedLine, 15000)
+    // The band takes an alarm a few seconds after the last history it sent; until then Ember says to wait.
+    if (!accepted) await page.waitForTimeout(3000)
+  }
+  check('band: Set alarm shows the accepted sentence', accepted, accepted ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 200))
+  check('band: the read-back is shown', /Ember read it back, and the band reported the same time\./.test(await bodyText(page)))
+  check('band: what was asked for is shown apart from the band', new RegExp(`You asked for\\s*${wake.words}, once`).test(await bodyText(page)))
+  const alarmText = await bodyText(page)
+  check(
+    'band: the alarm says how to stop it, and that the official app may cancel it',
+    /If it goes off, it vibrates for up to about 30 seconds\. Double-tap the band to stop it\./.test(alarmText) && /Opening the official WHOOP app may cancel this alarm\./.test(alarmText),
+  )
+  // The report the tap scrolled into view is clear of the sticky top bar.
+  const reportClear = await page.evaluate(() => {
+    const bar = document.querySelector('.topbar')?.getBoundingClientRect()
+    const report = document.querySelector('.recover-alarm__status')?.getBoundingClientRect()
+    return bar && report ? { ok: report.top >= bar.bottom - 1 && report.top < window.innerHeight, bar: Math.round(bar.bottom), report: Math.round(report.top) } : { ok: false }
+  })
+  check('band: the alarm report is not under the top bar', reportClear.ok, JSON.stringify(reportClear))
+  // With nothing changed, Change reads Set again (one tap sends the same alarm again), and says when to use it.
+  check('band: the alarm offers Set again and Turn off', (await page.getByRole('button', { name: 'Set again', exact: true }).count()) === 1 && (await page.getByRole('button', { name: 'Turn off', exact: true }).count()) === 1)
+  check('band: the alarm says when to tap Set again', /Opening the official WHOOP app may cancel this alarm\. If you've opened it since, tap Set again\./.test(alarmText))
+  // Every day while the alarm is on: it changes what was asked for at once, never showing another repeat,
+  // and sends the band nothing (the diagnostics log under Advanced, open since the trial download, says so).
+  const everyDay = page.getByRole('switch', { name: 'Every day', exact: true })
+  await everyDay.click()
+  check(
+    'band: Every day changes the alarm that is on at once, sending nothing',
+    (await everyDay.getAttribute('aria-checked')) === 'true' &&
+      (await seen(page, new RegExp(`You asked for\\s*${wake.words}, every day`), 5000)) &&
+      (await seen(page, /alarm: repeat changed by hand to daily \(nothing sent to the band\)/, 5000)),
+  )
+  await everyDay.click()
+  check('band: Every day switches back to once', (await everyDay.getAttribute('aria-checked')) === 'false' && (await seen(page, new RegExp(`You asked for\\s*${wake.words}, once`), 5000)))
+  // Set again: the same alarm once more, from the tap.
+  const handSets = () => page.evaluate(() => (document.querySelector('pre.recover-log')?.textContent?.match(/alarm: set by hand for /g) ?? []).length)
+  const setsBefore = await handSets()
+  await page.getByRole('button', { name: 'Set again', exact: true }).click()
+  const resent = await page
+    .waitForFunction((n) => (document.querySelector('pre.recover-log')?.textContent?.match(/alarm: set by hand for /g) ?? []).length > n, setsBefore, { timeout: 20000 })
+    .then(
+      () => true,
+      () => false,
+    )
+  check('band: Set again sends the same alarm again', setsBefore > 0 && resent && /Ember read it back, and the band reported the same time\./.test(await bodyText(page)), `log count before: ${setsBefore}`)
+  check(
+    'band: the alarm never promises more than the band said',
+    !/will vibrate|will wake you|buzzes once|even if your phone is away|you were woken|\balarm set\b/i.test((await bodyText(page)).replace(/can't promise it will vibrate or wake you/g, '')),
+  )
+  await checkFits(page, 'band: alarm accepted')
+  await shot(page, 'band-alarm')
+  await page.getByRole('button', { name: 'Test buzz', exact: true }).click()
+  check('band: Test buzz reports the buzz the band played', await seen(page, /The band played the test buzz\./, 20000))
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click()
+  check('band: Turn off clears the alarm', await seen(page, /The band cleared its alarm\./, 20000))
+  check('band: after Turn off the alarm can be set again', (await page.getByRole('button', { name: 'Set alarm', exact: true }).count()) === 1 && (await page.getByRole('button', { name: 'Turn off', exact: true }).count()) === 0)
+  await checkFits(page, 'band: alarm off')
   // Copy log: the diagnostics log as plain text, and a toast. The clipboard is a stand-in.
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copiedLog = text } } })

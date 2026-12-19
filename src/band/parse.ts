@@ -168,6 +168,48 @@ export interface ParsedResponse extends ParsedBase {
   version?: VersionReply
   dataRange?: DataRangeReply
   advertisingName?: string
+  /** Set on every reply to a WHOOP 5.0 alarm command (66, 67, 69) or the buzz (19), whatever the result. */
+  alarm?: AlarmReplyFields
+}
+
+/**
+ * What a reply to one of the WHOOP 5.0 alarm commands (66, 67, 69) or the buzz (19) carries,
+ * read without judging it. The judging is in alarmSetAccepted(), alarmReadMatches(),
+ * alarmClearConfirmed() and buzzReplyKind() (PROTOCOL.md 3.11).
+ */
+export interface AlarmReplyFields {
+  /** body[0]. A revision number; SET_ALARM_TIME answers 3 or 4 depending on the source, so it is never judged there. */
+  revision: number | undefined
+  /** body[1]. A detail code for SET_ALARM_TIME and the buzz; for GET_ALARM_TIME the slot or an "active" flag (sources differ). */
+  detail: number | undefined
+  /** GET_ALARM_TIME only: the u32 at body[2..5], the stored wake time, when the body holds it. */
+  wakeUnix?: number
+}
+
+/** The band's own alarm and buzz events (PROTOCOL.md 3.11). */
+export type AlarmEventKind =
+  /** 56 STRAP_DRIVEN_ALARM_SET: the band stored an alarm. Can arrive tens of seconds late. */
+  | 'alarm-set'
+  /** 57 STRAP_DRIVEN_ALARM_EXECUTED: the band's alarm ran (the band then clears the slot). */
+  | 'alarm-ran'
+  /** 58 APP_DRIVEN_ALARM_EXECUTED: an alarm run on an app's command (RUN_ALARM, which Ember never sends). */
+  | 'app-alarm-ran'
+  /** 59 STRAP_DRIVEN_ALARM_DISABLED: the stored alarm was cleared. */
+  | 'alarm-cleared'
+  /** 60 HAPTICS_FIRED: a buzz started. */
+  | 'buzz-started'
+  /** 100 HAPTICS_TERMINATED: a buzz ended; `cause` says why. */
+  | 'buzz-ended'
+
+/** Why a buzz ended (event 100, payload byte 1). */
+export type BuzzEndCause = 'expired' | 'error' | 'double-tap' | 'undefined' | 'unknown'
+
+export interface AlarmEventInfo {
+  kind: AlarmEventKind
+  /** 100 only. */
+  cause?: BuzzEndCause
+  /** 100 only: the raw cause byte, when the payload holds one. */
+  causeCode?: number
 }
 
 export interface BatteryEvent {
@@ -189,6 +231,8 @@ export interface ParsedEvent extends ParsedBase {
   payload: Uint8Array
   /** Set on BATTERY_LEVEL (3) events. */
   battery?: BatteryEvent
+  /** Set on the alarm and buzz events: 56, 57, 58, 59, 60 and 100. */
+  alarm?: AlarmEventInfo
 }
 
 interface MetaBase extends ParsedBase {
@@ -601,6 +645,8 @@ function parseResponse(frame: Frame, base: ParsedBase, options: ParseOptions): P
     result: RESULT_WORDS[resultCode] ?? 'unknown',
     body,
   }
+  // Alarm replies matter whatever the result: a refusal carries its reason in the detail byte.
+  if (frame.generation === 'whoop5' && ALARM_REPLY_CMDS.has(cmd)) out.alarm = alarmReplyFields(cmd, body)
   if (resultCode !== ResultCode.SUCCESS) return out
   const view = viewOf(body)
   switch (cmd) {
@@ -647,6 +693,103 @@ function parseResponse(frame: Frame, base: ParsedBase, options: ParseOptions): P
   return out
 }
 
+// ---------------------------------------------------------------- the band's alarm (WHOOP 5.0)
+
+/** Opcodes whose replies carry AlarmReplyFields (WHOOP 5.0 only: on a WHOOP 4.0, 19 is a sensor stream). */
+const ALARM_REPLY_CMDS: ReadonlySet<number> = new Set([Cmd.SET_ALARM_TIME, Cmd.GET_ALARM_TIME, Cmd.DISABLE_ALARM, Cmd.RUN_HAPTIC_PATTERN_MAVERICK])
+
+function alarmReplyFields(cmd: number, body: Uint8Array): AlarmReplyFields {
+  const fields: AlarmReplyFields = { revision: body[0], detail: body[1] }
+  if (cmd === Cmd.GET_ALARM_TIME && body.length >= 6) fields.wakeUnix = viewOf(body).getUint32(2, LE)
+  return fields
+}
+
+/** SET_ALARM_TIME detail: the alarm is valid. */
+export const ALARM_DETAIL_VALID = 1
+/** SET_ALARM_TIME detail: the time was not later than the band's own clock. */
+export const ALARM_DETAIL_TIME_NOT_AHEAD = 10
+/** SET_ALARM_TIME detail: the slot was out of range. */
+export const ALARM_DETAIL_BAD_SLOT = 11
+/** Buzz detail on the final reply: the pattern played. */
+export const BUZZ_DETAIL_PLAYED = 5
+
+/**
+ * What the detail byte of a SET_ALARM_TIME reply means, in plain words. Codes from NOOP's
+ * documentation and the OpenStrap and goose enums; only the layout, not every code, is shown
+ * against a real WHOOP 5.0 (PROTOCOL.md 3.11).
+ */
+export function alarmDetailWords(detail: number | undefined): string {
+  switch (detail) {
+    case ALARM_DETAIL_VALID:
+      return 'the alarm is valid'
+    case 2:
+      return 'the band did not accept the buzz pattern'
+    case 3:
+      return 'the band did not accept the repeat count'
+    case 4:
+      return 'the band did not accept the buzz length'
+    case ALARM_DETAIL_TIME_NOT_AHEAD:
+      return "the time was not later than the band's own clock"
+    case ALARM_DETAIL_BAD_SLOT:
+      return 'the band did not accept the alarm slot'
+    case 12:
+      return 'the band did not accept the last byte of the alarm'
+    case undefined:
+      return 'the band gave no reason'
+    default:
+      return `the band gave reason ${detail}, which Ember does not know`
+  }
+}
+
+/**
+ * SET_ALARM_TIME (66): true only for result SUCCESS with detail (body[1]) 1. body[0] is a
+ * revision that reads 3 or 4 depending on the source, so it is ignored. Anything else, including
+ * detail 1 with result FAILURE, is not an acceptance.
+ */
+export function alarmSetAccepted(reply: ParsedResponse): boolean {
+  return reply.cmd === Cmd.SET_ALARM_TIME && reply.resultCode === ResultCode.SUCCESS && reply.body.length >= 2 && reply.body[1] === ALARM_DETAIL_VALID
+}
+
+/**
+ * GET_ALARM_TIME (67): true only when the band reports slot 1 armed for exactly `sentUnix`:
+ * result SUCCESS, at least 6 body bytes, body[0] = 4, body[1] = 1 and the u32 at body[2..5]
+ * equal to the time Ember sent. Anything else means "Ember could not read the alarm back",
+ * never "there is no alarm": sources disagree on what byte 1 is, and no real WHOOP 5.0 reply
+ * to this command is published.
+ */
+export function alarmReadMatches(reply: ParsedResponse, sentUnix: number): boolean {
+  if (reply.cmd !== Cmd.GET_ALARM_TIME || reply.resultCode !== ResultCode.SUCCESS || reply.body.length < 6) return false
+  if (reply.body[0] !== 0x04 || reply.body[1] !== 0x01) return false
+  return viewOf(reply.body).getUint32(2, LE) === sentUnix
+}
+
+/** DISABLE_ALARM (69): true only for result SUCCESS with body[0] = 2 (the reply a real WHOOP 5.0 gave the official app). */
+export function alarmClearConfirmed(reply: ParsedResponse): boolean {
+  return reply.cmd === Cmd.DISABLE_ALARM && reply.resultCode === ResultCode.SUCCESS && reply.body.length >= 1 && reply.body[0] === 0x02
+}
+
+/**
+ * RUN_HAPTIC_PATTERN_MAVERICK (19): 'interim' for a PENDING reply (the real answer follows),
+ * 'played' for a final SUCCESS with detail (body[1]) 5, 'unconfirmed' for any other final reply.
+ */
+export function buzzReplyKind(reply: ParsedResponse): 'interim' | 'played' | 'unconfirmed' {
+  if (reply.resultCode === ResultCode.PENDING) return 'interim'
+  if (reply.resultCode === ResultCode.SUCCESS && reply.body.length >= 2 && reply.body[1] === BUZZ_DETAIL_PLAYED) return 'played'
+  return 'unconfirmed'
+}
+
+const ALARM_EVENTS: Readonly<Record<number, AlarmEventKind>> = {
+  [EventId.STRAP_DRIVEN_ALARM_SET]: 'alarm-set',
+  [EventId.STRAP_DRIVEN_ALARM_EXECUTED]: 'alarm-ran',
+  [EventId.APP_DRIVEN_ALARM_EXECUTED]: 'app-alarm-ran',
+  [EventId.STRAP_DRIVEN_ALARM_DISABLED]: 'alarm-cleared',
+  [EventId.HAPTICS_FIRED]: 'buzz-started',
+  [EventId.HAPTICS_TERMINATED]: 'buzz-ended',
+}
+
+/** Event 100 payload byte 1 (NOOP's documentation; my-whoop saw events 60 and 100 about 1.2 s apart). */
+const BUZZ_END_CAUSES: Readonly<Record<number, BuzzEndCause>> = { 0: 'expired', 1: 'error', 2: 'double-tap', 255: 'undefined' }
+
 // ---------------------------------------------------------------- events, console, metadata
 
 /**
@@ -684,6 +827,15 @@ function parseEvent(frame: Frame, base: ParsedBase, options: ParseOptions): Pars
       // A single lithium cell: anything outside 2.5..5 V is not a reading.
       millivolts: millivolts >= 2500 && millivolts <= 5000 ? millivolts : undefined,
       charging: flag === 1 ? true : flag === 0 ? false : undefined,
+    }
+  }
+  const alarmKind = ALARM_EVENTS[id]
+  if (alarmKind) {
+    out.alarm = { kind: alarmKind }
+    if (alarmKind === 'buzz-ended' && payload.length >= 2) {
+      const code = payload[1] ?? 0
+      out.alarm.causeCode = code
+      out.alarm.cause = BUZZ_END_CAUSES[code] ?? 'unknown'
     }
   }
   return out

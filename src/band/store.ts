@@ -6,7 +6,7 @@
 import { db } from '@/lib/db'
 import { DAY_MS, toISODate } from '@/lib/dates'
 import { ingestSamples, recomputeHealth } from '@/lib/health/store'
-import type { IngestResult } from '@/lib/health/store'
+import type { IngestResult, RecomputeResult } from '@/lib/health/store'
 import { getKv, setKv } from '@/lib/settings'
 import type { BandDevice, BandSample, ISODate, RawChunk } from '@/lib/types'
 import { concatBytes } from './bytes'
@@ -19,7 +19,11 @@ import { GENERATION_PROBE_ORDER } from './profiles'
 import { SIM_DEVICE_ID } from './transport'
 
 export type IngestFn = (samples: readonly BandSample[], src: 'history' | 'live') => Promise<IngestResult>
-export type RecomputeFn = (days: readonly ISODate[], now?: number) => Promise<void>
+/**
+ * Recomputes the health numbers of the given days. It may say which nights of sleep it finished
+ * (RecomputeResult); a function that says nothing is read as having finished none.
+ */
+export type RecomputeFn = (days: readonly ISODate[], now?: number) => Promise<RecomputeResult | void>
 
 /** Processed raw chunks are dropped after this many days; until then a decoder fix can still recover them. */
 export const RAW_KEEP_DAYS = 14
@@ -38,8 +42,44 @@ function cleanTime(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
 }
 
+/** How a download ended, as the device record keeps it (BandDeviceRecord.lastDownload). */
+export interface DownloadNote {
+  /** The download's outcome, in the band client's words: 'complete', 'quiet', 'link-lost', 'dry-run', ... */
+  outcome: string
+  /** When it ended, epoch ms. */
+  at: number
+  /** History records it received. */
+  records: number
+  /** True when Ember started it by itself after connecting (automatic sync). */
+  automatic?: boolean
+}
+
+/**
+ * The device record as the band layer keeps it: BandDevice and what automatic sync and the band
+ * check need, in the same database row (a backup keeps a device row as it is).
+ */
+export interface BandDeviceRecord extends BandDevice {
+  /**
+   * When a download (not a trial) last ended complete or caught up, epoch ms: the band had
+   * nothing more to send. Not lastSyncAt, which a download that went quiet also sets.
+   */
+  fullSyncAt?: number
+  /** How the last download ended, whatever the outcome. */
+  lastDownload?: DownloadNote
+}
+
+const OUTCOME_WORD = /^[a-z][a-z-]{0,19}$/
+
+function cleanDownload(value: DownloadNote | undefined): DownloadNote | undefined {
+  if (!value || typeof value.outcome !== 'string' || !OUTCOME_WORD.test(value.outcome)) return undefined
+  const at = cleanTime(value.at)
+  if (at === undefined) return undefined
+  const records = Number.isFinite(value.records) && value.records > 0 ? Math.floor(value.records) : 0
+  return { outcome: value.outcome, at, records, ...(value.automatic === true ? { automatic: true } : {}) }
+}
+
 /** The stored record of a band, if it was ever connected. */
-export function loadDevice(id: string): Promise<BandDevice | undefined> {
+export function loadDevice(id: string): Promise<BandDeviceRecord | undefined> {
   return db.devices.get(id)
 }
 
@@ -69,13 +109,13 @@ export function compareDevices(a: BandDevice, b: BandDevice): number {
  * recently seen of the rest. Loading sample data after a real band was used never makes the
  * sample band the one Reconnect goes to. Null when there is none.
  */
-export function preferredDevice(devices: readonly BandDevice[]): BandDevice | null {
+export function preferredDevice<T extends BandDevice>(devices: readonly T[]): T | null {
   return [...devices].sort(compareDevices)[0] ?? null
 }
 
 /** Every band on record, in the order of compareDevices: real bands first, the most recently seen first. */
-export async function listDevices(): Promise<BandDevice[]> {
-  const rows = await db.devices.toArray()
+export async function listDevices(): Promise<BandDeviceRecord[]> {
+  const rows: BandDeviceRecord[] = await db.devices.toArray()
   return rows.sort(compareDevices)
 }
 
@@ -83,10 +123,14 @@ export async function listDevices(): Promise<BandDevice[]> {
  * Creates or updates a device record. Only the given fields change; the battery is clamped to
  * 0..100, times that are not real numbers are ignored, and lastRecordTs only ever moves forward.
  */
-export async function saveDevice(id: string, patch: Partial<Omit<BandDevice, 'id'>>): Promise<BandDevice> {
+export async function saveDevice(id: string, patch: Partial<Omit<BandDeviceRecord, 'id'>>): Promise<BandDeviceRecord> {
   return db.transaction('rw', db.devices, async () => {
-    const old = await db.devices.get(id)
-    const next: BandDevice = { id, name: old?.name ?? 'Band', generation: old?.generation ?? 'unknown', ...old }
+    const old: BandDeviceRecord | undefined = await db.devices.get(id)
+    const next: BandDeviceRecord = { id, name: old?.name ?? 'Band', generation: old?.generation ?? 'unknown', ...old }
+    const full = cleanTime(patch.fullSyncAt)
+    if (full !== undefined) next.fullSyncAt = full
+    const download = cleanDownload(patch.lastDownload)
+    if (download !== undefined) next.lastDownload = download
     if (typeof patch.name === 'string' && patch.name.trim() !== '') next.name = patch.name.trim().slice(0, 64)
     if (patch.generation !== undefined) next.generation = patch.generation
     if (typeof patch.firmware === 'string' && patch.firmware !== '') next.firmware = patch.firmware.slice(0, 40)

@@ -1,24 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import { bytesToHex, hexToBytes } from './bytes'
 import {
+  ALARM_RECORD_LENGTH,
   CommandRefusedError,
   DO_NOT_SEND,
   SAFE_COMMANDS,
   abortHistory,
   ackHistory,
+  armAlarm,
   buildCommand,
+  clearAlarm,
+  doNotSend,
   endTokenProblem,
+  framedBodyProblem,
   getAdvertisingName,
   getBatteryLevel,
   getClock,
   getDataRange,
   hello,
   nextSeq,
+  readAlarm,
   reportVersion,
   safeCommand,
   setClock,
   setRealtimeHr,
   startHistory,
+  testBuzz,
 } from './commands'
 import type { BuiltCommand } from './commands'
 import { Cmd, PacketType } from './constants'
@@ -223,6 +230,7 @@ describe('allowlist', () => {
       )
     }
     all.push(reportVersion('whoop4', 77), getClock('whoop5', 78, { variant: 'new' }), setClock('whoop5', 79, now, { variant: 'new' }), getAdvertisingName('whoop4', 80))
+    all.push(armAlarm('whoop5', 81, 1797773400), readAlarm('whoop5', 82), clearAlarm('whoop5', 83), testBuzz('whoop5', 84))
 
     // every allowlist entry is exercised for every generation it lists
     const exercised = new Set(all.map((c) => `${c.generation}:${c.cmd}`))
@@ -291,7 +299,10 @@ describe('allowlist', () => {
     for (const entry of DO_NOT_SEND) {
       expect(entry.reason.length).toBeGreaterThan(5)
       if (entry.cmd === null) continue
-      for (const generation of GENERATIONS) {
+      // An entry names the generations it refuses; absent means both. Only the three WHOOP 5.0
+      // alarm opcodes are refused for WHOOP 4.0 alone (the test below holds them to their shapes).
+      for (const generation of entry.generations ?? GENERATIONS) {
+        expect(doNotSend(generation, entry.cmd), entry.name).toBe(entry)
         expect(safeCommand(generation, entry.cmd), entry.name).toBeUndefined()
         for (const body of [[], [0], [1], [0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe]]) {
           expect(() => buildCommand(generation, entry.cmd as number, 1, body), entry.name).toThrow(/do-not-send/)
@@ -336,8 +347,145 @@ describe('allowlist', () => {
 
   it('names what each allowed command does to the band', () => {
     const persistent = SAFE_COMMANDS.filter((c) => c.effect === 'persistent').map((c) => c.cmd)
-    expect(persistent.sort((a, b) => a - b)).toEqual([Cmd.SET_CLOCK, Cmd.HISTORICAL_DATA_RESULT, Cmd.SET_CLOCK_NEW])
+    expect(persistent.sort((a, b) => a - b)).toEqual([Cmd.SET_CLOCK, Cmd.HISTORICAL_DATA_RESULT, Cmd.SET_ALARM_TIME, Cmd.DISABLE_ALARM, Cmd.SET_CLOCK_NEW])
+    // The stored settings on the allowlist are the clock and the alarm of a WHOOP 5.0, nothing else.
+    expect(SAFE_COMMANDS.filter((c) => c.effect === 'persistent' && c.generations.includes('whoop4')).map((c) => c.cmd).sort((a, b) => a - b)).toEqual([
+      Cmd.SET_CLOCK,
+      Cmd.HISTORICAL_DATA_RESULT,
+    ])
     expect(new Set(SAFE_COMMANDS.map((c) => c.cmd)).size).toBe(SAFE_COMMANDS.length)
     expect(getDataRange('whoop5', 1).reply).toBe('pending-then-response')
+  })
+})
+
+describe('the WHOOP 5.0 alarm commands (PROTOCOL.md 3.11)', () => {
+  // 2026-12-20 06:30 at UTC-7 is 13:30:00Z: 1797773400, little-endian 58 d8 27 6b.
+  const WAKE = 1797773400
+  const RECORD = '040158d8276b00002f980000000000000000071e00'
+
+  it('builds the four allowed frames byte for byte (vectors computed independently, PROTOCOL.md 3.11)', () => {
+    const arm = armAlarm('whoop5', 0x20, WAKE)
+    expect(bytesToHex(arm.bytes)).toBe('aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac')
+    expect(arm).toMatchObject({ name: 'SET_ALARM_TIME', cmd: 66, seq: 0x20, effect: 'persistent', reply: 'response' })
+    // 06:30 in New York on the same day is 11:30:00Z: 1797766200, 38 bc 27 6b.
+    expect(bytesToHex(armAlarm('whoop5', 0x20, 1797766200).bytes)).toBe('aa011c000001e381232042040138bc276b00002f980000000000000000071e009bc4042b')
+    const read = readAlarm('whoop5', 0x21)
+    expect(bytesToHex(read.bytes)).toBe('aa010c000001e74123214304010000009331e1bf')
+    expect(read).toMatchObject({ name: 'GET_ALARM_TIME', cmd: 67, effect: 'read' })
+    const clear = clearAlarm('whoop5', 0x22)
+    expect(bytesToHex(clear.bytes)).toBe('aa010c000001e7412322450201000000b33d10d7')
+    expect(clear).toMatchObject({ name: 'DISABLE_ALARM', cmd: 69, effect: 'persistent' })
+    const buzz = testBuzz('whoop5', 0x23)
+    expect(bytesToHex(buzz.bytes)).toBe('aa0114000001e1e1232313012f98000000000000000000009744c085')
+    expect(buzz).toMatchObject({ name: 'RUN_HAPTIC_PATTERN_MAVERICK', cmd: 19, effect: 'session', reply: 'pending-then-response' })
+    // the record is 21 bytes and fills the inner packet exactly: no padding
+    const r = decodeFrame('whoop5', arm.bytes)
+    expect(r.ok && bytesToHex(r.frame.data)).toBe(RECORD)
+    expect(ALARM_RECORD_LENGTH).toBe(21)
+    for (const built of [arm, read, clear, buzz]) {
+      const d = decodeFrame('whoop5', built.bytes)
+      expect(d.ok && framedBodyProblem('whoop5', built.cmd, d.frame.data), built.name).toBeNull()
+    }
+  })
+
+  it('refuses every alarm and buzz command on a WHOOP 4.0', () => {
+    expect(() => armAlarm('whoop4', 1, WAKE)).toThrow(/do-not-send list: stores an alarm/)
+    expect(() => clearAlarm('whoop4', 1)).toThrow(/do-not-send list: deletes stored alarms/)
+    // on a WHOOP 4.0 opcode 19 is a sensor stream
+    expect(() => testBuzz('whoop4', 1)).toThrow(/do-not-send list: on a WHOOP 4.0 opcode 19 is SET_R7_REALTIME_STREAM/)
+    expect(() => readAlarm('whoop4', 1)).toThrow(/not on the allowlist/)
+    for (const cmd of [Cmd.SET_ALARM_TIME, Cmd.GET_ALARM_TIME, Cmd.DISABLE_ALARM, Cmd.RUN_HAPTIC_PATTERN_MAVERICK]) {
+      expect(safeCommand('whoop4', cmd)).toBeUndefined()
+      for (const body of [[], [0], [1], [0x01, 0x00], [0x04, 0x01], [0x02, 0x01], hexToBytes(RECORD), hexToBytes('012f98000000000000000000')]) {
+        expect(() => buildCommand('whoop4', cmd, 1, body), `${cmd} [${bytesToHex(Uint8Array.from(body))}]`).toThrow(CommandRefusedError)
+      }
+    }
+  })
+
+  it('never sends RUN_ALARM, the WHOOP 4.0 haptics, STOP_HAPTICS, the smart-alarm pattern or SET_FF_VALUE, on either generation', () => {
+    const never = [Cmd.RUN_ALARM, Cmd.RUN_HAPTICS_PATTERN, Cmd.STOP_HAPTICS, Cmd.SET_SMART_ALARM_HAPTICS_PATTERN, Cmd.GET_SMART_ALARM_HAPTICS_PATTERN, Cmd.SET_FF_VALUE]
+    expect(never).toEqual([68, 79, 122, 73, 74, 120])
+    for (const cmd of never) {
+      for (const generation of GENERATIONS) {
+        expect(doNotSend(generation, cmd), `${generation} ${cmd}`).toBeDefined()
+        expect(safeCommand(generation, cmd)).toBeUndefined()
+        for (const body of [[], [0], [1], [0x01, 0x01], [0x02, 0x01], [0x02, 0xff], hexToBytes(RECORD), hexToBytes('012f98000000000000000000')]) {
+          expect(() => buildCommand(generation, cmd, 1, body)).toThrow(/do-not-send/)
+        }
+      }
+    }
+    expect(doNotSend('whoop5', Cmd.RUN_ALARM)?.reason).toMatch(/deletes the stored alarm/)
+  })
+
+  it('refuses SET_ALARM_TIME in any shape but the 21-byte slot-1 record with a plausible time', () => {
+    const good = hexToBytes(RECORD)
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, good)).not.toThrow()
+    const variant = (at: number, value: number) => {
+      const body = Uint8Array.from(good)
+      body[at] = value
+      return body
+    }
+    // another slot (0 is refused by the band and cannot be cancelled; 2 to 6 and all slots are not Ember's)
+    for (const slot of [0x00, 0x02, 0x06, 0xff]) expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, variant(1, slot))).toThrow(/revision 4, slot 1/)
+    // another revision
+    for (const revision of [0x01, 0x03, 0x05]) expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, variant(0, revision))).toThrow(/revision 4, slot 1/)
+    // any change to a fixed byte after the time: sub-seconds, the pattern, the loop, repeat, duration, last byte
+    for (let at = 6; at < 21; at++) {
+      for (const value of [0x00, 0x01, 0x2f, 0x98, 0xff]) {
+        if (value === good[at]) continue
+        expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, variant(at, value)), `byte ${at} = ${value}`).toThrow(/the wake pattern/)
+      }
+    }
+    // the 20-byte spelling, a longer body, the WHOOP 4.0 record, nothing
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, good.subarray(0, 20))).toThrow(/21-byte alarm record/)
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, [...good, 0])).toThrow(/21-byte alarm record/)
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, hexToBytes('0158d8276b00000000'))).toThrow(/21-byte alarm record/)
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, [])).toThrow(CommandRefusedError)
+    // a time outside 2023-11-14..2100
+    const at = (seconds: number) => {
+      const body = Uint8Array.from(good)
+      body.set([seconds & 0xff, (seconds >>> 8) & 0xff, (seconds >>> 16) & 0xff, (seconds >>> 24) & 0xff], 2)
+      return body
+    }
+    for (const seconds of [0, 1, 1_600_000_000, 1_699_999_999, 4_102_444_800, 0xffffffff]) {
+      expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, at(seconds)), String(seconds)).toThrow(/outside 2023-11-14..2100/)
+      if (Number.isInteger(seconds) && seconds <= 0xffffffff) expect(() => armAlarm('whoop5', 1, seconds)).toThrow(CommandRefusedError)
+    }
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, WAKE + 0.5, -WAKE]) expect(() => armAlarm('whoop5', 1, bad)).toThrow(CommandRefusedError)
+    expect(bytesToHex(armAlarm('whoop5', 1, 1_700_000_000).bytes)).toHaveLength(72)
+  })
+
+  it('refuses GET_ALARM_TIME, DISABLE_ALARM and the buzz in any body but their one exact shape', () => {
+    for (const body of [[], [0x00], [0x01], [0x04], [0x04, 0x00], [0x04, 0x02], [0x04, 0xff], [0x03, 0x01], [0x04, 0x01, 0x00]]) {
+      expect(() => buildCommand('whoop5', Cmd.GET_ALARM_TIME, 1, body), `67 [${body.join(',')}]`).toThrow(CommandRefusedError)
+    }
+    // 02 FF (every slot) has no logged reply; 01 leaves the alarm armed on a WHOOP 5.0
+    for (const body of [[], [0x00], [0x01], [0x02], [0x02, 0xff], [0x02, 0x00], [0x02, 0x02], [0x01, 0x01], [0x02, 0x01, 0x00]]) {
+      expect(() => buildCommand('whoop5', Cmd.DISABLE_ALARM, 1, body), `69 [${body.join(',')}]`).toThrow(CommandRefusedError)
+    }
+    const buzz = hexToBytes('012f98000000000000000000')
+    expect(() => buildCommand('whoop5', Cmd.RUN_HAPTIC_PATTERN_MAVERICK, 1, buzz)).not.toThrow()
+    for (let at = 0; at < buzz.length; at++) {
+      const body = Uint8Array.from(buzz)
+      body[at] = (body[at] ?? 0) === 0x01 ? 0x02 : 0x01
+      expect(() => buildCommand('whoop5', Cmd.RUN_HAPTIC_PATTERN_MAVERICK, 1, body), `19 byte ${at}`).toThrow(CommandRefusedError)
+    }
+    // the repeat-1 and longer spellings, the WHOOP 4.0 pattern body, nothing
+    for (const body of [[...buzz, 0x01], [...buzz, 0x00], buzz.subarray(0, 11), [0x01], [0x00], []]) {
+      expect(() => buildCommand('whoop5', Cmd.RUN_HAPTIC_PATTERN_MAVERICK, 1, body)).toThrow(CommandRefusedError)
+    }
+  })
+
+  it('checks a framed body again at the last moment, padding allowed and nothing else', () => {
+    expect(framedBodyProblem('whoop5', Cmd.DISABLE_ALARM, hexToBytes('0201000000'))).toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.DISABLE_ALARM, hexToBytes('02ff000000'))).not.toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.DISABLE_ALARM, hexToBytes('00'))).not.toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.GET_ALARM_TIME, hexToBytes('0401000000'))).toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.GET_ALARM_TIME, hexToBytes('0401000001'))).not.toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.SET_ALARM_TIME, hexToBytes(RECORD))).toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.SET_ALARM_TIME, hexToBytes('040058d8276b00002f980000000000000000071e00'))).not.toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.RUN_HAPTIC_PATTERN_MAVERICK, hexToBytes('012f9800000000000000000000'))).toBeNull()
+    expect(framedBodyProblem('whoop4', Cmd.RUN_HAPTIC_PATTERN_MAVERICK, hexToBytes('012f9800000000000000000000'))).not.toBeNull()
+    expect(framedBodyProblem('whoop5', Cmd.GET_CLOCK, hexToBytes('00'))).toBeNull()
   })
 })

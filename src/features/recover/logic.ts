@@ -4,10 +4,13 @@
  * looks like, how the recovery inputs are laid out, and the short sentences
  * about time and downloads. The health maths itself lives in src/lib/health.
  */
+import { deviceZone, localClockText, localDayText, nextWakeInstant, wakeTimeText, wakeWords, type TimeZoneLike } from '@/band/alarmtime'
+import { buildBandCheck, newCheckFacts, type BandCheck, type BandCheckRow } from '@/band/check'
 import type { BandState } from '@/band/client'
 import type { BandOwner } from '@/band/owner'
+import type { DownloadNote } from '@/band/store'
 import type { SupportHint } from '@/band/transport'
-import type { AutoReconnectStatus } from '@/band/useBand'
+import type { AlarmRepeat, AutoReconnectStatus, AutoSyncStatus, BandAlarmSnapshot, BandAlarmState } from '@/band/useBand'
 import { DAY_MS, HOUR_MS, MINUTE_MS, addDays, startOfDayMs } from '@/lib/dates'
 import { baselineBefore, baselineStage, typicalRange, type Baseline, type BaselineStage, type NightVitals } from '@/lib/health/baselines'
 import { RECOVERY_INTERCEPT, recoveryScore, type RecoveryResult } from '@/lib/health/recovery'
@@ -132,6 +135,8 @@ export interface SyncView {
   wait?: { reason: string; seconds: number } | null
   /** How long the download waited for the band to finish an earlier transfer, ms. */
   waitedMs?: number
+  /** The health recompute after the download stored last night's sleep as finished, where there was none before. */
+  nightReady?: boolean
 }
 
 export interface SyncSummary {
@@ -149,7 +154,7 @@ const SYNC_TROUBLE = /dropped|damaged|could not save|went quiet|did not send|did
  */
 /** For a caller that has only the sentence: the kind of ending it describes. */
 function outcomeOfSentence(message: string): string | null {
-  if (message.startsWith('Up to date')) return 'complete'
+  if (message.startsWith('Up to date') || message.startsWith('Downloaded')) return 'complete'
   if (message.startsWith('Trial download')) return 'dry-run'
   return SYNC_TROUBLE.test(message) ? 'quiet' : null
 }
@@ -170,11 +175,13 @@ export function syncSummary(sync: SyncView, options: { connected?: boolean } = {
     case 'caught-up': {
       if (records > 0 && isNum(sync.from) && isNum(sync.to)) {
         const range = formatRange(sync.from, sync.to)
-        // No word on sleep here: a night shows on the Recover tab only once about half an hour from
-        // after waking has synced, so a download can end before there is a new night to show.
+        // Sleep is mentioned only when the recompute reported that this download finished last
+        // night: a night shows on the Recover tab only once about half an hour from after waking
+        // has synced, so a download can end before there is a new night to show.
+        const night = sync.nightReady === true ? " Last night's sleep is ready." : ''
         return {
           tone: 'good',
-          title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}.`,
+          title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}.${night}`,
           detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.${waitedLine(sync.waitedMs)}`,
         }
       }
@@ -488,6 +495,410 @@ export function bandStatusLine(facts: { state: BandState; reconnecting: boolean;
   if (state === 'requesting' || state === 'connecting' || state === 'handshaking') return 'Connecting'
   if (facts.otherTab) return 'In use in another Ember tab'
   return ago ? `Synced ${ago}` : 'Not synced yet'
+}
+
+// ---------------------------------------------------------------- the band's alarm (WHOOP 5.0)
+
+/** The band module's sentence this module needs. Passed in, so this module stays free of the database. */
+export interface AlarmTexts {
+  /** ALARM_NEEDS_CONNECTION: why the alarm cannot be set while the band is not connected. */
+  needsConnection: string
+}
+
+/** The test buzz's limits, which the band module checks as well (BUZZ_MIN_BATTERY, BUZZ_ALARM_GAP_MS). */
+export interface BuzzLimits {
+  minBattery: number
+  alarmGapMs: number
+}
+
+/** The alarm card's buttons. 'Set again' is Change with nothing changed: it sends the same alarm again. */
+export const ALARM_BUTTONS = { set: 'Set alarm', change: 'Change', again: 'Set again', off: 'Turn off', buzz: 'Test buzz' } as const
+
+/** What the "Every day" switch does, under it. */
+export const ALARM_EVERY_DAY =
+  'Ember sets the next alarm whenever it connects to the band, for example at the morning download. The official WHOOP app may clear it if it connects.'
+
+/** After the hint about the official WHOOP app, while the primary button reads Set again. */
+export const ALARM_SET_AGAIN_HINT = `If you've opened it since, tap ${ALARM_BUTTONS.again}.`
+
+/** A tap's answer stays on the alarm card this long, and never past midnight, so its "tomorrow" stays true. */
+export const ALARM_RESULT_MS = 10 * MINUTE_MS
+
+/** What the alarm card is drawn from, as the band controller reports it. */
+export interface AlarmFacts {
+  alarm: Pick<BandAlarmSnapshot, 'supported' | 'reason' | 'asked' | 'band' | 'busy' | 'last' | 'lastRan' | 'notice'>
+  /** The band screen's view (planBandScreen). */
+  view: BandView
+  mode: string | null
+  /** A download runs or waits for the band, or Ember is about to start one by itself. */
+  downloading: boolean
+  /** The band's battery on this connection, percent, or null when not read. */
+  battery: number | null
+  now: number
+  /** The phone's own time zone unless given. */
+  zone?: TimeZoneLike
+}
+
+/** A sentence and how loud it is. */
+export interface AlarmLine {
+  tone: 'good' | 'info' | 'warn'
+  text: string
+}
+
+/** What the band reported, in sentences to show as they are: the first one bold when `title` is set. */
+export interface AlarmStatus {
+  tone: 'info' | 'warn'
+  title: string | null
+  lines: string[]
+}
+
+export interface AlarmCardView {
+  /** False for a band without an alarm Ember can use, and before Ember knows the band: only `reason` is shown. */
+  usable: boolean
+  reason: string | null
+  /** What the band reported about the alarm Ember sent it, as of now; null when there is nothing to report. */
+  status: AlarmStatus | null
+  /** The band accepted an alarm that is still ahead: the hint about the official WHOOP app goes with it. */
+  armedAhead: boolean
+  /** The band's own report that its alarm ran (event 57), within the last day. */
+  ran: string | null
+  /** The automatic daily re-arm failed on this connection. */
+  notice: string | null
+  /** What the person asked for, while it is on: "6:30 AM, every day". Apart from what the band reported. While it is on, the Every day switch shows and changes its repeat. */
+  asked: string | null
+  /** Why Set alarm, Change and Turn off cannot be used now; null when they can. */
+  disabled: string | null
+  /** The band module's answer to the last tap on Set alarm, Change or Turn off, when the status does not already say it. */
+  result: AlarmLine | null
+  /** 'Set alarm', or 'Change' while the band holds an alarm Ember set that is still ahead (alarmForm labels it Set again when nothing changed). */
+  primary: string
+  /** Show Turn off: an alarm is on, or the band may hold one Ember set that is still ahead. */
+  turnOff: boolean
+  /** Why Test buzz cannot be used now; null when it can. */
+  buzzDisabled: string | null
+  /** The band module's answer to the last tap on Test buzz. */
+  buzzResult: AlarmLine | null
+}
+
+/** States in which the band holds, or may hold, the alarm Ember sent it. */
+const MAY_HOLD: ReadonlySet<BandAlarmState> = new Set<BandAlarmState>(['confirmed', 'accepted', 'unknown', 'not-confirmed'])
+
+/** The local calendar day of an instant in `zone`, as a day number. */
+function zoneDay(ms: number, zone: TimeZoneLike): number {
+  return Math.floor((ms + zone.offsetMinutes(ms) * MINUTE_MS) / DAY_MS)
+}
+
+/**
+ * "6:30 AM tomorrow", "6:30 AM today", "6:30 AM yesterday" or "6:30 AM on Tue, Dec 15": when an
+ * alarm is or was due, as the band module's alarm sentences write it. Times and days are written
+ * the way this device writes them (12-hour with AM and PM in the United States).
+ */
+export function alarmWhen(at: number, now: number, zone: TimeZoneLike = deviceZone): string {
+  const clock = localClockText(at, zone)
+  switch (zoneDay(at, zone) - zoneDay(now, zone)) {
+    case 0:
+      return `${clock} today`
+    case 1:
+      return `${clock} tomorrow`
+    case 2:
+      return `${clock} the day after tomorrow`
+    case -1:
+      return `${clock} yesterday`
+    default:
+      return `${clock} on ${localDayText(at, zone)}`
+  }
+}
+
+/** What the person asked for: "6:30 AM, every day" or "6:30 AM, once". */
+export function alarmAsked(asked: { time: string; repeat: AlarmRepeat }): string {
+  return `${wakeTimeText(asked.time)}, ${asked.repeat === 'daily' ? 'every day' : 'once'}`
+}
+
+/**
+ * Whether the alarm Ember sent the band is still to come: its time is ahead of `now`, and the band
+ * has not reported that it ran. The band's own report ends the wait even where this device's
+ * clock, or the time the screen last read from it, is a little behind the band's.
+ */
+function alarmAhead(alarm: Pick<BandAlarmSnapshot, 'band' | 'lastRan'>, now: number): boolean {
+  const { wakeAt } = alarm.band
+  if (wakeAt === null || wakeAt <= now) return false
+  return !(alarm.lastRan !== null && alarm.lastRan.at >= wakeAt)
+}
+
+/**
+ * What the band reported about the alarm Ember sent it, as of `now`, never stronger than its
+ * answer (PROTOCOL.md 3.11). An alarm time that has passed is said to have passed, and nothing
+ * more: only the band's own report (lastRan) says that the alarm ran.
+ */
+export function alarmStatus(alarm: Pick<BandAlarmSnapshot, 'asked' | 'band' | 'lastRan'>, now: number, zone: TimeZoneLike = deviceZone): AlarmStatus | null {
+  const { state, wakeAt } = alarm.band
+  const ahead = alarmAhead(alarm, now)
+  const when = wakeAt !== null ? alarmWhen(wakeAt, now, zone) : null
+  const daily = alarm.asked?.enabled === true && alarm.asked.repeat === 'daily'
+  const passed = (): AlarmStatus | null =>
+    when === null ? null : { tone: 'info', title: `The alarm time Ember sent the band, ${when}, has passed.`, lines: daily ? ['Ember sets the next one when it connects to the band.'] : [] }
+  switch (state) {
+    case 'confirmed':
+    case 'accepted':
+      if (!ahead || when === null) return passed()
+      return {
+        tone: 'info',
+        title: `The band accepted an alarm for ${when}.`,
+        lines: [state === 'confirmed' ? 'Ember read it back, and the band reported the same time.' : "Ember couldn't read the alarm back."],
+      }
+    case 'unknown':
+      if (!ahead || when === null) return passed()
+      return { tone: 'warn', title: `The band didn't answer, so Ember can't tell whether the alarm for ${when} was set.`, lines: ['Keep a phone alarm, and set the alarm again while the band is connected.'] }
+    case 'refused':
+      return {
+        tone: ahead ? 'warn' : 'info',
+        title: when === null ? "The band didn't take the alarm." : `The band didn't take the alarm for ${when}.`,
+        lines: daily ? ['Ember tries again when it next connects to the band.'] : [],
+      }
+    case 'cleared':
+      return { tone: 'info', title: 'The band cleared its alarm.', lines: [] }
+    case 'not-confirmed':
+      if (!ahead || when === null) return null
+      return { tone: 'warn', title: `The band didn't confirm that it cleared the alarm, so it may still go off at ${when}.`, lines: [`Keep the band connected and tap ${ALARM_BUTTONS.off} again.`] }
+    default:
+      return null
+  }
+}
+
+/**
+ * How to connect again while the band is connected: the screen then has no Reconnect button, only
+ * Disconnect under Advanced, and after it the button that connects again (Reconnect, or Connect
+ * where this browser can only find the band through its chooser), so that step names no button.
+ */
+const RECONNECT_WHILE_CONNECTED = `open Advanced, tap ${BAND_BUTTONS.disconnect}, and connect again`
+
+/** Why the alarm card's buttons cannot be used now. */
+type AlarmBlock = 'other-tab' | 'connecting' | 'not-connected' | 'listen' | 'heart-rate' | 'downloading' | 'busy'
+
+function alarmBlock(facts: AlarmFacts): AlarmBlock | null {
+  switch (facts.view) {
+    case 'other-tab':
+      return 'other-tab'
+    case 'connecting':
+    case 'reconnecting':
+      return 'connecting'
+    case 'not-connected':
+      return 'not-connected'
+    case 'connected':
+      break
+  }
+  if (facts.mode === 'listen') return 'listen'
+  if (facts.mode !== 'full') return 'heart-rate'
+  if (facts.downloading) return 'downloading'
+  if (facts.alarm.busy) return 'busy'
+  return null
+}
+
+/** The reason in words, for the alarm buttons or (shorter, after the alarm's) for Test buzz. */
+function blockWords(block: AlarmBlock, texts: AlarmTexts, buzz: boolean): string {
+  switch (block) {
+    case 'other-tab':
+      return buzz ? 'Another Ember tab has the band.' : `Another Ember tab has the band. Use the alarm in that tab, or tap ${BAND_BUTTONS.useHere}.`
+    case 'connecting':
+      return 'Wait for the band to finish connecting.'
+    case 'not-connected':
+      return buzz ? 'Connect to the band to test its buzz.' : texts.needsConnection
+    case 'listen':
+      return buzz ? 'Listen-only mode sends the band nothing.' : `Listen-only mode sends the band nothing. To use the alarm, ${RECONNECT_WHILE_CONNECTED}.`
+    case 'heart-rate':
+      return buzz
+        ? 'This connection gives live heart rate only.'
+        : `This connection gives live heart rate only, so Ember sends the band nothing. To use the alarm, ${RECONNECT_WHILE_CONNECTED}.`
+    case 'downloading':
+      return 'Wait for the download to finish.'
+    case 'busy':
+      return 'Ember is waiting for the band to answer.'
+  }
+}
+
+/**
+ * The alarm card, from what the controller reports: the band's report apart from what the person
+ * asked for, which buttons to offer, and why they cannot be used now. The band module's own
+ * sentences are shown as they are; which one depends on the outcome, never on its words.
+ */
+export function alarmCard(facts: AlarmFacts, texts: AlarmTexts, limits: BuzzLimits): AlarmCardView {
+  const zone = facts.zone ?? deviceZone
+  const { alarm, now } = facts
+  const view: AlarmCardView = {
+    usable: false,
+    reason: null,
+    status: null,
+    armedAhead: false,
+    ran: null,
+    notice: null,
+    asked: null,
+    disabled: null,
+    result: null,
+    primary: ALARM_BUTTONS.set,
+    turnOff: false,
+    buzzDisabled: null,
+    buzzResult: null,
+  }
+  if (alarm.supported !== 'yes') return { ...view, reason: alarm.reason ?? texts.needsConnection }
+
+  const { state, wakeAt } = alarm.band
+  const ahead = alarmAhead(alarm, now)
+  const armedAhead = (state === 'confirmed' || state === 'accepted') && ahead
+  let status = alarmStatus(alarm, now, zone)
+  let result: AlarmLine | null = null
+  let buzzResult: AlarmLine | null = null
+  const last = alarm.last && Math.abs(now - alarm.last.at) < ALARM_RESULT_MS && zoneDay(alarm.last.at, zone) === zoneDay(now, zone) ? alarm.last : null
+  if (last?.action === 'buzz') {
+    buzzResult = { tone: last.outcome === 'played' ? 'good' : last.outcome === 'sent' ? 'warn' : 'info', text: last.message }
+  } else if (last?.action === 'set' || last?.action === 'clear') {
+    // What the band answered replaces the status while it says more than the status would; an
+    // alarm the band took is in the status already; a tap that sent nothing leaves the status as it was.
+    const changed = last.action === 'set' ? last.outcome === 'unknown' || last.outcome === 'refused' : last.outcome === 'cleared' || last.outcome === 'not-confirmed'
+    const taken = last.action === 'set' && (last.outcome === 'confirmed' || last.outcome === 'accepted')
+    if (changed && (ahead || last.outcome === 'cleared')) status = { tone: last.outcome === 'cleared' ? 'info' : 'warn', title: null, lines: [last.message] }
+    else if (!changed && !taken) result = { tone: 'info', text: last.message }
+  }
+
+  const block = alarmBlock(facts)
+  let buzzDisabled = block ? blockWords(block, texts, true) : null
+  if (buzzDisabled === null) {
+    if (facts.battery === null) buzzDisabled = "Ember hasn't read the band's battery on this connection, so it won't buzz the band."
+    else if (facts.battery < limits.minBattery) buzzDisabled = `The band's battery is below ${limits.minBattery} %, so Ember won't buzz it. Charge the band first.`
+    else if (wakeAt !== null && MAY_HOLD.has(state) && Math.abs(wakeAt - now) <= limits.alarmGapMs) {
+      buzzDisabled = `It is within ${Math.round(limits.alarmGapMs / MINUTE_MS)} minutes of the band's alarm time, so Ember won't buzz the band now.`
+    }
+  }
+  const asked = alarm.asked?.enabled ? alarm.asked : null
+  return {
+    usable: true,
+    reason: null,
+    status,
+    armedAhead,
+    ran: alarm.lastRan && now - alarm.lastRan.at < DAY_MS ? alarm.lastRan.message : null,
+    notice: alarm.notice,
+    asked: asked ? alarmAsked(asked) : null,
+    disabled: block ? blockWords(block, texts, false) : null,
+    result,
+    primary: armedAhead && asked ? ALARM_BUTTONS.change : ALARM_BUTTONS.set,
+    turnOff: asked !== null || (MAY_HOLD.has(state) && ahead),
+    buzzDisabled,
+    buzzResult,
+  }
+}
+
+/**
+ * The wake-time field: the hint under it ("For 6:30 AM tomorrow."), whether the time can be set,
+ * whether Change has nothing to change (the same time and repeat the band already took), and the
+ * primary button's label. With nothing changed, Change reads Set again and stays usable: one tap
+ * sends the same alarm again under the same rules (after the official WHOOP app may have cleared
+ * it, for example). Ember never sends it again by itself for that.
+ */
+export function alarmForm(
+  input: { time: string; daily: boolean },
+  card: Pick<AlarmCardView, 'primary'>,
+  asked: BandAlarmSnapshot['asked'],
+  now: number,
+  zone: TimeZoneLike = deviceZone,
+): { valid: boolean; hint: string; unchanged: boolean; label: string } {
+  const instant = nextWakeInstant(input.time, now, zone)
+  if (instant === null) return { valid: false, hint: `Choose a wake time, like ${wakeTimeText('06:30')}.`, unchanged: false, label: card.primary }
+  const unchanged = card.primary === ALARM_BUTTONS.change && asked !== null && asked.time === input.time && (asked.repeat === 'daily') === input.daily
+  return { valid: true, hint: `For ${wakeWords(instant, now, zone)}.`, unchanged, label: unchanged ? ALARM_BUTTONS.again : card.primary }
+}
+
+// ---------------------------------------------------------------- automatic download
+
+/** The automatic-download switch's title, which is also its accessible name. */
+export const AUTO_DOWNLOAD_TITLE = 'Download new history when Ember connects'
+/** What the switch does not do, under it. */
+export const AUTO_DOWNLOAD_NOTE = 'It starts only after a download you started yourself has completed.'
+
+/** The line under the note: a download Ember is running by itself, or why none started on the connection. Null when there is nothing to add. */
+export function autoDownloadLine(status: Pick<AutoSyncStatus, 'enabled' | 'running' | 'skipped' | 'message'>, connected: boolean): string | null {
+  if (status.running) return 'Ember is downloading by itself now.'
+  if (!status.enabled || status.skipped === null || status.skipped === 'off' || !status.message) return null
+  return `${connected ? 'Not started on this connection.' : 'Not started on the last connection.'} ${status.message}`
+}
+
+// ---------------------------------------------------------------- the band check
+
+export interface BandCheckView {
+  /** When the check was made: "Checked when Ember connected, at 2:05 PM." */
+  heading: string
+  running: boolean
+  /** The band module's rows, with what depends on the time said for now rather than for when the check was made. */
+  rows: BandCheckRow[]
+  /** Rows that say something is wrong. */
+  warnings: number
+}
+
+/** Endings after which the band holds next to nothing that is not downloaded. */
+const DOWNLOADED_ALL: ReadonlySet<string> = new Set(['complete', 'caught-up'])
+
+/**
+ * "2:05 PM" today, "yesterday at 2:05 PM", or "Tue, Dec 17 at 2:05 PM" (as this device writes times
+ * and days); `lead` makes them "at 2:05 PM" and "on Tue, Dec 17 at 2:05 PM".
+ */
+function timeWords(at: number, now: number, zone: TimeZoneLike, lead = false): string {
+  const clock = localClockText(at, zone)
+  const days = zoneDay(at, zone) - zoneDay(now, zone)
+  if (days === 0) return lead ? `at ${clock}` : clock
+  if (days === -1) return `yesterday at ${clock}`
+  return `${lead ? 'on ' : ''}${localDayText(at, zone)} at ${clock}`
+}
+
+/**
+ * The band check as the band screen shows it. The rows are the band module's, made when Ember
+ * connected; the ones that depend on the time or on the connection are said again for `now`, so
+ * nothing goes stale or contradicts the rest of the screen: when the clock was set as a time of
+ * day, the newest recording as a time of day, the last download from the device record, what
+ * waits to be downloaded once a later download has fetched it, live heart rate as something that
+ * happened while connected once the band is not connected, and how to connect again while it still is.
+ */
+export function bandCheckView(check: BandCheck, facts: { now: number; connected: boolean; lastDownload: DownloadNote | null; zone?: TimeZoneLike }): BandCheckView {
+  const zone = facts.zone ?? deviceZone
+  const { now, connected } = facts
+  const last = facts.lastDownload ?? check.lastDownload
+  const lastRow = buildBandCheck(newCheckFacts(check.at, 'whoop5', last), now, false).rows.find((row) => row.key === 'lastDownload') ?? null
+  const after = last !== null && last.at > check.at ? last : null
+  // Ember sets the clock while it greets the band, within seconds of the check's start.
+  const setAt = timeWords(check.at, now, zone, true)
+  const rows = check.rows.map((row): BandCheckRow => {
+    switch (row.key) {
+      case 'clock':
+        if (check.clock.state !== 'set') return row
+        return check.clock.stopped
+          ? { ...row, value: `Had stopped; set ${setAt}`, meaning: `The band's clock had stopped, which usually means it was not recording until Ember set the clock ${setAt}.` }
+          : { ...row, value: `Was off; set ${setAt}` }
+      case 'commands':
+        if (check.commands !== 'no-reply' || !connected) return row
+        return { ...row, meaning: `The band connected but did not answer. Hold it close to this device, ${RECONNECT_WHILE_CONNECTED}.` }
+      case 'liveHeartRate':
+        if (connected || check.running) return row
+        if (check.live === 'arriving') return { ...row, value: 'Arrived while connected' }
+        if (check.live === 'silent') return { ...row, value: 'None arrived while connected' }
+        return row
+      case 'recording': {
+        // The newest recording as a time of day, the way the heading gives the check's time.
+        const newest = check.recording.newestAt
+        if (newest === null) return row
+        if (check.recording.recent === true) return { ...row, value: `Yes, newest data from ${timeWords(newest, now, zone)}` }
+        if (check.recording.recent === false) return { ...row, value: `Nothing new since ${timeWords(newest, now, zone)}` }
+        return row
+      }
+      case 'waiting':
+        if (after && DOWNLOADED_ALL.has(after.outcome)) return { ...row, value: 'Nothing, as of the last download', status: 'ok', meaning: null }
+        if (after && after.outcome !== 'dry-run') return { ...row, value: 'Not known since the last download', status: 'unknown', meaning: null }
+        return row
+      case 'lastDownload':
+        return lastRow ?? row
+      default:
+        return row
+    }
+  })
+  const when = timeWords(check.at, now, zone, true)
+  const heading = check.running ? 'Checking the band now.' : facts.connected ? `Checked when Ember connected, ${when}.` : `Checked the last time Ember connected, ${when}.`
+  return { heading, running: check.running, rows, warnings: rows.filter((row) => row.status === 'warn').length }
 }
 
 // ---------------------------------------------------------------- a night

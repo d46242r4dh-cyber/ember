@@ -7,12 +7,19 @@ import {
   MAX_RR_MS,
   MIN_HR_BPM,
   MIN_RR_MS,
+  alarmClearConfirmed,
+  alarmDetailWords,
+  alarmReadMatches,
+  alarmSetAccepted,
   bandSampleOf,
+  buzzReplyKind,
   clockOffsetFor,
   parseFrame,
   parseHistoryRecord,
   subsecToMs,
 } from './parse'
+import type { ParsedResponse } from './parse'
+import { describeFrame } from './describe'
 import whoop4 from './testdata/whoop4-frames.json'
 import whoop5 from './testdata/whoop5-frames.json'
 import { mismatches, parseHex, randomBytes, randomInt, seededRandom } from './testkit'
@@ -302,5 +309,128 @@ describe('helpers', () => {
     expect(bandSampleOf(parseHex('whoop5', vector(ember5, 'history_end')))).toBeUndefined()
     expect(bandSampleOf(parseHex('whoop5', vector(ember5, 'r26_optical_burst')))).toBeUndefined()
     expect(bandSampleOf(parseHex('whoop5', vector(ember5, 'realtime')))).toEqual({ ts: UNIX + 6, hr: 98, rr: [603, 587] })
+  })
+})
+
+describe('the WHOOP 5.0 alarm replies and events (PROTOCOL.md 3.11)', () => {
+  const WAKE = 1797773400
+  /** A reply frame from the band, built here: [36][band seq][cmd][origin seq][result][body]. */
+  function reply(cmd: number, origin: number, result: number, body: readonly number[], generation: WhoopGeneration = 'whoop5'): ParsedResponse {
+    const parsed = parseFrame(decodeOk(generation, encodeFrame(generation, { type: 36, seq: 0x41, cmd, data: [origin, result, ...body] })))
+    if (parsed.kind !== 'response') throw new Error('not a response')
+    return parsed
+  }
+  function decodeOk(generation: WhoopGeneration, bytes: Uint8Array) {
+    const r = decodeFrame(generation, bytes)
+    if (!r.ok) throw new Error(r.reason)
+    return r.frame
+  }
+  const record = [0x04, 0x01, 0x58, 0xd8, 0x27, 0x6b, 0, 0, 0x2f, 0x98, 0, 0, 0, 0, 0, 0, 0, 0, 0x07, 0x1e, 0]
+
+  it('reads the replies of the verification report frame for frame', () => {
+    // Illustrative replies built from the documented layouts (i-alarm-verify-bytes.md section 9), not captures.
+    const accepted = parseHex('whoop5', 'aa010c0001002711244142200104010093b79ddf')
+    expect(accepted).toMatchObject({ kind: 'response', cmd: 66, originSeq: 0x20, result: 'success', alarm: { revision: 4, detail: 1 } })
+    expect(alarmSetAccepted(accepted as ParsedResponse)).toBe(true)
+    const late = parseHex('whoop5', 'aa010c00010027112441422000040a003d09d584')
+    expect(late).toMatchObject({ kind: 'response', cmd: 66, result: 'failure', alarm: { detail: 10 } })
+    expect(alarmSetAccepted(late as ParsedResponse)).toBe(false)
+    const armed = parseHex('whoop5', 'aa01200001002f812442432101040158d8276b00002f980000000000000000071e0000007708acbd')
+    expect(armed).toMatchObject({ kind: 'response', cmd: 67, originSeq: 0x21, alarm: { revision: 4, detail: 1, wakeUnix: WAKE } })
+    expect(alarmReadMatches(armed as ParsedResponse, WAKE)).toBe(true)
+    const cleared = parseHex('whoop5', 'aa010c0001002711244345220102000091885132')
+    expect(alarmClearConfirmed(cleared as ParsedResponse)).toBe(true)
+    const pending = parseHex('whoop5', 'aa010c00010027112444132302010100b354a919')
+    expect(pending).toMatchObject({ kind: 'response', cmd: 19, result: 'pending', alarm: { revision: 1, detail: 1 } })
+    expect(buzzReplyKind(pending as ParsedResponse)).toBe('interim')
+    const played = parseHex('whoop5', 'aa010c00010027112445132301010500ed3507c9')
+    expect(buzzReplyKind(played as ParsedResponse)).toBe('played')
+    expect(describeFrame(hexToBytes('aa01200001002f812442432101040158d8276b00002f980000000000000000071e0000007708acbd'))).toBe(
+      'gen5 from band: GET_ALARM_TIME reply to seq 33: success, alarm time 13:30:00',
+    )
+    expect(describeFrame(hexToBytes('aa010c00010027112441422000040a003d09d584'))).toBe('gen5 from band: SET_ALARM_TIME reply to seq 32: failure, detail 10')
+  })
+
+  it('accepts SET_ALARM_TIME only for success with detail 1, whatever the revision byte says', () => {
+    expect(alarmSetAccepted(reply(66, 1, 1, [0x04, 0x01]))).toBe(true)
+    expect(alarmSetAccepted(reply(66, 1, 1, [0x03, 0x01]))).toBe(true)
+    expect(alarmSetAccepted(reply(66, 1, 1, [0x00, 0x01]))).toBe(true)
+    // detail 1 with result FAILURE, other details, no detail, other result codes
+    expect(alarmSetAccepted(reply(66, 1, 0, [0x04, 0x01]))).toBe(false)
+    for (const detail of [0, 2, 3, 4, 10, 11, 12, 0xff]) expect(alarmSetAccepted(reply(66, 1, 1, [0x04, detail]))).toBe(false)
+    expect(alarmSetAccepted(reply(66, 1, 1, []))).toBe(false)
+    expect(alarmSetAccepted(reply(66, 1, 2, [0x04, 0x01]))).toBe(false)
+    expect(alarmSetAccepted(reply(66, 1, 3, [0x04, 0x01]))).toBe(false)
+    // a reply to another command is never an acceptance
+    expect(alarmSetAccepted(reply(67, 1, 1, [0x04, 0x01]))).toBe(false)
+    expect(alarmDetailWords(10)).toBe("the time was not later than the band's own clock")
+    expect(alarmDetailWords(11)).toBe('the band did not accept the alarm slot')
+    expect(alarmDetailWords(undefined)).toBe('the band gave no reason')
+    expect(alarmDetailWords(77)).toBe('the band gave reason 77, which Ember does not know')
+  })
+
+  it('reads an alarm back only when the band reports exactly the time Ember sent, in slot 1', () => {
+    expect(alarmReadMatches(reply(67, 1, 1, record), WAKE)).toBe(true)
+    expect(alarmReadMatches(reply(67, 1, 1, record.slice(0, 6)), WAKE)).toBe(true)
+    // another time, another revision, byte 1 not 1, too short, not a success
+    expect(alarmReadMatches(reply(67, 1, 1, record), WAKE + 60)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 1, [0x03, ...record.slice(1)]), WAKE)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 1, [0x04, 0x00, ...record.slice(2)]), WAKE)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 1, [0x04, 0x02, ...record.slice(2)]), WAKE)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 1, record.slice(0, 5)), WAKE)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 0, record), WAKE)).toBe(false)
+    expect(alarmReadMatches(reply(67, 1, 2, record), WAKE)).toBe(false)
+    // A "no alarm" reading (time 0) is only "could not read it back", never "no alarm".
+    const empty = reply(67, 1, 1, [0x04, 0x01, 0, 0, 0, 0])
+    expect(alarmReadMatches(empty, WAKE)).toBe(false)
+    expect(empty.alarm?.wakeUnix).toBe(0)
+  })
+
+  it('confirms DISABLE_ALARM only for success with body 02', () => {
+    expect(alarmClearConfirmed(reply(69, 1, 1, [0x02]))).toBe(true)
+    expect(alarmClearConfirmed(reply(69, 1, 1, [0x01]))).toBe(false)
+    expect(alarmClearConfirmed(reply(69, 1, 1, []))).toBe(false)
+    expect(alarmClearConfirmed(reply(69, 1, 0, [0x02]))).toBe(false)
+    expect(alarmClearConfirmed(reply(69, 1, 3, [0x02]))).toBe(false)
+    expect(alarmClearConfirmed(reply(66, 1, 1, [0x02]))).toBe(false)
+  })
+
+  it('treats PENDING as interim and only a final detail 5 as played', () => {
+    expect(buzzReplyKind(reply(19, 1, 2, [0x01, 0x01]))).toBe('interim')
+    expect(buzzReplyKind(reply(19, 1, 1, [0x01, 0x05]))).toBe('played')
+    // detail 1 (pattern valid) on the final reply is only "sent"
+    expect(buzzReplyKind(reply(19, 1, 1, [0x01, 0x01]))).toBe('unconfirmed')
+    expect(buzzReplyKind(reply(19, 1, 0, [0x01, 0x05]))).toBe('unconfirmed')
+    expect(buzzReplyKind(reply(19, 1, 3, []))).toBe('unconfirmed')
+    expect(buzzReplyKind(reply(19, 1, 1, []))).toBe('unconfirmed')
+  })
+
+  it('reads no alarm fields from a WHOOP 4.0 reply to opcode 19, a sensor stream there', () => {
+    expect(reply(19, 1, 1, [0x01, 0x05], 'whoop4').alarm).toBeUndefined()
+    expect(reply(26, 1, 1, [0x40, 0x00]).alarm).toBeUndefined()
+  })
+
+  it('names the alarm and buzz events, and why a buzz ended', () => {
+    const event = (id: number, payload: readonly number[]) => {
+      const inner = [48, 7, id, 0, 0x58, 0xd8, 0x27, 0x6b, 0, 0, payload.length, 0, ...payload]
+      const parsed = parseFrame(decodeOk('whoop5', encodeFrame('whoop5', { type: 48, seq: 7, cmd: id, data: inner.slice(3) })))
+      if (parsed.kind !== 'event') throw new Error('not an event')
+      return parsed
+    }
+    expect(event(56, [0x01]).alarm).toEqual({ kind: 'alarm-set' })
+    const ran = event(57, [0x01])
+    expect(ran.alarm).toEqual({ kind: 'alarm-ran' })
+    expect(ran.time.unix).toBe(WAKE)
+    expect(event(58, []).alarm).toEqual({ kind: 'app-alarm-ran' })
+    expect(event(59, [0x01]).alarm).toEqual({ kind: 'alarm-cleared' })
+    expect(event(60, [0x01]).alarm).toEqual({ kind: 'buzz-started' })
+    expect(event(100, [0x01, 0x02]).alarm).toEqual({ kind: 'buzz-ended', cause: 'double-tap', causeCode: 2 })
+    expect(event(100, [0x01, 0x00]).alarm).toEqual({ kind: 'buzz-ended', cause: 'expired', causeCode: 0 })
+    expect(event(100, [0x01, 0x01]).alarm).toEqual({ kind: 'buzz-ended', cause: 'error', causeCode: 1 })
+    expect(event(100, [0x01, 0xff]).alarm).toEqual({ kind: 'buzz-ended', cause: 'undefined', causeCode: 255 })
+    expect(event(100, [0x01, 0x09]).alarm).toEqual({ kind: 'buzz-ended', cause: 'unknown', causeCode: 9 })
+    expect(event(100, [0x01]).alarm).toEqual({ kind: 'buzz-ended' })
+    expect(event(3, []).alarm).toBeUndefined()
+    expect(event(14, []).alarm).toBeUndefined()
   })
 })

@@ -81,12 +81,13 @@ iPhone; other models and firmware have only been run against a simulated band. K
   gives live heart rate only.
 
 Two rules are built in, because the band is yours and its memory is not a place for
-experiments. Ember only ever sends commands from a short read-only list: nothing that updates
-firmware, resets, erases or changes how the band records. And when history is downloaded, the
-band forgets each batch once it is acknowledged, so Ember saves the raw data on the phone first
-and acknowledges second. A **trial download** (under Advanced on the band screen) downloads one
-batch, saves it and acknowledges nothing, so the band still holds all of it. The band then needs
-about 15 seconds before the next download.
+experiments. Ember only ever sends commands from a short list: reading, setting the band's clock
+when it is wrong, and, on a WHOOP 5.0 and only when you ask, the alarm and a test buzz. Nothing
+updates firmware, resets, erases or changes how the band records. And when history is
+downloaded, the band forgets each batch once it is acknowledged, so Ember saves the raw data on
+the phone first and acknowledges second. A **trial download** (under Advanced on the band
+screen) downloads one batch, saves it and acknowledges nothing, so the band still holds all of
+it. The band then needs about 15 seconds before the next download.
 
 ### Using the band screen
 
@@ -108,6 +109,54 @@ about 15 seconds before the next download.
   **Reconnecting to your band**. After a reload this needs a browser or extension that can list
   the bands it allowed, and some only connect after a tap. Where it cannot, and after
   **Disconnect**, the screen says why and whether to tap **Reconnect** or **Connect**.
+
+### The band's alarm (WHOOP 5.0)
+
+**This is experimental.** On a WHOOP 5.0, **Band alarm** on the band screen asks the band to
+store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone alarm.
+
+- Choose the **Wake time** and tap **Set alarm**. The card keeps what the band reported apart
+  from what you asked for: "The band accepted an alarm for 6:30 AM tomorrow", and whether the
+  band reported the same time when Ember read it back. Times are written the way your phone
+  writes them. Only the band's own report that the alarm ran, which usually arrives with the next
+  download, makes it say "The band reported that its alarm ran at 6:30 AM".
+- Ember sets the alarm only when it found the band's clock right on this connection (it sets
+  the clock when it is off). If the band would not take the time, the card says so and sets
+  nothing: keep a phone alarm.
+- **Every day**: the band stores an alarm as one date and time, so Ember sets the next one
+  whenever it connects to the band, for example at the morning download. On a day Ember does
+  not connect to the band, no next alarm is set. While an alarm is on, the switch changes it at
+  once ("You asked for" shows the change) and sends the band nothing: the band already holds the
+  next alarm.
+- With the same time, **Change** reads **Set again**: one tap sends the same alarm to the band
+  again, for example after the official WHOOP app may have cleared it. Ember never sends it again
+  by itself for that.
+- If it goes off, it vibrates for up to about 30 seconds. **Double-tap the band to stop it.**
+  **Turn off** asks the band to clear the alarm, and the card says whether the band confirmed
+  it; it does not stop a vibration that is already running.
+- The official WHOOP app may clear the alarm if it connects to the band.
+- **Test buzz** asks the band for one short buzz, so you know what it feels like. Ember holds it
+  back below 20 % battery, within 10 minutes of the alarm time, and when it did not find the
+  band's clock right on this connection (those 10 minutes are measured on your phone's clock).
+- The alarm can be set only while the band is connected in this tab and no download is running;
+  the card says so. Where a new connection is needed while the band is still connected, it says to
+  open **Advanced**, tap **Disconnect** and connect again. A WHOOP 4.0 has no alarm that Ember can
+  use.
+
+### Automatic download and the band check
+
+**Download new history when Ember connects** (on the band screen, on unless you switch it off)
+starts a download by itself when Ember connects to a WHOOP band, so opening Ember in the morning
+fetches the night. It starts only after a download you started yourself has completed on that
+band, not within 15 minutes of the last one, and not for an hour after one ran into trouble. Keep
+Ember in front: it waits while the page is in the background. Under the switch, the screen says
+why it did not start.
+
+**Band check** shows what Ember learned when it connected, from what it asks the band anyway:
+the software version, battery, whether the clock was right, whether the band answers Ember,
+whether it has been recording, about how much history waits to be downloaded (an estimate),
+whether live heart rate arrives, and how the last download ended. Anything wrong gets one line on
+what it means. The same check is at the top of the diagnostics log.
 
 ### On an iPhone
 

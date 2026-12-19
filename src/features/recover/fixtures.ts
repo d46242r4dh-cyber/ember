@@ -15,6 +15,15 @@ import { band } from '@/band'
  * waiting     a trial download, then a download that waits for the band to finish it
  * no-start    the band answers every history request and never starts sending
  *
+ * The alarm fixtures only connect; the alarm is set, cleared or buzzed by a tap, as always:
+ *
+ * alarm-silent    the band leaves the next two alarm commands unanswered
+ * alarm-readback  the band takes the alarm but reads back an empty slot
+ * alarm-refuse    the band refuses the next alarm (its clock is not behind it)
+ * buzz-silent     the test buzz starts but never reports that it finished
+ * low-battery     12 % battery: no test buzz, and the band check says to charge
+ * check-warn      a band that stopped recording 8 hours ago, low on battery
+ *
  * This module is imported only when import.meta.env.DEV is true (see the two
  * screens), so it is not part of a production build.
  */
@@ -48,6 +57,24 @@ const FIXTURES: Record<string, () => Promise<void>> = {
   'no-start': async () => {
     await band.actions.connectSimulator({ batteryPct: 82, faults: { ignoreHistoryRequests: 3 } })
     void band.actions.syncNow()
+  },
+  'alarm-silent': async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, faults: { alarmSilent: 2 } })
+  },
+  'alarm-readback': async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, faults: { alarmReadBack: 'empty' } })
+  },
+  'alarm-refuse': async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, faults: { alarmRefuse: 10 } })
+  },
+  'buzz-silent': async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, faults: { buzzNoFinal: true } })
+  },
+  'low-battery': async () => {
+    await band.actions.connectSimulator({ batteryPct: 12 })
+  },
+  'check-warn': async () => {
+    await band.actions.connectSimulator({ batteryPct: 12, stoppedRecordingAt: Date.now() - 8 * 3_600_000 })
   },
 }
 

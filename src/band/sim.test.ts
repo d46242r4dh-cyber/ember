@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { abortHistory, getDataRange, hello, startHistory } from './commands'
+import { abortHistory, ackHistory, armAlarm, clearAlarm, getDataRange, hello, readAlarm, startHistory, testBuzz } from './commands'
 import { Deframer } from './framing'
 import type { Frame } from './framing'
 import { parseFrame } from './parse'
@@ -209,3 +209,143 @@ describe('a transfer, as a WHOOP 5.0 runs it (the owner\'s log, PROTOCOL.md 5.5)
     await sim.disconnect()
   })
 })
+
+describe('the simulated band alarm (PROTOCOL.md 3.11)', () => {
+  /** A linked simulated band with the custom service subscribed after the hello, and every frame it sends. */
+  async function linked(nowMs: () => number, options: ConstructorParameters<typeof SimTransport>[0] = {}) {
+    const sim = new SimTransport({ now: nowMs, historySeconds: 120, batchDelayMs: 0, buzzMs: 10, ...options })
+    const frames: { role: string; frame: Frame }[] = []
+    const deframers = new Map<string, Deframer>()
+    await sim.connect()
+    await sim.write('commandWrite', hello('whoop5').bytes, true)
+    for (const role of ['commandResponse', 'events', 'data'] as const) {
+      await sim.subscribe(role, (chunk) => {
+        let deframer = deframers.get(role)
+        if (!deframer) deframers.set(role, (deframer = new Deframer('whoop5')))
+        for (const frame of deframer.push(chunk).frames) frames.push({ role, frame })
+      })
+    }
+    const settle = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms))
+    await settle()
+    frames.length = 0
+    const parsed = () => frames.map(({ role, frame }) => ({ role, parsed: parseFrame(frame) }))
+    const replies = (cmd: number) => parsed().flatMap(({ parsed: p }) => (p.kind === 'response' && p.cmd === cmd ? [p] : []))
+    const events = () => parsed().flatMap(({ role, parsed: p }) => (p.kind === 'event' && p.id !== 3 ? [{ role, id: p.id, unix: p.time.unix, alarm: p.alarm }] : []))
+    return { sim, frames, settle, replies, events }
+  }
+
+  it('stores slot 1, answers 04 01, sends event 56, and reports the time on 67', async () => {
+    const band = await linked(() => at(10) * 1000)
+    const wake = at(10, 30)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 0x20, wake).bytes, true)
+    await band.settle()
+    expect(band.replies(66).map((r) => [r.originSeq, r.result, r.alarm?.detail])).toEqual([[0x20, 'success', 1]])
+    expect(band.sim.alarm).toBe(wake)
+    expect(band.events().map((e) => e.id)).toEqual([56])
+    await band.sim.write('commandWrite', readAlarm('whoop5', 0x21).bytes, true)
+    await band.settle()
+    expect(band.replies(67)[0]?.alarm).toEqual({ revision: 4, detail: 1, wakeUnix: wake })
+  })
+
+  it('refuses a time not later than its own clock with detail 10, and keeps what it had', async () => {
+    const band = await linked(() => at(10) * 1000)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 1, at(10)).bytes, true)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 2, at(9, 59)).bytes, true)
+    await band.settle()
+    expect(band.replies(66).map((r) => [r.result, bytesHex(r.body.subarray(0, 2))])).toEqual([
+      ['failure', '040a'],
+      ['failure', '040a'],
+    ])
+    expect(band.sim.alarm).toBeNull()
+    expect(band.events()).toEqual([])
+  })
+
+  it('clears on 69 02 01 with body 02 and event 59', async () => {
+    const band = await linked(() => at(10) * 1000)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 1, at(11)).bytes, true)
+    await band.sim.write('commandWrite', clearAlarm('whoop5', 2).bytes, true)
+    await band.settle()
+    expect(band.replies(69).map((r) => [r.result, r.body[0]])).toEqual([['success', 2]])
+    expect(band.sim.alarm).toBeNull()
+    expect(band.events().map((e) => e.id)).toEqual([56, 59])
+  })
+
+  it('buzzes: PENDING 01 01, event 60, then the final reply 01 05 and event 100', async () => {
+    const band = await linked(() => at(10) * 1000)
+    await band.sim.write('commandWrite', testBuzz('whoop5', 7).bytes, true)
+    await band.settle(40)
+    expect(band.replies(19).map((r) => [r.originSeq, r.result, bytesHex(r.body.subarray(0, 2))])).toEqual([
+      [7, 'pending', '0101'],
+      [7, 'success', '0105'],
+    ])
+    expect(band.events().map((e) => [e.id, e.alarm?.kind, e.alarm?.cause])).toEqual([
+      [60, 'buzz-started', undefined],
+      [100, 'buzz-ended', 'expired'],
+    ])
+  })
+
+  it('runs the alarm when its clock passes it: event 57 then 60, and the slot is empty', async () => {
+    let now = at(10) * 1000
+    const band = await linked(() => now)
+    const wake = at(10, 5)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 1, wake).bytes, true)
+    await band.settle()
+    now = (wake - 1) * 1000
+    band.sim.checkAlarm()
+    expect(band.sim.alarm).toBe(wake)
+    now = wake * 1000
+    band.sim.checkAlarm()
+    await band.settle()
+    expect(band.sim.alarm).toBeNull()
+    expect(band.events().map((e) => [e.id, e.unix, e.role])).toEqual([
+      [56, at(10), 'events'],
+      [57, wake, 'events'],
+      [60, wake, 'events'],
+    ])
+    // A band whose clock jumps past the alarm runs it too.
+    await band.sim.write('commandWrite', armAlarm('whoop5', 2, at(10, 30)).bytes, true)
+    band.sim.jumpClock(3600)
+    expect(band.sim.alarm).toBeNull()
+  })
+
+  it('keeps the alarm across connections, and with no link keeps events 57 and 60 for the next batch', async () => {
+    let now = at(10) * 1000
+    const band = await linked(() => now)
+    const wake = at(10, 2)
+    await band.sim.write('commandWrite', armAlarm('whoop5', 1, wake).bytes, true)
+    await band.settle()
+    await band.sim.disconnect()
+    expect(band.sim.alarm).toBe(wake)
+    now = (wake + 30) * 1000
+    band.sim.checkAlarm()
+    expect(band.sim.alarm).toBeNull()
+    // Linked again: the next batch carries the two events, stamped when the alarm ran.
+    const sim = band.sim
+    const frames: Frame[] = []
+    const deframer = new Deframer('whoop5')
+    await sim.connect()
+    await sim.write('commandWrite', hello('whoop5').bytes, true)
+    await sim.subscribe('data', (chunk) => frames.push(...deframer.push(chunk).frames))
+    await sim.write('commandWrite', startHistory('whoop5', 2).bytes, true)
+    await band.settle(20)
+    const parsed = frames.map((f) => parseFrame(f))
+    expect(parsed.flatMap((p) => (p.kind === 'event' ? [[p.id, p.time.unix]] : []))).toEqual([
+      [57, wake],
+      [60, wake],
+    ])
+    // Inside the batch, and counted in its packetCount.
+    const start = parsed.findIndex((p) => p.kind === 'metadata' && p.meta === 'start')
+    const endAt = parsed.findIndex((p) => p.kind === 'metadata' && p.meta === 'end')
+    const end = parsed[endAt]
+    expect(end?.kind === 'metadata' && end.meta === 'end' && end.packetCount).toBe(endAt - start - 1)
+    // Acknowledged, the band lets go of them: the next batch has none.
+    if (end?.kind === 'metadata' && end.meta === 'end') await sim.write('commandWrite', ackHistory('whoop5', 3, end).bytes, true)
+    frames.length = 0
+    await band.settle(20)
+    expect(frames.map((f) => parseFrame(f)).some((p) => p.kind === 'event')).toBe(false)
+  })
+})
+
+function bytesHex(bytes: Uint8Array): string {
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}

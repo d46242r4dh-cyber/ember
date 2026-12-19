@@ -435,7 +435,9 @@ describe('history download', () => {
     expect(r.progress[0]?.running).toBe(true)
     const last = r.progress[r.progress.length - 1]
     expect(last).toMatchObject({ running: false, records: HISTORY_SECONDS, from: (T0 / 1000 - HISTORY_SECONDS) * 1000, to: (T0 / 1000 - 1) * 1000 })
-    expect(last?.message).toMatch(/Up to date/)
+    // A finished download says only how much it brought in (the recompute here reports no finished night).
+    expect(last?.message).toBe('Downloaded 10 minutes.')
+    expect(last?.nightReady).toBe(false)
     const estimates = r.progress.filter((p) => p.remaining !== null)
     expect(estimates.length).toBeGreaterThan(0)
     for (const p of estimates) {

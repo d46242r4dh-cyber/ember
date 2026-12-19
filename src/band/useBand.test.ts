@@ -73,7 +73,7 @@ describe('BandController', () => {
     await c.actions.connectSimulator(SIM)
     await c.actions.syncNow()
     expect(c.getSnapshot().sync).toMatchObject({ running: false, records: 300 })
-    expect(c.getSnapshot().sync.message).toMatch(/Up to date/)
+    expect(c.getSnapshot().sync.message).toBe('Downloaded 5 minutes.')
     expect(await db.hrMinutes.count()).toBeGreaterThanOrEqual(5)
     // The simulator's raw frames are not worth keeping once decoded.
     expect(await db.rawChunks.where('processed').equals(1).count()).toBe(0)

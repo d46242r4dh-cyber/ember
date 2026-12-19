@@ -237,12 +237,16 @@ every body that is not exactly the listed shape, by throwing `CommandRefusedErro
 | 7 | REPORT_VERSION_INFO | 4.0 | `00` | read | `reportVersion` |
 | 10 | SET_CLOCK | both | `[u32 unix seconds][00 00 00 00]` | persistent | `setClock` |
 | 11 | GET_CLOCK | both | `00` (or nothing) | read | `getClock` |
+| 19 | RUN_HAPTIC_PATTERN_MAVERICK | 5.0 | exactly `01 2F 98 00 00 00 00 00 00 00 00 00` | session (one short buzz) | `testBuzz` (3.11) |
 | 20 | ABORT_HISTORICAL_TRANSMITS | both | `00` | session | `abortHistory` |
 | 22 | SEND_HISTORICAL_DATA | both | `00` | session | `startHistory` |
 | 23 | HISTORICAL_DATA_RESULT | both | `01` + 8-byte token | persistent | `ackHistory` |
 | 26 | GET_BATTERY_LEVEL | both | `00` | read | `getBatteryLevel` |
 | 34 | GET_DATA_RANGE | both | `00` | read | `getDataRange` |
 | 35 | GET_HELLO_HARVARD | 4.0 | `00` | read | `hello` |
+| 66 | SET_ALARM_TIME | 5.0 | exactly the 21-byte record `04 01 [u32 unix seconds] 00 00 2F 98 00 00 00 00 00 00 00 00 07 1E 00` | persistent (alarm slot 1) | `armAlarm` (3.11) |
+| 67 | GET_ALARM_TIME | 5.0 | exactly `04 01` | read | `readAlarm` (3.11) |
+| 69 | DISABLE_ALARM | 5.0 | exactly `02 01` | persistent (clears slot 1) | `clearAlarm` (3.11) |
 | 76 | GET_ADVERTISING_NAME_HARVARD | 4.0 | `00` | read | `getAdvertisingName` (WHOOP 4.0 only) |
 | 145 | GET_HELLO | 5.0 | `01` | read | `hello` |
 | 146 | SET_CLOCK_NEW | 5.0 | `01` + `[u32 seconds][u16 sub-seconds]` | persistent | `setClock(…, { variant: 'new' })` |
@@ -251,12 +255,20 @@ every body that is not exactly the listed shape, by throwing `CommandRefusedErro
 `DO_NOT_SEND` names the commands that exist and must never be written, with the reason:
 firmware load and install (both generations' sets), reboot and power cycle, FORCE_TRIM (the
 official "erase device" and pointer reset), SET_READ_POINTER, FORGET_BONDS, ship mode, sensor
-and gauge calibration, stored settings (TOGGLE_GENERIC_HR_PROFILE included), renaming, alarms
-and haptics, the permanent raw-data toggles, certificate and lock commands, raw sensor floods,
-ENTER_HIGH_FREQ_SYNC (after which one project saw history stop arriving [A: NOOP]), and
-GET_ADVERTISING_NAME (141) on a WHOOP 5.0. No source publishes an opcode for ship mode (only
-events 37 to 39 show the state exists), so that row has `cmd: null`; it is unreachable because
-every opcode off the allowlist is refused.
+and gauge calibration, stored settings (TOGGLE_GENERIC_HR_PROFILE and SET_FF_VALUE included),
+renaming, the alarm and haptic commands other than the four WHOOP 5.0 rows above (3.11 lists
+each with its reason), the permanent raw-data toggles, certificate and lock commands, raw
+sensor floods, ENTER_HIGH_FREQ_SYNC (after which one project saw history stop arriving
+[A: NOOP]), and GET_ADVERTISING_NAME (141) on a WHOOP 5.0. An entry can name the generations it
+applies to: SET_ALARM_TIME, DISABLE_ALARM and opcode 19 are refused on a WHOOP 4.0 only, because
+on a WHOOP 5.0 they are on the allowlist in one exact shape. No source publishes an opcode for
+ship mode (only events 37 to 39 show the state exists), so that row has `cmd: null`; it is
+unreachable because every opcode off the allowlist is refused.
+
+`assertSafeFrame`, which every write of the client passes, decodes the frame and checks it
+again: a command on `DO_NOT_SEND` for the band's generation, an opcode off the allowlist, or a
+body that is not exactly the listed shape (followed by at most three zero bytes of padding) is
+refused there too (Ember tests: `commands.test.ts`).
 
 Taken off the allowlist in December 2026 (Ember tests: `commands.test.ts`, "refuses
 GET_ADVERTISING_NAME on a WHOOP 5.0 and TOGGLE_GENERIC_HR_PROFILE everywhere"):
@@ -450,6 +462,156 @@ WHOOP 4.0 `GET_ADVERTISING_NAME_HARVARD (76)` body `00`. Reply body: `[0] revisi
 [2…] ASCII` [A4: OpenStrap capture]. The WHOOP 5.0 request, `GET_ADVERTISING_NAME (141)`, is
 refused: body `01` is reported to reboot the band (3.2).
 
+### 3.11 The band's own alarm (WHOOP 5.0 only)
+
+**Policy.** The safety rules allow no command that changes a setting the band keeps (3.2). The
+alarm is the one exception, made because the owner asked for it for their WHOOP 5.0 in
+December 2026 ("will i be able to use the alarm setting on my whoop, can we add that"). That
+request covers exactly this: storing the alarm record below in slot 1, reading it back,
+clearing it, and one short test buzz when the person taps. It is not a yes for any other stored
+setting. A WHOOP 4.0 gets no alarm in this version: its alarm commands differ, opcode 19 is a
+raw sensor stream there, and `setAlarm` says in a sentence that a WHOOP 4.0 is not supported.
+
+**How sure this is** (independent checks of December 2026; where they and the first research
+disagreed, the checks are followed).
+
+| Statement | Grade |
+|---|---|
+| The 21-byte layout of the SET_ALARM_TIME record | Established under the two-source rule. One author states it comes from a capture of the official app (openwhoop, commit e53284c by the upstream author, 2026-03-08: "from pcapng"; the capture is not published). NOOP, OpenStrap, goose, LeonardSEO's static reading of the official Android app and the field list of the official iOS app (the symbol dump in tigercraft4/goose) give the same values. Ember's builder reproduces openwhoop's test frame byte for byte [B] |
+| The band acknowledges it with result 1 and detail 1 | B: documented by NOOP, OpenStrap and goose; no source publishes a WHOOP 5.0 reply to SET_ALARM_TIME |
+| The alarm goes off and wakes the wearer | C. One logged wake on an MG (WS50_r00, firmware 50.41.1.0, NOOP #864: event 57, then 60, ended by a double tap; the phone's state was not recorded; not repeated). One unlogged report on a WHOOP 5.0 (NOOP #2464). Nothing logged on a WG50, the owner's hardware. On a WHOOP 4.0, one record shape the band confirmed never went off [A4: OpenStrap], so an accepted alarm is no promise |
+| DISABLE_ALARM `02 01` | A: a PacketLogger capture of the official iOS app talking to a real WHOOP 5.0 (tigercraft4/my-whoop, 2026-05-30) sends `02 01`; the band answers result 1 with body `02` |
+| GET_ALARM_TIME `04 01` | B: OpenStrap, goose, NOOP's documentation, LeonardSEO, the official class fields. No WHOOP 5.0 reply is published, and the official app was not seen sending it to a WHOOP 5.0 |
+| The test buzz (19) | A that `01 2F 98 00 00 00 00 00 00 00 00 00` buzzes a real WHOOP 5.0 [NOOP, hardware-confirmed]; its first reply, PENDING with body `01 01`, is captured [A: NOOP]. The final reply with detail 5 is documentation only [B: NOOP's alarm document; NOOP's changelog implies detail 1]. That repeat 0 gives exactly one pulse rests on one measurement by one group |
+| Detail codes (1 valid, 2 / 3 / 4 pattern, repeat or duration out of range, 10 time not later than the band's clock, 11 bad slot, 12 last byte out of range) | B: NOOP's baseline for firmware 50.42.1.0 ("not device validated"), the OpenStrap and goose enums, the order of the official status names |
+
+**Commands.** Built only by `armAlarm`, `readAlarm`, `clearAlarm` and `testBuzz`, each an
+allowlist entry for `whoop5` alone that accepts one exact body (3.2) [Ember tests:
+`commands.test.ts`, vectors computed independently and checked against the verification frames].
+
+| Opcode | Body | Effect |
+|---|---|---|
+| 66 SET_ALARM_TIME | exactly 21 bytes, below | stores the alarm in slot 1 |
+| 67 GET_ALARM_TIME | exactly `04 01` | read |
+| 69 DISABLE_ALARM | exactly `02 01` (slot 1) | clears slot 1; does not stop a vibration that is already running (a double tap on the band does) |
+| 19 RUN_HAPTIC_PATTERN_MAVERICK | exactly `01 2F 98 00 00 00 00 00 00 00 00 00` | one short buzz, nothing stored |
+
+| Offset in the 66 record | Field | Value |
+|---|---|---|
+| 0 | revision | `04` |
+| 1 | alarm id | `01` only. Slot 0 is refused with detail 11 [B: OpenStrap, "verified by gen5 users"], and a stored slot-0 alarm could not be cancelled |
+| 2 | u32 seconds | the absolute UTC unix second of the local wake instant. Local wall time sent as if it were UTC would go off hours early or late |
+| 6 | u16 sub-seconds (1/32768 s) | `00 00` (captures made at UTC+1 and UTC+2 all carry zeros, so it is no time-zone field) |
+| 8 | eight waveform effects | `2F 98 00 00 00 00 00 00` |
+| 16 | u16 effect-loop control | `00 00` (not validated by the band, so never anything else) |
+| 18 | overall repeat | `07` (with 7, the duration must be 30 to 120 s) |
+| 19 | duration in seconds | `1E` (30) |
+| 20 | type (the official name; NOOP calls it "crescendo") | `00` |
+
+Example: a wake at 06:30 on 2026-12-20 at UTC-7 is 13:30:00Z, unix 1797773400, `58 D8 27 6B`;
+with seq 0x20 the frame is `aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac`.
+The local time is turned into that instant by `nextWakeInstant` (`alarmtime.ts`): the next time
+the phone's clock reads the wake time, at least 2 minutes and at most 26 hours ahead; on the
+night the clocks go forward a skipped 02:30 lands at 03:30 new time, and on the night they go
+back a repeated 01:30 is the first one still ahead [Ember tests: `alarmtime.test.ts`].
+
+**Replies** (`parseFrame` fills `alarm` for 66, 67, 69 and 19 on a WHOOP 5.0, whatever the result).
+
+| Command | Ember counts it as | Otherwise |
+|---|---|---|
+| 66 | accepted only when the result is SUCCESS, the body has at least 2 bytes and body[1] = 1. body[0] reads 3 or 4 depending on the source and is ignored. Detail 1 can also come with FAILURE, so both are checked | refused, with the detail in words; no reply at all is "unknown", never accepted |
+| 67 | the band reports the alarm Ember sent only when the result is SUCCESS, the body has at least 6 bytes, body[0] = 4, body[1] = 1 and the u32 at body[2..5] is the time Ember sent | "Ember couldn't read the alarm back", with the raw bytes in the log. A reading of "no alarm" is never trusted: a failed read can look the same |
+| 69 | cleared when the result is SUCCESS and body[0] = 2 | "not confirmed; it may still go off" |
+| 19 | PENDING is interim (the waiter hears it, the result does not change); "played" only on a final SUCCESS with body[1] = 5 within 15 s | "sent, but the band didn't confirm the buzz" |
+
+**Events** (4.1), on the events characteristic while connected, or inside the next download when
+the band kept them: 56 alarm stored, 57 the band's alarm ran, 58 an alarm started by an app ran,
+59 alarm cleared, 60 a haptic started, 100 a haptic ended with payload `[revision][cause]`
+(0 expired, 1 error, 2 double tap, 255 undefined) [B: OpenStrap, goose, NOOP]. None of them
+proves that the motor ran or that anyone woke. Event 56 can arrive tens of seconds late, and the
+band sends events it already delivered again after a reconnect [B: OpenStrap], so Ember reports
+"The band reported that its alarm ran at 6:30 AM." (the time as the phone writes it) only for an
+event 57 stamped at or after the instant of an alarm it armed on that band (and at most an hour
+later). Only a report of the alarm Ember armed last turns a 'once' alarm off; a late report of
+the one before it is shown and changes nothing else, because the band still holds the newer one.
+Every alarm reply and every alarm event is logged with its raw bytes.
+
+**How the client sends them** (`setAlarm`, `clearAlarm`, `testBuzz` in `client.ts`):
+
+- One write per request, never through the handshake's retry, never sent again and never
+  queued for later. Each waits 10 s for its answer (15 s for the buzz); a timeout or a lost link
+  is "unknown", never "accepted".
+- One alarm operation at a time, and only when the connection is ready in full mode, this tab
+  owns the band, no download is running or waiting, the band is out of every transfer (this
+  page's band-busy time, the board other tabs write, the handshake's wait) and no history frame
+  has arrived for 5 s. Nothing is aborted to make room: during a download the answer is "Wait for
+  the download to finish". While an alarm operation runs, a download waits for it, the live
+  heart-rate keep-alive is skipped, and another alarm command is refused with a sentence.
+- The clock gate: `setAlarm` arms, and `testBuzz` buzzes, only when the band's clock was read on
+  this connection and agrees with the phone (left as it was, or set and read back). The time is
+  never shifted to make up for a clock that is off: a later clock set would move a shifted
+  alarm. The buzz's 10 minutes from an alarm are measured on the phone's clock, which says
+  nothing about when a band with a wrong clock runs its alarm. The sentence says what this
+  connection found: a clock that would not take the time, a phone clock too wrong to copy, or a
+  clock not read. `clearAlarm` is never held back by it. An accepted SET is read back once with 67.
+- `testBuzz` is called only from a tap, never at connect. It is refused within 10 minutes of an
+  armed alarm (a running haptic can swallow a due alarm [B: NOOP]), below 20 % battery, when
+  the battery is not known, and by the clock gate.
+- Where a new connection would help while the band is still connected (listen-only mode, a
+  refusal with detail 10, a clock or battery not read), the sentence says to open Advanced, tap
+  Disconnect and connect again: the band screen shows no Reconnect button while connected.
+- Outcomes: setAlarm 'confirmed' (accepted and read back), 'accepted', 'refused', 'unknown',
+  'unsupported', 'blocked' (nothing sent); clearAlarm 'cleared' or 'not-confirmed'; testBuzz
+  'played' or 'sent'. Screens branch on these and show the sentence as it is.
+
+**Repeat.** The band's alarm is one-shot: a due alarm is cleared when it runs [B for WHOOP 5.0:
+NOOP; A4: a WHOOP 4.0 read back no alarm after ringing]. A daily alarm therefore has to be armed
+again from the phone, as NOOP does. The independent safety review advised against any automatic
+re-arm or daily repeat [C: its recommendation]; this version offers 'daily' all the same, as a
+product decision, and bounds it. The controller (`useBand.ts`) re-arms once per connection, in
+the tab that has the band, only after the download of that connection has ended (or when none
+started within 5 s), through the same single-write path, with a read-back. Within 20 hours
+after the instant it last armed it looks for the next day's, so the night the clocks go back
+rings once; it leaves an alarm that is due within 2 minutes alone, because arming the next one
+would replace it. A failure leaves a short notice and changes nothing else. A 'once' alarm
+turns off after its time and is never armed again. The Every day switch changes the repeat of an
+alarm that is on, on the phone only: nothing is sent for it (the band holds the next alarm
+already), and the re-arm sends nothing more on that connection. Set again (Change with nothing
+changed) sends the same alarm once more from a tap, under the same rules. What the person asked
+for is kept on the phone (kv `band:alarm`) with the band it was set on, and is never armed on
+another band.
+The review suggested arming at most 24 hours ahead [C]; Ember allows 26, which the 20-hour rule
+needs on the night the clocks go back.
+
+**Hazards.**
+
+- The official WHOOP app was captured sending DISABLE_ALARM to a real WHOOP 5.0, and once
+  REBOOT_STRAP overnight [A: LeonardSEO and tigercraft4/my-whoop captures]; its strings say it
+  disables the band's alarm when its own alarm record is off [C: a reading of the iOS symbol
+  dump]. `ALARM_OFFICIAL_APP_HINT` says: "Opening the official WHOOP app may cancel this alarm."
+- A reboot can reset the band's clock and lose the alarm [B]. Ember sends no reboot.
+- A haptic that is running when the alarm comes due can cancel it [B: NOOP].
+- Whether the alarm goes off with Safari closed and the phone away is not shown on a WHOOP 5.0;
+  a WHOOP 4.0 did it once [A4: OpenStrap].
+- A refused or unanswered SET can leave the earlier alarm in place, or not: updates are not
+  atomic [B: NOOP].
+
+**Never sent** (each on `DO_NOT_SEND` with this reason; Ember tests check every one on both generations).
+
+| Command | Why |
+|---|---|
+| 68 RUN_ALARM | Plays the alarm now and deletes the alarm in slot 1 [B: NOOP]; no buzz on the gen5 OpenStrap tested; about 24 s that STOP does not end on a WHOOP 4.0 [A4: openvitals]. NOOP's own "buzz once" sends 19 and then 68, which would delete the person's alarm |
+| 79 RUN_HAPTICS_PATTERN on a WHOOP 5.0 | A real MG answered UNSUPPORTED [A: NOOP]; on a WHOOP 4.0 one pattern buzzes until the band is tapped [B: OpenStrap] |
+| 19 on a WHOOP 4.0 | There it is SET_R7_REALTIME_STREAM, a raw sensor stream, not a buzz [B: NOOP] |
+| 73 / 74 smart-alarm haptic pattern | A stored pattern setting; UNSUPPORTED on WHOOP 5.0 / MG [B: NOOP]; not needed |
+| 122 STOP_HAPTICS | Can race and swallow a buzz on gen5 [B: OpenStrap]; asynchronous [B: NOOP]; UNSUPPORTED on a WHOOP 4.0 [A4: openvitals] |
+| 120 SET_FF_VALUE | A persistent write to the band's memory on gen5 [B: OpenStrap] |
+| 66 in any other shape: another slot (0 included), revision, pattern, repeat, duration, type, sub-seconds, length, or the 20-byte spelling | Slot 0 is refused and could not be cancelled; the loop control is not validated by the band; a type other than 0 is not established. With Ember's padding the 20-byte spelling makes the same frame, but only one shape is listed |
+| 69 `02 FF` (all slots) or `01` | `02 FF` rests on one static reading of the Android app, with no reply ever logged, and NOOP notes that an all-slots clear can clear some slots and still answer FAILURE. `01` leaves a WHOOP 5.0 armed [B: OpenStrap] |
+| 67 `01` | The bare form, which a WHOOP 5.0 refuses as an unsupported revision [B: OpenStrap] |
+| 66, 67, 69 on a WHOOP 4.0 | Not offered in this version |
+| Any alarm command during a history transfer | Commands during a transfer stopped the stream [A4: NOOP]; goose and OpenStrap also settle history first |
+
 ## 4. What the band sends
 
 ### 4.1 Events (type 48)
@@ -461,9 +623,12 @@ Ids worth handling (`EventId`, `eventName`): 3 BATTERY_LEVEL, 7 CHARGING_ON, 8 C
 9 WRIST_ON, 10 WRIST_OFF, 13 RTC_LOST, 14 DOUBLE_TAP, 15 BOOT, 16 SET_RTC, 18 PAIRING_MODE,
 23 BLE_BONDED, 24 / 25 heart-rate broadcast enabled / disabled, 33 / 34 live heart rate on /
 off, 37 to 39 ship mode, 63 EXTENDED_BATTERY_INFORMATION [B: names from whoomp and OpenStrap
-enums; only 3 and 14 are confirmed against real WHOOP 5.0 frames, A]. Ids 48, 61, 62, 110, 112,
-115, 116, 120 were seen on a real WHOOP 5.0 without a name [A: LeonardSEO]. An unknown id is
-returned with its number and payload.
+enums; only 3 and 14 are confirmed against real WHOOP 5.0 frames, A]. The alarm and haptic
+events 56 STRAP_DRIVEN_ALARM_SET, 57 STRAP_DRIVEN_ALARM_EXECUTED, 58 APP_DRIVEN_ALARM_EXECUTED,
+59 STRAP_DRIVEN_ALARM_DISABLED, 60 HAPTICS_FIRED and 100 HAPTICS_TERMINATED (cause in payload
+byte 1) are decoded into `alarm` (3.11) [B; 57 then 60 once on a real MG, A: NOOP]. Ids 48, 61,
+62, 110, 112, 115, 116, 120 were seen on a real WHOOP 5.0 without a name [A: LeonardSEO]. An
+unknown id is returned with its number and payload.
 
 BATTERY_LEVEL payload: `[0] revision, [1] u16 tenths of a percent, [5] u16 millivolts, [10] charging`
 [A: NOOP real frame, 49.9 %, 3833 mV]. Disagreement: OpenStrap reads the id as u16 at inner 2
@@ -677,7 +842,8 @@ data-range round trip before asking for history [A].
 2. First write, with response: any allowed command; NOOP uses `getBatteryLevel` as the write
    that proves the bond [A4: NOOP]. The official app's own sequence, 120 ms apart, seq 0 to 4,
    is GET_HELLO_HARVARD, GET_ADVERTISING_NAME_HARVARD, GET_DATA_RANGE, GET_ALARM_TIME,
-   SEND_HISTORICAL_DATA [A4: OpenStrap/research HCI capture; GET_ALARM_TIME is not on the allowlist and is not needed].
+   SEND_HISTORICAL_DATA [A4: OpenStrap/research HCI capture; Ember leaves GET_ALARM_TIME out: on
+   the allowlist it is WHOOP 5.0 only, inside the alarm flow of 3.11, and the handshake does not need it].
 3. `hello('whoop4', seq)`, `getAdvertisingName`, `reportVersion`. A WHOOP 4.0 serves history
    even without the hello [A4: NOOP]; it is sent to mirror the official app and to read the band clock.
 4. `setClock('whoop4', seq, Date.now())`; to cover both firmware families also send it with
@@ -805,13 +971,17 @@ Whenever Ember asks again, it first waits out the band-busy time (5.5).
 | GET_DATA_RANGE | PENDING first, the answer after; allow 10 s in total | A for the two-step reply; C for the figure |
 | Keep-alive while connected | NOOP: every 30 s, but it re-sends TOGGLE_REALTIME_HR only to a WHOOP 4.0 (3.8). Ember: at most every 60 s, only while a visible screen shows live heart rate, not while the standard broadcast delivered a beat in the last 10 s, never while the band is busy | A: NOOP; C: Ember; A: owner log for the cost (3.8) |
 | Unfinished frame in the deframer | `partialTimeoutMs` of 2000 to 5000 | C: Ember |
+| Reply to an alarm command (66, 67, 69) | one write, never sent again; 10 s, then "unknown" (never "accepted") | C: Ember |
+| Test buzz (19) | PENDING first (interim); the final reply within 15 s, otherwise "sent, but the band didn't confirm the buzz" | A for PENDING [NOOP]; C for the figure |
+| Quiet before an alarm command | no history frame for 5 s, and the band-busy time over | C: Ember |
 
 A command that comes back FAILURE or UNSUPPORTED is not retried with the same bytes.
 
 All of Ember's values are in `DEFAULT_TIMINGS` (`client.ts`): `busyAfterEndMs` 14 000,
 `busyAfterStartMs` 15 000, `busyAfterRequestMs` 15 000, `strayFrameBusyMs` 4000,
 `startWatchdogMs` 6000, `quietRetryMs` 1500, `maxRequests` 3, `lastRequestAfterMs` 15 000,
-`historyIdleMs` 60 000, `keepAliveMs` 60 000. The band-busy times run on the monotonic clock;
+`historyIdleMs` 60 000, `keepAliveMs` 60 000, `alarmReplyMs` 10 000, `buzzReplyMs` 15 000,
+`alarmQuietMs` 5000. The band-busy times run on the monotonic clock;
 the time shared with other pages is wall-clock milliseconds in localStorage
 (`ember-band:busy-until:<band id>`; never for the built-in simulator, which each page has its own of).
 `dump.test.ts` replays the owner log's timing with synthetic frames and the simulator's model
@@ -1025,6 +1195,47 @@ only, with "contents withheld", and they are not stored. History records are lef
 log unless the person switches the detailed log on; then only the first records of each
 connection, and the first of each version, are logged with their readings.
 
+### 6.7 Automatic download, band check and band work
+
+- **Automatic download** (`useBand.ts`; switch in kv `band:autoSync`, on by default). When a
+  connection becomes ready in the tab that has the band, with the page in front, Ember starts a
+  normal download by itself only if: the switch is on; a download the person started has
+  finished on this band before (`fullSyncAt` on the device record, set only when a download
+  that is not a trial ends complete or caught up); that last finished download is at least 15
+  minutes old; the last download did not end damaged, unconfirmed (`ack-failed`) or unsaved
+  within the hour; and no download (or its wait for the band), trial or alarm command runs.
+  Never a trial, never two at once; a tab without the band starts nothing and writes nothing.
+  The 15 minutes follow the working clients' rhythm (5.4: NOOP every 15 minutes, the official
+  app every 10 [A: NOOP, LeonardSEO]); the rest are Ember's own rules [C]. The first download is
+  left to the person because the first backlog is the long one and needs the page in front and
+  the screen on (5.7, 6.3) [C].
+- A connection that becomes ready while the page is hidden downloads once the page is in front
+  again, under the same rules, if the connection is still there [C]. The daily alarm re-arm
+  (3.11) waits for the automatic download and runs after it ends, however it ended [C: Ember
+  tests].
+- **Band check** (`check.ts`), built only from what the connect procedure asks anyway (no extra
+  command): firmware (hello); battery as one number (the standard battery service on a WHOOP 5.0,
+  the hello on a WHOOP 4.0, 1.2); the clock (its offset before Ember set it, set, or stopped,
+  3.4); the command channel (answered, refused as an unpaired link refuses, or no reply, 6.2);
+  recording (the data range's newest page within 6 hours, 6.4); history waiting (pages behind,
+  and hours as pages × 15 s, an estimate from about 245 pages an hour, 5.7
+  [A: LeonardSEO, owner log]); live heart rate within 15 s of the handshake; and how the last
+  download ended (the device record). One log line per connection (`band check: ...`), also
+  kept in the header of the log export, since a long download pushes the handshake far back
+  [C: Ember].
+- **End-of-download sentences** (`endings.ts`) never state a cause as certain. The lapsed
+  membership is named only as a possibility, only on firmware 50.43 and later (6.4:
+  OpenStrap/edge readme, community reports [B / C]), and only when the band answered commands,
+  said pages were waiting and sent nothing; never on the owner's 50.41.1.0 [C].
+- **Log**: notes, states and commands are kept apart from download traffic (each batch's frames
+  and summary, the acknowledgements and their replies; the newest 1000 lines), so the notes of
+  a connection stay in the export however long the download [C: Ember tests].
+- **Band work**: while a download (its waits for the band included), an alarm command or the
+  band check runs, the page reports band work (`src/app/work.ts`), and an app update waits with
+  "Wait for the band to finish, then update". The report ends on every way out: finished,
+  failed, cancelled, link lost, the band taken by another tab, and at once on pagehide
+  [C: Ember tests].
+
 ## 7. Where sources disagreed, and what this module does
 
 | Topic | Readings | Chosen | Section |
@@ -1049,6 +1260,14 @@ connection, and the first of each version, are logged with their readings.
 | Repeat key for history records | `(index, time)` vs `(version, index, time)` (a version-26 record shares index and time with a version-18 one, owner log) | `(version, index, time)` | 4.4, 5.3 |
 | Keep-alive | NOOP re-arms every 30 s (this file's earlier reading) vs NOOP re-arms only a WHOOP 4.0 (its current source) | at most every 60 s, only while a visible screen shows live heart rate | 3.8, 5.5 |
 | Filler R-R of 500 ms | drop (tanarchytan) vs keep | kept; left to analytics | 4.7 |
+| WHOOP 5.0 DISABLE_ALARM body | `02 FF`, all slots (one static reading of the Android app, documentation; no reply logged) vs `02 01` (official iOS app captured on a real WHOOP 5.0, with the band's reply) | `02 01` | 3.11 |
+| GET_ALARM_TIME reply byte 1 on WHOOP 5.0 | the slot (NOOP) vs an "active" flag (OpenStrap; the iOS symbols lean this way) | only body[1] = 1 with the exact time counts; a "no alarm" reading is never trusted | 3.11 |
+| Final reply to the test buzz | detail 5, played (NOOP's alarm document) vs detail 1 (NOOP's changelog, about a third-party app) | "played" only with 5; otherwise "sent, but not confirmed" | 3.11 |
+| SET_ALARM_TIME length on WHOOP 5.0 | 20 bytes (goose; OpenStrap says a band refuses it unpadded) vs 21 bytes (openwhoop, NOOP, OpenStrap) | 21; with Ember's padding both make the same frame, and only one shape is listed | 3.11 |
+| Sub-seconds of the alarm record | from milliseconds (NOOP) vs zero (the official record) vs a time-zone offset (one guess, refuted by captures at two offsets) | zero | 3.11 |
+| Last byte of the alarm record | "crescendo" (NOOP) vs Type (official iOS symbols) | `00` under either name | 3.11 |
+| RUN_ALARM and slot 1 | deletes it (NOOP) vs leaves it armed (OpenStrap) | never sent | 3.11 |
+| Daily repeat | none: one-shot only, no automatic re-arm (safety review) vs re-armed from the app every day (NOOP) | re-armed once per connection after the download, with the bounds of 3.11 | 3.11 |
 
 ## 8. Open questions, by risk
 
@@ -1101,6 +1320,26 @@ Each has the cheapest experiment the owner can run with the band and a diagnosti
     live heart rate open for 5 minutes and check that type-40 packets keep arriving between
     re-arms (the log has one line a minute).
 
+The band alarm (3.11). Each of these is settled by the raw replies and events in the owner's
+diagnostics log; until then Ember promises nothing beyond what the band answered.
+
+16. **Does the alarm go off on the owner's WG50 at all, and with Safari closed and the phone
+    away?** Experiment: set an alarm a few minutes ahead with a phone alarm as backup, close
+    Safari, leave the phone in another room; note whether the band vibrates and for how long,
+    and whether the next download brings events 57, 60 and 100 (with its cause). Do not test
+    whether the alarm survives a reboot: Ember sends no reboot.
+17. **The reply to SET_ALARM_TIME on firmware 50.41.1.0**: its revision and detail bytes, and
+    whether a PENDING ever comes first. The first accepted alarm answers it.
+18. **Byte 1 of the GET_ALARM_TIME reply**: slot or active flag. Read back before arming, after
+    arming and after clearing; each raw reply is in the log.
+19. **The DISABLE_ALARM reply on the owner's band** (expected: result 1, body `02`).
+20. **The test buzz.** The PENDING reply, the final reply (detail 5 or 1) and the number of
+    pulses felt. If the final reply carries detail 1 on a band that buzzed, Ember says "sent,
+    but the band didn't confirm the buzz" where it could say "played", and the rule should take
+    detail 1 as well.
+21. **Events and charging.** Whether 56, 59, 60 and 100 arrive live or only in the next
+    download, how late 56 comes, and whether the band still holds the alarm after a charge.
+
 ## 9. Sources
 
 Read only; none of their code was run or copied. Byte layouts, numbers and checksums are facts;
@@ -1110,16 +1349,21 @@ from it (frames, identifiers, times, readings) is in this folder.
 
 | Repository | Licence | Used for | Frames in `testdata/` |
 |---|---|---|---|
-| ryanbr/noop ("NOOP") | PolyForm Noncommercial | WHOOP 5.0 and 4.0 handshake, history flow, real WHOOP 5.0 frames in its tests, timings | none (only when the external test is pointed at the research files) |
-| LeonardSEO/wearable5.0 | MIT | WHOOP 5.0 corpus statistics, data range, ring size, throughput, R-R unit, event schema | 15 synthetic fixtures (its three fixtures that originate in NOOP are left out) |
-| OpenStrap/protocol, /edge, /analytics | AGPL-3.0 | enums, gates, hello map, acknowledgement policy, firmware reports | none |
+| ryanbr/noop ("NOOP") | PolyForm Noncommercial 1.0.0 | WHOOP 5.0 and 4.0 handshake, history flow, real WHOOP 5.0 frames in its tests, timings; alarm documentation, detail codes, the one logged alarm wake on an MG (#864), the test buzz confirmed on hardware with its PENDING reply | none (only when the external test is pointed at the research files) |
+| LeonardSEO/wearable5.0 | MIT | WHOOP 5.0 corpus statistics, data range, ring size, throughput, R-R unit, event schema; alarm request bodies read from the official Android app, and a capture of the official iOS app sending DISABLE_ALARM and REBOOT_STRAP | 15 synthetic fixtures (its three fixtures that originate in NOOP are left out) |
+| OpenStrap/protocol, /edge, /analytics | AGPL-3.0 (earlier commits MIT) | enums, gates, hello map, acknowledgement policy, firmware reports; alarm and haptic enums, slot 0 refused on gen5, STOP_HAPTICS racing a buzz, late and repeated events | none |
 | OpenStrap/research | MIT | WHOOP 4.0 official-app connect capture | yes, cited per frame |
 | adidshaft/atria | MIT / Apache-2.0 | WHOOP 4.0 captures, acknowledged SET_CLOCK | yes, cited per frame |
-| andyguzmaneth/whoop4-ble | MIT | WHOOP 4.0 frames | yes, cited per frame |
+| andyguzmaneth/whoop4-ble | MIT | WHOOP 4.0 frames; a WHOOP 4.0 GET_ALARM_TIME reply | yes, cited per frame |
 | mihirsavadi/whoop-ble | none stated | bonding wall, Web Bluetooth attempt, live results on firmware 50.43.2.0 | none |
 | jonahgeorge/whoomp and forks | none stated | WHOOP 4.0 over Web Bluetooth, enums | none |
-| openwhoop (several forks, brennenawana/openwhoop among them) and bWanShiTong's write-up ("blog") | none stated | WHOOP 4.0 captures of the official app, record layouts; the GET_ADVERTISING_NAME reboot note (brennenawana) | none |
-| b-nnett/goose and forks | none stated | WHOOP 5.0 hello frame, candidate layouts | none |
+| openwhoop (several forks, brennenawana/openwhoop among them) and bWanShiTong's write-up ("blog") | none stated | WHOOP 4.0 captures of the official app, record layouts; the GET_ADVERTISING_NAME reboot note (brennenawana); the WHOOP 5.0 alarm record and its test frame (upstream commit e53284c, 2026-03-08) | none |
+| b-nnett/goose and forks | none stated | WHOOP 5.0 hello frame, candidate layouts; an alarm client and status names | none |
+| tigercraft4/goose | PolyForm Noncommercial | its symbol dump of the official iOS app: alarm field names and status order | none |
+| tigercraft4/my-whoop | none stated | a PacketLogger capture of the official iOS app on a real WHOOP 5.0: DISABLE_ALARM `02 01` and the band's reply | none |
+| Asherlc/whoop-ble-swift | MIT | the `02 FF` reading of the Android app's early-wake flow (not used), alarm notes that cite NOOP | none |
+| tohmsc/openvitals-public | none stated | WHOOP 4.0 alarm tests on hardware: readbacks, RUN_ALARM that STOP does not end, STOP_HAPTICS unsupported | none |
+| cs-balazs/gowhoop | none stated | WHOOP 4.0 GET_ALARM_TIME reply layout | none |
 | JakeP2400/whoof | MIT | alternative WHOOP 5.0 client (untested on hardware) | none |
 | tanarchytan/whoop-rs | PolyForm Noncommercial (its `Cargo.toml`) | analysis rules | none |
 | beacio SDK (ioswebble-sdk) | MIT | iPhone behaviour: notification buffering, the overflow event, stale handles after a reconnect | none |

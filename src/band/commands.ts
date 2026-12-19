@@ -112,6 +112,41 @@ function checkAckBody(data: Uint8Array): string | null {
   return endTokenProblem(data.subarray(1))
 }
 
+/** The alarm slot Ember uses. Slot 1 is the one shown working on a WHOOP 5.0; slot 0 is refused there. */
+export const ALARM_SLOT = 1
+
+/** Bytes 0 and 1 of the WHOOP 5.0 alarm record (SET_ALARM_TIME, 66): revision 4, slot 1. */
+const ALARM_RECORD_HEAD: readonly number[] = [0x04, ALARM_SLOT]
+
+/**
+ * Bytes 6 to 20 of the WHOOP 5.0 alarm record, after the wake time: sub-seconds 00 00, the
+ * effects 2F 98 and six zeros, effect loop 00 00, overall repeat 07, duration 1E (30 s), last
+ * byte 00. The official app's wake pattern; PROTOCOL.md 3.11 has the evidence.
+ */
+const ALARM_RECORD_TAIL: readonly number[] = [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x1e, 0x00]
+
+/** Length of the WHOOP 5.0 alarm record. The 20-byte spelling (without the last 00) is refused. */
+export const ALARM_RECORD_LENGTH = 21
+
+/** GET_ALARM_TIME (67) on a WHOOP 5.0: revision 4, slot 1. */
+const READ_ALARM_BODY: readonly number[] = [0x04, ALARM_SLOT]
+/** DISABLE_ALARM (69) on a WHOOP 5.0: revision 2, slot 1. Never 02 FF (all slots): no reply to it was ever logged. */
+const CLEAR_ALARM_BODY: readonly number[] = [0x02, ALARM_SLOT]
+/** RUN_HAPTIC_PATTERN_MAVERICK (19) on a WHOOP 5.0: revision 1, effects 2F 98, effect loop 0, overall repeat 0: a short buzz. */
+const TEST_BUZZ_BODY: readonly number[] = [0x01, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+
+/** SET_ALARM_TIME (66), WHOOP 5.0: every byte fixed except the wake time, which must be a plausible clock value. */
+function checkAlarmRecord(data: Uint8Array): string | null {
+  if (data.length !== ALARM_RECORD_LENGTH) return `body must be the ${ALARM_RECORD_LENGTH}-byte alarm record`
+  for (let i = 0; i < ALARM_RECORD_HEAD.length; i++) {
+    if (data[i] !== ALARM_RECORD_HEAD[i]) return 'body must start with 04 01 (revision 4, slot 1)'
+  }
+  for (let i = 0; i < ALARM_RECORD_TAIL.length; i++) {
+    if (data[6 + i] !== ALARM_RECORD_TAIL[i]) return 'bytes 6 to 20 must be 00 00 2f 98 00 00 00 00 00 00 00 00 07 1e 00 (the wake pattern)'
+  }
+  return clockSecondsProblem(data, 2)
+}
+
 /**
  * The only commands this module will frame. Anything else, including every opcode nobody has
  * named yet, is refused by buildCommand().
@@ -243,6 +278,43 @@ export const SAFE_COMMANDS: readonly SafeCommand[] = [
     check: exactly([0x01]),
     reply: 'response',
   },
+  // The band's own alarm, WHOOP 5.0 only, allowed because the owner asked for it (PROTOCOL.md 3.11).
+  {
+    cmd: Cmd.SET_ALARM_TIME,
+    name: 'SET_ALARM_TIME',
+    generations: ['whoop5'],
+    effect: 'persistent',
+    body: '[04 01][wake time u32 LE, unix seconds UTC][00 00 2f 98 00 00 00 00 00 00 00 00 07 1e 00]: slot 1, the wake pattern, 21 bytes',
+    check: checkAlarmRecord,
+    reply: 'response',
+  },
+  {
+    cmd: Cmd.GET_ALARM_TIME,
+    name: 'GET_ALARM_TIME',
+    generations: ['whoop5'],
+    effect: 'read',
+    body: '[04 01] (revision 4, slot 1)',
+    check: exactly(READ_ALARM_BODY),
+    reply: 'response',
+  },
+  {
+    cmd: Cmd.DISABLE_ALARM,
+    name: 'DISABLE_ALARM',
+    generations: ['whoop5'],
+    effect: 'persistent',
+    body: '[02 01] (revision 2, slot 1); never [02 ff]',
+    check: exactly(CLEAR_ALARM_BODY),
+    reply: 'response',
+  },
+  {
+    cmd: Cmd.RUN_HAPTIC_PATTERN_MAVERICK,
+    name: 'RUN_HAPTIC_PATTERN_MAVERICK',
+    generations: ['whoop5'],
+    effect: 'session',
+    body: '[01 2f 98 00 00 00 00 00 00 00 00 00]: a short buzz; stores nothing',
+    check: exactly(TEST_BUZZ_BODY),
+    reply: 'pending-then-response',
+  },
 ]
 
 export interface DoNotSendEntry {
@@ -251,6 +323,11 @@ export interface DoNotSendEntry {
   name: string
   /** Why writing it would hurt. */
   reason: string
+  /**
+   * The generations the entry refuses. Absent: both. Only the WHOOP 5.0 alarm opcodes, which
+   * the allowlist names in one exact shape for a WHOOP 5.0, are listed for WHOOP 4.0 alone.
+   */
+  generations?: readonly WhoopGeneration[]
 }
 
 /**
@@ -324,11 +401,49 @@ export const DO_NOT_SEND: readonly DoNotSendEntry[] = [
     reason: 'starts a raw sensor flood (about 1.9 kB/s on a WHOOP 4.0) that the band keeps up across connections',
   },
   { cmd: Cmd.START_RAW_DATA, name: 'START_RAW_DATA', reason: 'starts raw data collection' },
-  { cmd: Cmd.SET_ALARM_TIME, name: 'SET_ALARM_TIME', reason: 'stores an alarm on the band' },
-  { cmd: Cmd.RUN_ALARM, name: 'RUN_ALARM', reason: 'fires the alarm and clears the stored alarm record' },
-  { cmd: Cmd.DISABLE_ALARM, name: 'DISABLE_ALARM', reason: 'deletes stored alarms' },
-  { cmd: Cmd.RUN_HAPTICS_PATTERN, name: 'RUN_HAPTICS_PATTERN', reason: 'buzzes the band; not needed to read data' },
-  { cmd: Cmd.RUN_HAPTIC_PATTERN_MAVERICK, name: 'RUN_HAPTIC_PATTERN_MAVERICK', reason: 'buzzes the band; not needed to read data' },
+  {
+    cmd: Cmd.SET_ALARM_TIME,
+    name: 'SET_ALARM_TIME',
+    generations: ['whoop4'],
+    reason: 'stores an alarm on the band; Ember sets the alarm of a WHOOP 5.0 only, in one exact shape (PROTOCOL.md 3.11)',
+  },
+  {
+    cmd: Cmd.RUN_ALARM,
+    name: 'RUN_ALARM',
+    reason: 'plays the alarm now and deletes the stored alarm in slot 1, so it would erase the alarm Ember set; on a WHOOP 4.0 its buzz runs about 24 s and nothing stops it',
+  },
+  {
+    cmd: Cmd.DISABLE_ALARM,
+    name: 'DISABLE_ALARM',
+    generations: ['whoop4'],
+    reason: 'deletes stored alarms; Ember clears the alarm of a WHOOP 5.0 only, with [02 01] (PROTOCOL.md 3.11)',
+  },
+  {
+    cmd: Cmd.SET_SMART_ALARM_HAPTICS_PATTERN,
+    name: 'SET_SMART_ALARM_HAPTICS_PATTERN',
+    reason: 'stores the buzz pattern of the smart alarm, a stored setting; a WHOOP 5.0 answers UNSUPPORTED',
+  },
+  {
+    cmd: Cmd.GET_SMART_ALARM_HAPTICS_PATTERN,
+    name: 'GET_SMART_ALARM_HAPTICS_PATTERN',
+    reason: 'not needed: reads the smart-alarm buzz pattern, and a WHOOP 5.0 answers UNSUPPORTED',
+  },
+  {
+    cmd: Cmd.RUN_HAPTICS_PATTERN,
+    name: 'RUN_HAPTICS_PATTERN',
+    reason: 'a WHOOP 4.0 buzz that can run until the band is tapped; a real WHOOP MG answers UNSUPPORTED; Ember buzzes only a WHOOP 5.0, with opcode 19',
+  },
+  {
+    cmd: Cmd.RUN_HAPTIC_PATTERN_MAVERICK,
+    name: 'RUN_HAPTIC_PATTERN_MAVERICK',
+    generations: ['whoop4'],
+    reason: 'on a WHOOP 4.0 opcode 19 is SET_R7_REALTIME_STREAM, a raw sensor stream, not a buzz',
+  },
+  {
+    cmd: Cmd.STOP_HAPTICS,
+    name: 'STOP_HAPTICS',
+    reason: 'not needed and unsafe: on a WHOOP 5.0 it can race and swallow a buzz, a WHOOP 4.0 answers UNSUPPORTED; a double tap on the band stops a running buzz',
+  },
   { cmd: Cmd.SELECT_WRIST, name: 'SELECT_WRIST', reason: 'stored wrist setting' },
   { cmd: Cmd.ENTER_HIGH_FREQ_SYNC, name: 'ENTER_HIGH_FREQ_SYNC', reason: 'one project saw history stop arriving after sending it' },
   {
@@ -374,6 +489,29 @@ export function safeCommand(generation: WhoopGeneration, cmd: number): SafeComma
   return SAFE_COMMANDS.find((entry) => entry.cmd === cmd && entry.generations.includes(generation))
 }
 
+/** The do-not-send entry that refuses an opcode on a generation, or undefined. */
+export function doNotSend(generation: WhoopGeneration, cmd: number): DoNotSendEntry | undefined {
+  return DO_NOT_SEND.find((entry) => entry.cmd === cmd && (entry.generations ?? BOTH).includes(generation))
+}
+
+/**
+ * The last check of a framed body: returns null when `data` (a decoded frame's bytes after the
+ * opcode, envelope padding included) is the body the allowlist names for `cmd`, followed by at
+ * most three zero bytes of padding; otherwise what is wrong. A frame that buildCommand() made
+ * always passes.
+ */
+export function framedBodyProblem(generation: WhoopGeneration, cmd: number, data: Uint8Array): string | null {
+  const entry = safeCommand(generation, cmd)
+  if (!entry) return 'not on the allowlist for this generation'
+  let problem: string | null = 'body is empty'
+  for (let padding = 0; padding <= Math.min(3, data.length); padding++) {
+    if (padding > 0 && data[data.length - padding] !== 0) break
+    problem = entry.check(data.subarray(0, data.length - padding))
+    if (problem === null) return null
+  }
+  return problem
+}
+
 /** The sequence number to use after `seq`: plus one, wrapping from 255 to 0, as every source does. */
 export function nextSeq(seq: number): number {
   return Number.isInteger(seq) ? (seq + 1) & 0xff : 0
@@ -403,7 +541,7 @@ export function buildCommand(
   if (generation !== 'whoop4' && generation !== 'whoop5') {
     throw new CommandRefusedError(generation, cmd, 'unknown generation')
   }
-  const banned = DO_NOT_SEND.find((entry) => entry.cmd === cmd)
+  const banned = doNotSend(generation, cmd)
   if (banned) throw new CommandRefusedError(generation, cmd, `on the do-not-send list: ${banned.reason}`)
   const entry = safeCommand(generation, cmd)
   if (!entry) throw new CommandRefusedError(generation, cmd, 'not on the allowlist for this generation')
@@ -543,4 +681,41 @@ export function getAdvertisingName(generation: WhoopGeneration, seq: number): Bu
   return generation === 'whoop5'
     ? buildCommand(generation, Cmd.GET_ADVERTISING_NAME, seq, [0x01])
     : buildCommand(generation, Cmd.GET_ADVERTISING_NAME_HARVARD, seq, [0x00])
+}
+
+/**
+ * WHOOP 5.0 only: stores a one-shot alarm in slot 1 for `unixSeconds`, the absolute UTC unix
+ * second of the local wake instant (2026-12-20 06:30 at UTC-7 is 13:30:00Z, 1797773400). The
+ * record is the official app's wake pattern with sub-seconds 00 00 (PROTOCOL.md 3.11). The
+ * band refuses a time not later than its own clock; the caller checks the time is ahead.
+ * Throws CommandRefusedError for a WHOOP 4.0 and for a time that is not a whole, plausible second.
+ */
+export function armAlarm(generation: WhoopGeneration, seq: number, unixSeconds: number): BuiltCommand {
+  if (!Number.isInteger(unixSeconds)) throw new CommandRefusedError(generation, Cmd.SET_ALARM_TIME, 'wake time must be a whole unix second')
+  if (unixSeconds < MIN_PLAUSIBLE_UNIX || unixSeconds >= MAX_PLAUSIBLE_UNIX) {
+    throw new CommandRefusedError(generation, Cmd.SET_ALARM_TIME, 'wake time is outside 2023-11-14..2100')
+  }
+  const time = [unixSeconds & 0xff, (unixSeconds >>> 8) & 0xff, (unixSeconds >>> 16) & 0xff, (unixSeconds >>> 24) & 0xff]
+  return buildCommand(generation, Cmd.SET_ALARM_TIME, seq, [...ALARM_RECORD_HEAD, ...time, ...ALARM_RECORD_TAIL])
+}
+
+/** WHOOP 5.0 only: asks what alarm slot 1 holds (GET_ALARM_TIME, body 04 01). Reads only. */
+export function readAlarm(generation: WhoopGeneration, seq: number): BuiltCommand {
+  return buildCommand(generation, Cmd.GET_ALARM_TIME, seq, READ_ALARM_BODY)
+}
+
+/**
+ * WHOOP 5.0 only: deletes the alarm in slot 1 (DISABLE_ALARM, body 02 01). It does not stop a
+ * buzz that is already running: a double tap on the band does.
+ */
+export function clearAlarm(generation: WhoopGeneration, seq: number): BuiltCommand {
+  return buildCommand(generation, Cmd.DISABLE_ALARM, seq, CLEAR_ALARM_BODY)
+}
+
+/**
+ * WHOOP 5.0 only: one short buzz (RUN_HAPTIC_PATTERN_MAVERICK, 19). On a WHOOP 4.0 opcode 19
+ * is a sensor stream, so it throws CommandRefusedError there. Stores nothing.
+ */
+export function testBuzz(generation: WhoopGeneration, seq: number): BuiltCommand {
+  return buildCommand(generation, Cmd.RUN_HAPTIC_PATTERN_MAVERICK, seq, TEST_BUZZ_BODY)
 }

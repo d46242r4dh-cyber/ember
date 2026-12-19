@@ -3,7 +3,7 @@ import { bytesToHex } from './bytes'
 import { getClock, hello } from './commands'
 import { Cmd, PacketType, ResultCode } from './constants'
 import { encodeFrame } from './framing'
-import { BandLog, LOG_CAPACITY, loggableHex } from './log'
+import { BandLog, LOG_CAPACITY, TRAFFIC_CAPACITY, loggableHex } from './log'
 import type { LogStorage } from './log'
 
 const NOW = Date.UTC(2026, 11, 19, 10, 0, 0)
@@ -273,5 +273,81 @@ describe('BandLog', () => {
     stop()
     log.note('two', NOW)
     expect(calls).toBe(1)
+  })
+})
+
+describe('a long download in the log', () => {
+  const TRAFFIC = { traffic: true }
+  /** One batch as the client logs it: its start and end, console text, the summary line, the acknowledgement and its reply. */
+  function batch(log: BandLog, i: number, t: number): void {
+    const start = encodeFrame('whoop5', { type: PacketType.METADATA, seq: 1, cmd: 1, data: new Uint8Array(20) }, { direction: 'fromBand' })
+    log.frame('rx', 'data', start, t, TRAFFIC)
+    for (let k = 0; k < 3; k++) log.frame('rx', 'data', encodeFrame('whoop5', { type: PacketType.CONSOLE_LOGS, seq: k, cmd: 2, data: new Uint8Array(12) }, { direction: 'fromBand' }), t, TRAFFIC)
+    log.summary('rx', 'data', [start, historyRecord(), historyRecord()], t, `[batch: ${56 + 2} frames received, band counted 56]`, TRAFFIC)
+    log.frame('tx', 'commandWrite', getClock('whoop5', i & 0xff).bytes, t + 1, TRAFFIC)
+    log.note(`acknowledged batch ${i}`, t + 2, TRAFFIC)
+  }
+
+  it('keeps the notes of the connection in the export after a download of thousands of batches', () => {
+    const log = new BandLog({ persist: false, tab: 'ab12' })
+    expect(TRAFFIC_CAPACITY).toBe(1000)
+    log.setContext({ deviceName: 'WHOOP 5AG1234567', generation: 'whoop5', firmware: '50.41.1.0' })
+    log.setContext({ check: 'band check: firmware 50.41.1.0, battery 62 % (battery service), clock agreed (+0.4 s), commands working' })
+    const before = ['connected to "WHOOP 5AG1234567" (the device chooser), generation whoop5', 'hello: firmware 50.41.1.0, battery 62 %', 'data range: 1920 pages waiting', 'band check: firmware 50.41.1.0, battery 62 % (battery service)', 'automatic download: starting (last full download 9.5 h ago)']
+    let t = NOW
+    for (const text of before) log.note(text, t++)
+    log.state('syncing', t++)
+    // About eight hours of download: 3000 batches of eight lines each, with a note now and then.
+    for (let i = 0; i < 3000; i++) {
+      batch(log, i, t)
+      t += 9_600
+      if (i === 1500) log.note('page hidden during download', t++)
+      if (i === 1600) log.note('page visible again after 40 s', t++)
+    }
+    log.note('download ended: complete, 168000 records in 3000 batches', t++)
+    log.state('ready', t++)
+
+    const lines = log.export(t).split('\n')
+    for (const text of [...before, 'page hidden during download', 'page visible again after 40 s', 'download ended: complete, 168000 records in 3000 batches']) {
+      expect(lines.some((line) => line.endsWith(`NOTE  ${text}`)), text).toBe(true)
+    }
+    expect(lines.filter((line) => line.endsWith('STATE syncing') || line.endsWith('STATE ready'))).toHaveLength(2)
+    expect(lines).toContain('Band check: firmware 50.41.1.0, battery 62 % (battery service), clock agreed (+0.4 s), commands working')
+    // The newest download traffic is kept, within its own limit.
+    const body = lines.slice(lines.indexOf('----') + 1)
+    expect(body).toHaveLength(before.length + 2 + 1 + 2 + TRAFFIC_CAPACITY)
+    expect(body.at(-3)).toMatch(/NOTE  acknowledged batch 2999$/)
+    expect(body.some((line) => line.endsWith('NOTE  acknowledged batch 2800'))).toBe(false)
+    expect(lines.find((line) => line.startsWith('Entries: '))).toBe(
+      `Entries: ${body.length}, oldest first, from every tab: ${body.length - TRAFFIC_CAPACITY} notes, states and commands (at most ${LOG_CAPACITY}) and ${TRAFFIC_CAPACITY} lines of download traffic (batches, acknowledgements; the newest ${TRAFFIC_CAPACITY} are kept apart, so a long download never pushes the notes out). The second column is the tab. TX = written to the band, RX = received from it.`,
+    )
+    // In time order, both parts together.
+    const times = body.map((line) => line.slice(0, 23))
+    expect([...times].sort()).toEqual(times)
+    // Still no readings: the batch lines are summaries.
+    expect(log.export(t)).not.toContain(bytesToHex(new Uint8Array(8).fill(0x4d)))
+  })
+
+  it('keeps download traffic within a limit of its own in storage, and reads both parts back after a reload', async () => {
+    const storage = memory()
+    const log = new BandLog({ storage, capacity: 40, trafficCapacity: 20, tab: 'aaaa' })
+    let t = NOW
+    for (let i = 0; i < 30; i++) log.note(`note ${i}`, t++)
+    for (let i = 0; i < 400; i++) log.note(`batch ${i}`, t++, TRAFFIC)
+    log.note('download ended', t++)
+    await log.flush()
+    const keys = [...storage.data.keys()]
+    // Notes in segments of 40 (two at most, twice the capacity); traffic in segments of 20, two at most.
+    expect(keys.filter((key) => key.startsWith('band:log:s:'))).toHaveLength(1)
+    expect(keys.filter((key) => key.startsWith('band:log:b:')).length).toBeLessThanOrEqual(2)
+
+    const reader = new BandLog({ storage, capacity: 40, trafficCapacity: 20, tab: 'bbbb' })
+    await reader.load()
+    const texts = reader.entries().map((e) => e.text)
+    expect(texts.filter((text) => text.startsWith('note '))).toHaveLength(30)
+    expect(texts.filter((text) => text.startsWith('batch '))).toEqual(Array.from({ length: 20 }, (_, i) => `batch ${380 + i}`))
+    expect(texts.at(-1)).toBe('download ended')
+    await reader.clear()
+    expect([...storage.data.keys()].filter((key) => /^band:log:[sb]:/.test(key))).toEqual([])
   })
 })
