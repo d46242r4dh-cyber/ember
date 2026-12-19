@@ -323,7 +323,7 @@ export function describeAiError(error: unknown): AiErrorDescription {
     case 'network':
       return {
         title: 'No connection to the service',
-        body: "You're offline, or the service could not be reached. Your photo is kept; try again when you're back online.",
+        body: "You're offline, or the service could not be reached. Nothing is lost; try again when you're back online.",
         action: retryAction,
       }
     case 'blocked':

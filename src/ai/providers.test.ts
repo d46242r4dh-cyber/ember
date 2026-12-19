@@ -340,9 +340,9 @@ describe('describeAiError', () => {
     expect(describeAiError(new AiError('no-key', 'x'))).toMatchObject({ title: 'Add a free key to use photo estimates', action: { kind: 'open-ai-settings' } })
   })
 
-  it('network: says the photo is kept and offers a retry', () => {
+  it('network: says nothing is lost and offers a retry', () => {
     const d = describeAiError(new AiError('network', 'x', { provider: 'groq' }))
-    expect(d.body).toMatch(/^You're offline, or the service could not be reached\. Your photo is kept/)
+    expect(d.body).toMatch(/^You're offline, or the service could not be reached\. Nothing is lost/)
     expect(d.action?.kind).toBe('retry')
   })
 

@@ -236,6 +236,9 @@ function sequenceAt(entry: IndexedFood, start: number, tokens: readonly Token[])
   return wordStart(entry, start + lastIndex, last) ? 1 : 0
 }
 
+/** With at least this many matches on whole or begun words, matches inside a word are left out. */
+const WEAK_MATCH_BELOW = 6
+
 /** Popularity points a whole-word match is worth over a word that is only begun ("milk": "Whole milk" over "Milkshake"). */
 const WHOLE_WORD_BONUS = 15
 
@@ -304,5 +307,8 @@ export function searchStaples(list: readonly StapleFood[], query: string, limit 
     (a.food.name < b.food.name ? -1 : a.food.name > b.food.name ? 1 : 0) ||
     a.food.id - b.food.id,
   )
-  return hits.slice(0, max).map((h) => h.food)
+  // Matches inside a word ("oat" in "Goat cheese") are a last resort: shown only when little else was found.
+  const strong = hits.filter((h) => h.ranked.tier <= 2)
+  const shown = strong.length >= WEAK_MATCH_BELOW ? strong : hits
+  return shown.slice(0, max).map((h) => h.food)
 }

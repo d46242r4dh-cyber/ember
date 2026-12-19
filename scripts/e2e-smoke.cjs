@@ -10,7 +10,7 @@
  * sample data". Calls to AI services are answered by canned replies, never sent.
  *
  *   --shots DIR   save a screenshot at each stage
- *   --only NAME   run one part: setup | sample | offline
+ *   --only NAME   run one part: setup | sample | meal | offline
  */
 const { chromium } = require('playwright')
 const path = require('node:path')
@@ -43,7 +43,12 @@ const geminiReply = (payload) =>
 /** The page of the part that is running, for a picture of where a failure happened. */
 let current = null
 
-async function fresh(browser) {
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }
+/** What an AI service answers when a test has no canned reply for it. */
+const refuseAi = (route) =>
+  route.fulfill({ status: 400, headers: CORS, contentType: 'application/json', body: JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }) })
+
+async function fresh(browser, ai = refuseAi) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -60,9 +65,9 @@ async function fresh(browser) {
     if (m.type() === 'error') problems.push(`console: ${m.text().slice(0, 240)}`)
   })
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message.slice(0, 240)}`))
-  // No request may reach an AI service from a test.
+  // No request may reach an AI service from a test: every one is answered here.
   await context.route(/generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai/, (route) =>
-    route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }) }),
+    route.request().method() === 'OPTIONS' ? route.fulfill({ status: 204, headers: CORS }) : ai(route),
   )
   return { context, page, problems }
 }
@@ -236,6 +241,83 @@ async function sample(browser) {
   await context.close()
 }
 
+/** A plate as the model would describe it, in the shape the app asks for. */
+const PLATE = {
+  is_food: true,
+  title: 'Scrambled eggs on sourdough',
+  items: [
+    { name: 'Scrambled eggs', quantity: 3, unit: 'egg', grams: 150, kcal: 273, protein_g: 19, carbs_g: 2, fat_g: 21, fiber_g: 0, sugar_g: 1, sat_fat_g: 7, sodium_mg: 300, alcohol_g: 0, confidence: 0.9 },
+    { name: 'Sourdough toast', quantity: 2, unit: 'slice', grams: 80, kcal: 198, protein_g: 7, carbs_g: 38, fat_g: 2, fiber_g: 2, sugar_g: 2, sat_fat_g: 0.4, sodium_mg: 380, alcohol_g: 0, confidence: 0.85 },
+    { name: 'Butter', quantity: 10, unit: 'g', grams: 10, kcal: 72, protein_g: 0.1, carbs_g: 0, fat_g: 8, fiber_g: 0, sugar_g: 0, sat_fat_g: 5, sodium_mg: 60, alcohol_g: 0, confidence: 0.5 },
+  ],
+  assumptions: ['Three medium eggs, scrambled with a little butter'],
+  questions: ['Was the toast buttered?'],
+}
+const TEST_KEY = 'AIza-smoke-test-not-a-real-key'
+const GEMINI_MODELS = JSON.stringify({
+  models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'].map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['generateContent', 'countTokens'] })),
+})
+
+/** Photo of a meal to a saved diary entry, with the AI service played by a canned answer. */
+async function meal(browser) {
+  const calls = []
+  const { context, page, problems } = await fresh(browser, (route) => {
+    const request = route.request()
+    calls.push({ url: request.url(), key: request.headers()['x-goog-api-key'] || '', body: request.postData() || '' })
+    if (/:generateContent/.test(request.url())) return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: geminiReply(PLATE) })
+    // The app first asks which models the key may use.
+    if (/\/v1beta\/models\?/.test(request.url())) return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: GEMINI_MODELS })
+    return refuseAi(route)
+  })
+  await page.goto(BASE, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: 'Look around with sample data' }).click()
+  await page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 15000 })
+
+  // Without a key the photo flow says so instead of failing later.
+  await page.getByRole('button', { name: 'Log', exact: true }).click()
+  await page.getByText('Photograph a meal', { exact: true }).first().click()
+  check('meal: without a key the app asks for one', await seen(page, /needs a free AI key/i))
+  await shot(page, 'meal-no-key')
+
+  await page.getByRole('button', { name: 'Set up a free key' }).click()
+  check('meal: the way to a key leads to the settings page', await seen(page, /Services are tried from the top down/), page.url())
+  await page.getByRole('button', { name: 'Set up' }).first().click()
+  const keyField = page.getByLabel('API key').first()
+  await keyField.fill(TEST_KEY)
+  await keyField.blur()
+  check('meal: the key is saved on the device', await seen(page, /saved and has not been checked yet|Ready/i))
+
+  await go(page, '/today')
+  await page.getByRole('button', { name: 'Log', exact: true }).click()
+  await page.getByText('Photograph a meal', { exact: true }).first().click()
+  const picture = await page.screenshot({ clip: { x: 0, y: 0, width: 320, height: 320 } })
+  const chooser = page.waitForEvent('filechooser', { timeout: 15000 })
+  await page.getByText('Choose from library', { exact: true }).click()
+  await (await chooser).setFiles({ name: 'plate.png', mimeType: 'image/png', buffer: picture })
+  const estimate = page.getByRole('button', { name: 'Estimate', exact: true })
+  await estimate.waitFor({ timeout: 15000 })
+  await page.getByLabel('Anything the photo cannot show?').fill('Eggs cooked in butter')
+  await shot(page, 'meal-preview')
+  await estimate.click()
+  check('meal: the estimate opens for review', await seen(page, /Scrambled eggs[\s\S]*Sourdough toast[\s\S]*Butter/))
+  await checkFits(page, 'meal editor')
+  await shot(page, 'meal-editor')
+
+  const sent = calls.filter((call) => /:generateContent/.test(call.url))
+  check('meal: one request went to the service', sent.length === 1, calls.map((call) => call.url.replace(/^https:\/\/[^/]+/, '')).join(' , '))
+  check('meal: the key travels in a header, not in the address', sent.every((call) => call.key === TEST_KEY && !call.url.includes(TEST_KEY)))
+  check('meal: the photo and the note are in the request', sent.every((call) => /"inline_?[dD]ata"/.test(call.body) && call.body.includes('Eggs cooked in butter')), sent[0] ? sent[0].body.slice(0, 120) : '')
+  check('meal: the photo is shrunk before it is sent', sent.every((call) => call.body.length < 1_500_000), sent[0] ? `${sent[0].body.length} bytes` : '')
+
+  await page.getByRole('button', { name: 'Save meal' }).click()
+  check('meal: saving confirms', await seen(page, /Scrambled eggs on sourdough[\s\S]*|saved|logged/i))
+  await go(page, '/food')
+  check('meal: the diary lists it with its calories', await seen(page, /Scrambled eggs on sourdough[\s\S]*5\d\d kcal/))
+  await shot(page, 'meal-diary')
+  check('meal: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
+  await context.close()
+}
+
 async function offline(browser) {
   const { context, page } = await fresh(browser)
   await page.goto(BASE, { waitUntil: 'networkidle' })
@@ -256,7 +338,7 @@ async function offline(browser) {
 ;(async () => {
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const browser = await chromium.launch(!LOCAL && proxy ? { proxy: { server: proxy } } : {})
-  const parts = { setup, sample, offline }
+  const parts = { setup, sample, meal, offline }
   for (const [name, run] of Object.entries(parts)) {
     if (ONLY && ONLY !== name) continue
     try {

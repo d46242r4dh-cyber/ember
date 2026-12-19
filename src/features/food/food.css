@@ -1,0 +1,585 @@
+/*
+ * Food diary and meal logging. Layout the kit does not have; colours, radii
+ * and spacing come from src/styles/tokens.css only.
+ */
+
+/* ------------------------------------------------------------ diary */
+
+.food-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+}
+
+.food-summary__rule {
+  margin: var(--s4) 0 var(--s2);
+}
+
+.food-slot__kcal {
+  margin-left: var(--s2);
+  font-size: var(--fs-small);
+  font-weight: 560;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A bar toward a target with its name and value, laid out like the macro rows above it. */
+.food-meterrow {
+  display: grid;
+  grid-template-columns: 4.6em 1fr auto;
+  align-items: center;
+  gap: var(--s3);
+  padding: 9px 0;
+}
+
+.food-meterrow__name {
+  font-size: var(--fs-small);
+  font-weight: 620;
+  color: var(--ink-2);
+}
+
+.food-meterrow__value {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-small);
+  color: var(--ink-2);
+  white-space: nowrap;
+  text-align: right;
+  min-width: 6.4em;
+}
+
+.food-meterrow__value b {
+  font-weight: 720;
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+
+.food-note {
+  margin-top: var(--s2);
+  font-size: var(--fs-small);
+  color: var(--ink-3);
+}
+
+.food-empty__more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s2);
+  margin-top: var(--s1);
+}
+
+/* ------------------------------------------------------------ flow frame */
+
+.food-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.food-title__back {
+  margin-left: calc(var(--s3) * -1);
+}
+
+.food-title__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The step fills the sheet, so a step can pin its choices to the bottom, under the thumb. */
+.food-body {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.food-body > * {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.food-fill {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.food-fill__end {
+  margin-top: auto;
+  padding-top: var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.food-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.food-foot__row {
+  display: flex;
+  gap: var(--s2);
+}
+
+.food-foot__row > :last-child {
+  flex: 1;
+}
+
+.food-foot__keep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: 44px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.food-caption {
+  font-size: var(--fs-small);
+  font-weight: 650;
+  color: var(--ink-2);
+  padding: 0 var(--s1);
+}
+
+.food-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+/* ------------------------------------------------------------ photo steps */
+
+.food-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+}
+
+.food-choice {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--s1);
+  min-height: 148px;
+  padding: var(--s4);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: left;
+  transition: background-color 140ms linear, transform 180ms var(--ease);
+}
+
+.food-choice:active {
+  background: var(--fill-press);
+  transform: scale(0.98);
+}
+
+.food-choice--ember {
+  background: var(--ember);
+  border-color: transparent;
+  color: var(--on-ember);
+}
+
+.food-choice--ember:active {
+  background: var(--ember);
+  opacity: 0.9;
+}
+
+.food-choice__icon {
+  margin-bottom: auto;
+}
+
+.food-choice__title {
+  font-weight: 700;
+  font-size: var(--fs-lead);
+  line-height: 1.2;
+}
+
+.food-choice__sub {
+  font-size: var(--fs-small);
+  opacity: 0.78;
+  line-height: 1.3;
+}
+
+.food-tips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.food-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  color: var(--ink-2);
+}
+
+.food-tip svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
+.food-photo {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.food-photo > img {
+  display: block;
+  width: 100%;
+  height: min(44vh, 340px);
+  object-fit: cover;
+}
+
+.food-photo--header > img {
+  height: clamp(140px, 24vh, 220px);
+}
+
+.food-photo--busy > img {
+  opacity: 0.26;
+}
+
+.food-photo__busy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s4);
+  text-align: center;
+}
+
+.food-photo__change {
+  position: absolute;
+  right: var(--s3);
+  bottom: var(--s3);
+}
+
+.food-shot {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.food-shot > img {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.food-busy {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+/* ------------------------------------------------------------ amount picker */
+
+.food-amount {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--s3);
+  align-items: end;
+}
+
+.food-amount--single {
+  grid-template-columns: 1fr;
+}
+
+.food-product {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.food-product > img {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.food-product__text {
+  min-width: 0;
+}
+
+.food-figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+/* ------------------------------------------------------------ editor */
+
+.food-when {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s3);
+}
+
+.food-items {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  padding: 0 var(--s4);
+}
+
+.food-item + .food-item {
+  border-top: 1px solid var(--line-soft);
+}
+
+.food-item .listrow {
+  border-top: 0;
+}
+
+.food-item__sub {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 100%;
+}
+
+.food-item__name--blank {
+  color: var(--ink-3);
+  font-weight: 520;
+}
+
+.food-itemedit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: 0 0 var(--s4);
+}
+
+.food-itemedit__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+}
+
+.food-itemedit__actions {
+  display: flex;
+  gap: var(--s2);
+  justify-content: space-between;
+}
+
+.food-grouphead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-height: 44px;
+}
+
+.food-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.food-add__label {
+  flex: 1 0 100%;
+  font-size: var(--fs-small);
+  font-weight: 650;
+  color: var(--ink-2);
+  padding: var(--s1) var(--s1) 0;
+}
+
+.food-totals {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.food-totals__after {
+  font-size: var(--fs-small);
+  color: var(--ink-2);
+}
+
+.food-assumed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  color: var(--ink-2);
+}
+
+.food-assumed li {
+  position: relative;
+  padding-left: var(--s4);
+}
+
+.food-assumed li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.food-ask {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-end;
+}
+
+.food-ask > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.food-chips-wrap .chip {
+  white-space: normal;
+  text-align: left;
+  min-height: 44px;
+  padding-top: var(--s2);
+  padding-bottom: var(--s2);
+  line-height: 1.25;
+}
+
+/* ------------------------------------------------------------ search and saved */
+
+.food-search {
+  position: sticky;
+  top: calc(var(--s1) * -1);
+  z-index: 1;
+  margin: calc(var(--s1) * -1) calc(var(--s5) * -1) 0;
+  padding: var(--s1) var(--s5) var(--s3);
+  background: var(--surface);
+}
+
+.food-search__icon {
+  display: flex;
+  align-items: center;
+  padding-left: var(--s4);
+  color: var(--ink-3);
+}
+
+.food-saved {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  border-top: 1px solid var(--line-soft);
+}
+
+.food-saved:first-child {
+  border-top: 0;
+}
+
+.food-saved > .listrow {
+  border-top: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.food-source {
+  font-size: var(--fs-small);
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------ water */
+
+.food-water {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s2);
+}
+
+.food-water__quick {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 84px;
+  padding: var(--s3) var(--s2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: center;
+  transition: background-color 140ms linear, transform 180ms var(--ease);
+}
+
+.food-water__quick:active {
+  background: var(--fill-press);
+  transform: scale(0.97);
+}
+
+.food-water__amount {
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.food-water__name {
+  font-size: var(--fs-small);
+  color: var(--ink-2);
+}
+
+.food-water__entry {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 52px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.food-water__entry:first-child {
+  border-top: 0;
+}
+
+.food-water__entry > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 359px) {
+  .food-summary {
+    gap: var(--s4);
+  }
+
+  .food-choice {
+    min-height: 128px;
+    padding: var(--s3);
+  }
+
+  .food-itemedit__grid {
+    gap: var(--s2);
+  }
+
+  /* The native date and time controls need the full width to show their whole value. */
+  .food-when {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
