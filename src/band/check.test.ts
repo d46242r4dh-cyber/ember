@@ -15,6 +15,7 @@ import { Cmd } from './constants'
 import { decodeFrame } from './framing'
 import { BandLog } from './log'
 import { SimTransport } from './sim'
+import { saveDevice } from './store'
 import type { SimOptions } from './sim'
 
 const T0 = new Date(2026, 11, 19, 7, 30, 0).getTime()
@@ -179,6 +180,20 @@ describe('buildBandCheck', () => {
     expect(row(damaged, 'lastDownload').meaning).toMatch(/the next download continues from there/)
     expect(row(buildBandCheck(facts({ lastDownload: { outcome: 'link-lost', at: T0 - 3 * 24 * HOUR, records: 10 } }), T0, false), 'lastDownload').value).toBe('Interrupted: the connection dropped, 3 days ago')
   })
+
+  it('says when the last sync ended for a record an earlier version kept without how it ended, never "None yet"', () => {
+    // The live version kept only lastSyncAt (a download that finished or went quiet).
+    const old = buildBandCheck(facts({ lastSyncAt: T0 - 59 * 60_000 }), T0, false)
+    expect(row(old, 'lastDownload')).toEqual({ key: 'lastDownload', label: 'Last download', value: 'Synced, 59 min ago', status: 'ok', meaning: null })
+    expect(old.lastSyncAt).toBe(T0 - 59 * 60_000)
+    expect(old.line).toContain(`last sync at ${new Date(T0 - 59 * 60_000).toISOString()} (how it ended was not recorded)`)
+    expect(old.line).not.toContain('no download yet')
+    // How the last download ended wins when the record has it.
+    const both = buildBandCheck(facts({ lastSyncAt: T0 - 59 * 60_000, lastDownload: { outcome: 'quiet', at: T0 - 5 * 60_000, records: 40 } }), T0, false)
+    expect(row(both, 'lastDownload').value).toBe('Stopped early: the band went quiet, 5 min ago')
+    // Neither: none yet.
+    expect(row(buildBandCheck(facts({ lastSyncAt: null }), T0, false), 'lastDownload').value).toBe('None yet')
+  })
 })
 
 // -------------------------------------------------------------- from simulated connections
@@ -271,6 +286,18 @@ describe('the band check of a simulated connection', () => {
     expect(r.client.check?.rows.find((x) => x.key === 'lastDownload')).toMatchObject({ value: 'Finished, just now', status: 'ok' })
     expect(r.client.check?.waiting?.pages).toBe(0)
     expect(r.checkLines()).toHaveLength(2)
+  })
+
+  it('shows the last sync of a record an earlier version of Ember wrote, until a download of this one ends', async () => {
+    const r = rig()
+    await saveDevice(r.sim.id, { name: r.sim.name, generation: 'sim', lastSyncAt: T0 - 59 * 60_000 })
+    expect(await r.client.connect(r.sim)).toBe('ready')
+    await until(() => finished(r.client))
+    expect(r.client.check?.rows.find((x) => x.key === 'lastDownload')).toMatchObject({ value: 'Synced, 59 min ago', status: 'ok' })
+    expect(r.checkLines()[0]).toContain('(how it ended was not recorded)')
+    expect((await r.client.syncNow()).outcome).toBe('complete')
+    await until(() => r.client.check?.lastDownload !== null)
+    expect(r.client.check?.rows.find((x) => x.key === 'lastDownload')).toMatchObject({ value: 'Finished, just now', status: 'ok' })
   })
 
   it('finds a clock that was off and sets it', async () => {

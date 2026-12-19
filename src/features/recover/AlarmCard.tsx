@@ -11,7 +11,7 @@ import {
   type BandAlarmSnapshot,
 } from '@/band'
 import { Banner, Button, Field, Row, Rows, Section, SettingRow, Tag, Toggle } from '@/ui'
-import { ALARM_BUTTONS, ALARM_EVERY_DAY, ALARM_SET_AGAIN_HINT, alarmCard, alarmForm, type AlarmLine, type AlarmTexts, type BandView } from './logic'
+import { ALARM_BUTTONS, ALARM_EVERY_DAY, ALARM_SET_AGAIN_HINT, alarmCard, alarmForm, setAgainHint, type AlarmLine, type AlarmTexts, type BandView } from './logic'
 import { useNow } from './parts'
 
 const actions = band.actions
@@ -123,7 +123,7 @@ export function AlarmCard({ view, preview = null }: { view: BandView; preview?: 
         <div ref={statusRef} className="recover-alarm__status stack stack--tight" aria-live="polite">
           {status ? (
             <Banner kind={status.tone === 'warn' ? 'warn' : 'info'} title={status.title ?? undefined}>
-              {[...status.lines, card.armedAhead ? ALARM_OFFICIAL_APP_HINT : null, card.armedAhead && form.label === ALARM_BUTTONS.again ? ALARM_SET_AGAIN_HINT : null].filter(Boolean).join(' ')}
+              {[...status.lines, card.armedAhead ? ALARM_OFFICIAL_APP_HINT : null, setAgainHint(card, form) ? ALARM_SET_AGAIN_HINT : null].filter(Boolean).join(' ')}
             </Banner>
           ) : null}
           {card.ran ? <p className="t-small">{card.ran}</p> : null}

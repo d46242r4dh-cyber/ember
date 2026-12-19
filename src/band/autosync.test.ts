@@ -332,6 +332,88 @@ describe('the automatic download after connecting', () => {
     expect(asked(hidden.band, from)).toBe(0)
   })
 
+  it('downloads once Ember is back in front when it went to the background just after the band connected', async () => {
+    await finishedAt(T0 - 9 * HOUR)
+    const r = rig()
+    // The page goes to the background a moment after the connection is ready, before the download's second look at the rules.
+    atReady(r.c, () => r.page.hide())
+    await r.c.actions.connect()
+    await until(() => r.c.getSnapshot().autoSync.skipped !== null)
+    expect(r.c.getSnapshot().autoSync).toMatchObject({
+      running: false,
+      skipped: 'hidden',
+      message: 'Ember was not in front when the band connected. It downloads once you come back to it, if the band is still connected.',
+    })
+    expect(asked(r.band)).toBe(0)
+    // Back in front with the band still connected: it downloads, as it said.
+    r.page.show()
+    expect(r.c.getSnapshot().autoSync).toMatchObject({ running: true, skipped: null })
+    await settled(r.c)
+    expect(asked(r.band)).toBeGreaterThan(0)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+  })
+
+  it('downloads again by itself on a connection that lasted while Ember was in the background for 15 minutes or more', async () => {
+    await finishedAt(T0 - HOUR)
+    const r = rig()
+    await r.c.actions.connect()
+    await settled(r.c)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+    // In the background for 14 minutes: nothing more.
+    let from = r.band.commands.length
+    r.page.hide()
+    wall += 14 * MINUTE
+    r.page.show()
+    await sleep(150)
+    expect(asked(r.band, from)).toBe(0)
+    // For 16 minutes, the band still connected: the rules are checked again, and it downloads.
+    from = r.band.commands.length
+    r.page.hide()
+    wall += 16 * MINUTE
+    r.page.show()
+    expect(r.c.getSnapshot().autoSync.running).toBe(true)
+    await settled(r.c)
+    expect(asked(r.band, from)).toBeGreaterThan(0)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+  })
+
+  it('says what holds now once a download ends on the connection: the next connection downloads by itself', async () => {
+    // The last download ran into trouble 20 minutes ago: the next one is the person's.
+    await finishedAt(T0 - 2 * HOUR, { outcome: 'ack-failed', at: T0 - 20 * MINUTE, records: 40 })
+    const r = rig()
+    await r.c.actions.connect()
+    expect(r.c.getSnapshot().autoSync.skipped).toBe('trouble')
+    await r.c.actions.syncNow()
+    await until(() => r.c.getSnapshot().device?.lastDownload?.outcome === 'complete')
+    // "The last download ran into trouble" no longer holds: the one that just finished is the last.
+    expect(r.c.getSnapshot().autoSync).toMatchObject({ skipped: 'recent', message: 'The last download finished less than 15 minutes ago.' })
+
+    // A band with no finished download: a trial changes nothing, a download that finishes does.
+    await r.c.actions.disconnect()
+    await db.devices.clear()
+    const fresh = rig({ band: newBand() })
+    await fresh.c.actions.connect()
+    expect(fresh.c.getSnapshot().autoSync.skipped).toBe('never-completed')
+    await fresh.c.actions.syncNow({ dryRun: true })
+    await until(() => fresh.c.getSnapshot().device?.lastDownload?.outcome === 'dry-run')
+    expect(fresh.c.getSnapshot().autoSync.skipped).toBe('never-completed')
+    await until(() => fresh.c.client.alarmWaitMs() <= 0 && !fresh.c.client.work.download)
+    await fresh.c.actions.syncNow()
+    await until(() => fresh.c.getSnapshot().device?.fullSyncAt !== undefined)
+    expect(fresh.c.getSnapshot().autoSync).toEqual({
+      enabled: true,
+      running: false,
+      skipped: 'first-finished',
+      message: 'A download you started has finished, so Ember downloads by itself from the next time it connects.',
+    })
+    // And the next connection does, once the last one is 15 minutes old.
+    await fresh.c.actions.disconnect()
+    wall += 16 * MINUTE
+    await fresh.c.actions.reconnect()
+    expect(fresh.c.getSnapshot().autoSync).toMatchObject({ running: true, skipped: null })
+    await settled(fresh.c)
+  })
+
   it('leaves the next download to the person for an hour after one that ran into trouble', async () => {
     await finishedAt(T0 - 2 * HOUR, { outcome: 'ack-failed', at: T0 - 20 * MINUTE, records: 40 })
     const r = rig()

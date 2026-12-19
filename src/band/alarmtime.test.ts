@@ -231,6 +231,21 @@ describe('where the daily re-arm looks for the next wake time', () => {
     }
   })
 
+  it('arms the first morning in the new time zone after flying east, and never a second alarm the same morning after flying west', () => {
+    // A daily 06:30 rang in Denver at 13:30 UTC; the phone is now in London, 7 hours east.
+    const rang = Z('2026-12-20T13:30:00Z')
+    const londonEvening = Z('2026-12-20T22:00:00Z')
+    const londonMorning = Z('2026-12-21T06:30:00Z')
+    expect(rearm('06:30', londonEvening, rang, LONDON)).toBe(londonMorning)
+    expect(londonMorning - londonEvening).toBeLessThanOrEqual(MAX_ALARM_LEAD_MS)
+    // Tokyo, 16 hours east: the next 06:30 there is 8 hours after the ring, too soon to count as the next day's.
+    // That case still asks the person to set the alarm again (the one after is more than 26 hours ahead).
+    expect(rearm('06:30', Z('2026-12-20T14:00:00Z'), rang, zone('Asia/Tokyo'))).toBe(Z('2026-12-21T21:30:00Z'))
+    // Honolulu, 3 hours west: 06:30 there comes 3 hours after the ring; it is skipped for the next day's.
+    const honolulu = zone('Pacific/Honolulu')
+    expect(rearm('06:30', Z('2026-12-20T14:00:00Z'), rang, honolulu)).toBe(Z('2026-12-21T16:30:00Z'))
+  })
+
   it('rings once on the night the clocks go back, at the first 01:30', () => {
     // New York, 2027-11-07: the first 01:30 (EDT) went off; at 01:45 EDT the second 01:30 (EST) is 45 minutes ahead.
     const first = Z('2027-11-07T05:30:00Z')

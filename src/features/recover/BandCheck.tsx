@@ -12,9 +12,10 @@ import { useNow } from './parts'
 export function BandCheckCard({ connected }: { connected: boolean }) {
   const check = useBandValue((s) => s.check)
   const lastDownload = useBandValue((s) => s.device?.lastDownload ?? null)
+  const lastSyncAt = useBandValue((s) => s.device?.lastSyncAt ?? null)
   const now = useNow(30_000)
   if (!check) return null
-  const view = bandCheckView(check, { now, connected, lastDownload })
+  const view = bandCheckView(check, { now, connected, lastDownload, lastSyncAt })
   const tag = view.running ? <Tag>Checking</Tag> : view.warnings > 0 ? <Tag tone="warn">{view.warnings === 1 ? '1 thing to look at' : `${view.warnings} things to look at`}</Tag> : null
   return (
     <Section title="Band check" action={tag}>

@@ -74,6 +74,12 @@ export interface CheckFacts {
   live: CheckLive
   /** How the last download ended, from the device record. */
   lastDownload: DownloadNote | null
+  /**
+   * When the last sync ended, from the device record (lastSyncAt), for a record that has no
+   * lastDownload: an earlier version of Ember kept only this, for a download that finished or went
+   * quiet. Null when there is none.
+   */
+  lastSyncAt: number | null
 }
 
 export type BandCheckRowKey = 'firmware' | 'battery' | 'clock' | 'commands' | 'recording' | 'waiting' | 'liveHeartRate' | 'lastDownload'
@@ -119,14 +125,16 @@ export interface BandCheck {
   live: CheckLive
   /** How the last download ended (outcome, time, records), whichever connection it was on. */
   lastDownload: DownloadNote | null
+  /** When the last sync ended by a record an earlier version of Ember wrote (CheckFacts.lastSyncAt); null when there is none. */
+  lastSyncAt: number | null
   /** The rows above in plain words, in the order a screen shows them. */
   rows: readonly BandCheckRow[]
   /** The same as one log line, also pinned into the log export's header. */
   line: string
 }
 
-/** Facts before anything is known. */
-export function newCheckFacts(at: number, wire: 'whoop4' | 'whoop5', lastDownload: DownloadNote | null): CheckFacts {
+/** Facts before anything is known. `lastSyncAt`: the record's, for a record without lastDownload. */
+export function newCheckFacts(at: number, wire: 'whoop4' | 'whoop5', lastDownload: DownloadNote | null, lastSyncAt: number | null = null): CheckFacts {
   return {
     at,
     wire,
@@ -142,6 +150,7 @@ export function newCheckFacts(at: number, wire: 'whoop4' | 'whoop5', lastDownloa
     pagesWaiting: null,
     live: 'not-checked',
     lastDownload,
+    lastSyncAt,
   }
 }
 
@@ -230,6 +239,11 @@ function signed(seconds: number): string {
   return `${seconds >= 0 ? '+' : ''}${seconds.toFixed(1)} s`
 }
 
+/** A stored time, when it is a real one. */
+function cleanInstant(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 /** Builds the check from what the connection learned so far. */
 export function buildBandCheck(facts: CheckFacts, now: number, running: boolean): BandCheck {
   // One number: the battery service's when this connection read it (whole percent, as the band
@@ -299,7 +313,11 @@ export function buildBandCheck(facts: CheckFacts, now: number, running: boolean)
     default:
       row('liveHeartRate', 'Live heart rate', running ? 'Checking' : 'Not checked', 'unknown')
   }
-  if (!last) row('lastDownload', 'Last download', 'None yet', 'unknown')
+  // A record from an earlier version of Ember says when the last sync ended but not how: said as
+  // the band screen's Last sync says it, never "None yet".
+  const lastSyncAt = last ? null : cleanInstant(facts.lastSyncAt)
+  if (!last && lastSyncAt !== null) row('lastDownload', 'Last download', `Synced, ${agoWords(lastSyncAt, now)}`, 'ok')
+  else if (!last) row('lastDownload', 'Last download', 'None yet', 'unknown')
   else {
     const words = `${OUTCOME_WORDS[last.outcome] ?? last.outcome}, ${agoWords(last.at, now)}`
     if (TROUBLE_OUTCOMES.has(last.outcome)) row('lastDownload', 'Last download', words, 'warn', 'The last download did not finish. The band keeps what Ember did not confirm, so the next download continues from there.')
@@ -320,7 +338,11 @@ export function buildBandCheck(facts: CheckFacts, now: number, running: boolean)
     newestAt === null ? 'recording unknown' : `recording ${recent ? 'yes' : 'no'} (newest ${new Date(newestAt).toISOString()})`,
     waiting ? `waiting ${waiting.pages} pages (about ${waiting.hours.toFixed(1)} h, an estimate)` : 'waiting unknown',
     `live heart rate ${facts.live === 'arriving' ? 'arriving' : facts.live === 'silent' ? 'on but silent' : facts.live === 'not-on' ? 'not switched on' : 'not checked'}`,
-    last ? `last download ${last.outcome} at ${new Date(last.at).toISOString()}` : 'no download yet',
+    last
+      ? `last download ${last.outcome} at ${new Date(last.at).toISOString()}`
+      : lastSyncAt !== null
+        ? `last sync at ${new Date(lastSyncAt).toISOString()} (how it ended was not recorded)`
+        : 'no download yet',
   ]
   return {
     at: facts.at,
@@ -334,6 +356,7 @@ export function buildBandCheck(facts: CheckFacts, now: number, running: boolean)
     liveHeartRate,
     live: facts.live,
     lastDownload: last,
+    lastSyncAt,
     rows,
     line: `band check: ${parts.join(', ')}`,
   }

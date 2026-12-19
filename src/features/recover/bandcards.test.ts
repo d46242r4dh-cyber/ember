@@ -15,6 +15,7 @@ import {
   alarmWhen,
   autoDownloadLine,
   bandCheckView,
+  setAgainHint,
   type AlarmFacts,
 } from './logic'
 
@@ -122,6 +123,25 @@ describe('the alarm in words', () => {
     expect(alarmStatus(armed('confirmed'), later, ZONE)).toEqual({ tone: 'info', title: `The alarm time Ember sent the band, ${clock(WAKE)} today, has passed.`, lines: [] })
     expect(alarmStatus(armed('confirmed', 'daily'), later, ZONE)?.lines).toEqual(['Ember sets the next one when it connects to the band.'])
     expect(alarmStatus(armed('unknown'), later, ZONE)?.title).toBe(`The alarm time Ember sent the band, ${clock(WAKE)} today, has passed.`)
+  })
+
+  it('says when Ember sets the next daily alarm, as true while the band is connected as when it is not', () => {
+    const later = local(2026, 12, 20, 7, 5)
+    const title = `The alarm time Ember sent the band, ${clock(WAKE)} today, has passed.`
+    const lines = (facts: Partial<AlarmFacts>) => card({ alarm: armed('confirmed', 'daily'), now: later, ...facts }).status
+    // Not connected, or connected in a way that sends the band nothing: at the next connection.
+    expect(lines({ view: 'not-connected', mode: null })).toEqual({ tone: 'info', title, lines: ['Ember sets the next one when it connects to the band.'] })
+    expect(lines({ view: 'other-tab', mode: null })?.lines).toEqual(['Ember sets the next one when it connects to the band.'])
+    expect(lines({ mode: 'listen' })?.lines).toEqual(['Ember sets the next one when it connects to the band.'])
+    // Connected, the morning's download running: when it ends.
+    expect(lines({ downloading: true })).toEqual({ tone: 'info', title, lines: ['Ember sets the next one when this download ends.'] })
+    // Connected, nothing running: in a few minutes (the controller waits 10 minutes after the alarm time).
+    expect(lines({})?.lines).toEqual(['Ember sets the next one in a few minutes.'])
+    // The renewal failed on this connection: at the next one; the notice says what to do meanwhile.
+    const failed = card({ alarm: { ...armed('confirmed', 'daily'), notice: 'The band didn’t answer.' }, now: later })
+    expect(failed.status?.lines).toEqual(['Ember tries again when it next connects to the band.'])
+    // A one-time alarm has no next one.
+    expect(card({ alarm: armed('confirmed', 'once'), now: later, downloading: true }).status?.lines).toEqual([])
   })
 
   it('says what is not known, and what may still happen', () => {
@@ -309,6 +329,25 @@ describe('the alarm card', () => {
     expect(ALARM_SET_AGAIN_HINT).toBe("If you've opened it since, tap Set again.")
     expect(ALARM_BUTTONS.again).toBe('Set again')
   })
+
+  it('says to tap Set again only while it can be tapped', () => {
+    const daily = armed('confirmed', 'daily')
+    const asked = daily.asked
+    const form = (view: ReturnType<typeof card>) => alarmForm({ time: '06:30', daily: true }, view, asked, NOW, ZONE)
+    const ready = card({ alarm: daily })
+    expect(setAgainHint(ready, form(ready))).toBe(true)
+    // During a download, without the band, or in a tab that does not have it, Set again is disabled: no hint.
+    for (const over of [{ downloading: true }, { view: 'not-connected' as const, mode: null }, { view: 'other-tab' as const, mode: null }, { alarm: { ...daily, busy: true } }]) {
+      const view = card({ alarm: daily, ...over })
+      expect(view.disabled).not.toBeNull()
+      expect(form(view).label).toBe('Set again')
+      expect(setAgainHint(view, form(view))).toBe(false)
+    }
+    // Change (something changed) or Set alarm (nothing ahead on the band): no hint either.
+    expect(setAgainHint(ready, alarmForm({ time: '06:45', daily: true }, ready, asked, NOW, ZONE))).toBe(false)
+    const passed = card({ alarm: daily, now: local(2026, 12, 20, 7, 0) })
+    expect(setAgainHint(passed, alarmForm({ time: '06:30', daily: true }, passed, asked, local(2026, 12, 20, 7, 0), ZONE))).toBe(false)
+  })
 })
 
 describe('automatic download', () => {
@@ -325,6 +364,12 @@ describe('automatic download', () => {
     expect(autoDownloadLine(status({ skipped: 'recent', message: 'The last download finished less than 15 minutes ago.' }), false)).toBe(
       'Not started on the last connection. The last download finished less than 15 minutes ago.',
     )
+  })
+
+  it('says plainly what comes next once the first download the person started has finished', () => {
+    const next = 'A download you started has finished, so Ember downloads by itself from the next time it connects.'
+    expect(autoDownloadLine(status({ skipped: 'first-finished', message: next }), true)).toBe(next)
+    expect(autoDownloadLine(status({ skipped: 'first-finished', message: next }), false)).toBe(next)
   })
 
   it('adds nothing when the switch is off or nothing was skipped', () => {
@@ -370,6 +415,20 @@ describe('the band check', () => {
     expect(value(view, 'lastDownload')).toBe('Finished, 2 h ago')
     expect(view.warnings).toBe(0)
     expect(view.rows.every((row) => row.meaning === null)).toBe(true)
+  })
+
+  it('says when the last sync ended for a band last synced by an earlier version of Ember, as the screen\'s Last sync does', () => {
+    // The live version kept lastSyncAt only: the check has no lastDownload.
+    const old = buildBandCheck({ ...newCheckFacts(AT, 'whoop5', null, AT - 59 * MIN), commands: 'working' }, AT + 20_000, false)
+    const view = bandCheckView(old, { now: AT + MIN, connected: true, lastDownload: null, lastSyncAt: AT - 59 * MIN, zone: ZONE })
+    expect(view.rows.find((row) => row.key === 'lastDownload')).toMatchObject({ value: 'Synced, 1 h ago', status: 'ok' })
+    expect(bandCheckView(old, { now: AT, connected: true, lastDownload: null, zone: ZONE }).rows.find((row) => row.key === 'lastDownload')?.value).toBe('Synced, 59 min ago')
+    // Once a download of this version has ended, how it ended.
+    const after = bandCheckView(old, { now: AT + 5 * MIN, connected: true, lastDownload: { outcome: 'complete', at: AT + 4 * MIN, records: 900 }, lastSyncAt: AT + 4 * MIN, zone: ZONE })
+    expect(value(after, 'lastDownload')).toBe('Finished, 1 min ago')
+    // Nothing on record: none yet.
+    const none = buildBandCheck({ ...newCheckFacts(AT, 'whoop5', null), commands: 'working' }, AT, false)
+    expect(value(bandCheckView(none, { now: AT, connected: true, lastDownload: null, lastSyncAt: null, zone: ZONE }), 'lastDownload')).toBe('None yet')
   })
 
   it('says the time-dependent rows for now, not for when the band was checked', () => {

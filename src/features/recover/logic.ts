@@ -626,17 +626,45 @@ function alarmAhead(alarm: Pick<BandAlarmSnapshot, 'band' | 'lastRan'>, now: num
 }
 
 /**
+ * The band's connection as the alarm status needs it: whether the band is connected in this tab
+ * so that Ember can send it the next daily alarm, and whether a download runs or is about to start.
+ */
+export interface AlarmLink {
+  connected: boolean
+  downloading: boolean
+}
+
+/**
+ * When Ember sets the next alarm of a daily alarm whose time has passed: when it connects; on a
+ * connection that lasts, when this download ends, or a few minutes after the alarm time (the
+ * controller waits 10 minutes); after a renewal that failed on this connection (the notice), at
+ * the next connection.
+ */
+function nextDailyLine(link: AlarmLink, notice: string | null | undefined): string {
+  if (!link.connected) return 'Ember sets the next one when it connects to the band.'
+  if (notice) return 'Ember tries again when it next connects to the band.'
+  if (link.downloading) return 'Ember sets the next one when this download ends.'
+  return 'Ember sets the next one in a few minutes.'
+}
+
+/**
  * What the band reported about the alarm Ember sent it, as of `now`, never stronger than its
  * answer (PROTOCOL.md 3.11). An alarm time that has passed is said to have passed, and nothing
- * more: only the band's own report (lastRan) says that the alarm ran.
+ * more: only the band's own report (lastRan) says that the alarm ran. `link` says when Ember sets
+ * the next one of a daily alarm (not connected, unless given).
  */
-export function alarmStatus(alarm: Pick<BandAlarmSnapshot, 'asked' | 'band' | 'lastRan'>, now: number, zone: TimeZoneLike = deviceZone): AlarmStatus | null {
+export function alarmStatus(
+  alarm: Pick<BandAlarmSnapshot, 'asked' | 'band' | 'lastRan'> & Partial<Pick<BandAlarmSnapshot, 'notice'>>,
+  now: number,
+  zone: TimeZoneLike = deviceZone,
+  link: AlarmLink = { connected: false, downloading: false },
+): AlarmStatus | null {
   const { state, wakeAt } = alarm.band
   const ahead = alarmAhead(alarm, now)
   const when = wakeAt !== null ? alarmWhen(wakeAt, now, zone) : null
   const daily = alarm.asked?.enabled === true && alarm.asked.repeat === 'daily'
   const passed = (): AlarmStatus | null =>
-    when === null ? null : { tone: 'info', title: `The alarm time Ember sent the band, ${when}, has passed.`, lines: daily ? ['Ember sets the next one when it connects to the band.'] : [] }
+    when === null ? null : { tone: 'info', title: `The alarm time Ember sent the band, ${when}, has passed.`, lines: daily ? [nextDailyLine(link, alarm.notice)] : [] }
   switch (state) {
     case 'confirmed':
     case 'accepted':
@@ -744,7 +772,9 @@ export function alarmCard(facts: AlarmFacts, texts: AlarmTexts, limits: BuzzLimi
   const { state, wakeAt } = alarm.band
   const ahead = alarmAhead(alarm, now)
   const armedAhead = (state === 'confirmed' || state === 'accepted') && ahead
-  let status = alarmStatus(alarm, now, zone)
+  // Ember can send the band the next daily alarm only over a connection in this tab that sends commands.
+  const link: AlarmLink = { connected: facts.view === 'connected' && facts.mode === 'full', downloading: facts.downloading }
+  let status = alarmStatus(alarm, now, zone, link)
   let result: AlarmLine | null = null
   let buzzResult: AlarmLine | null = null
   const last = alarm.last && Math.abs(now - alarm.last.at) < ALARM_RESULT_MS && zoneDay(alarm.last.at, zone) === zoneDay(now, zone) ? alarm.last : null
@@ -806,6 +836,15 @@ export function alarmForm(
   return { valid: true, hint: `For ${wakeWords(instant, now, zone)}.`, unchanged, label: unchanged ? ALARM_BUTTONS.again : card.primary }
 }
 
+/**
+ * Whether the accepted alarm's banner ends with ALARM_SET_AGAIN_HINT: only while the band holds
+ * an alarm Ember set that is still ahead, the primary button reads Set again, and it can be tapped
+ * now (not during a download, not without the band, not in a tab that does not have it).
+ */
+export function setAgainHint(card: Pick<AlarmCardView, 'armedAhead' | 'disabled'>, form: { label: string }): boolean {
+  return card.armedAhead && card.disabled === null && form.label === ALARM_BUTTONS.again
+}
+
 // ---------------------------------------------------------------- automatic download
 
 /** The automatic-download switch's title, which is also its accessible name. */
@@ -817,6 +856,8 @@ export const AUTO_DOWNLOAD_NOTE = 'It starts only after a download you started y
 export function autoDownloadLine(status: Pick<AutoSyncStatus, 'enabled' | 'running' | 'skipped' | 'message'>, connected: boolean): string | null {
   if (status.running) return 'Ember is downloading by itself now.'
   if (!status.enabled || status.skipped === null || status.skipped === 'off' || !status.message) return null
+  // The first download the person started has finished since the band connected: what comes next, as it is.
+  if (status.skipped === 'first-finished') return status.message
   return `${connected ? 'Not started on this connection.' : 'Not started on the last connection.'} ${status.message}`
 }
 
@@ -855,11 +896,16 @@ function timeWords(at: number, now: number, zone: TimeZoneLike, lead = false): s
  * waits to be downloaded once a later download has fetched it, live heart rate as something that
  * happened while connected once the band is not connected, and how to connect again while it still is.
  */
-export function bandCheckView(check: BandCheck, facts: { now: number; connected: boolean; lastDownload: DownloadNote | null; zone?: TimeZoneLike }): BandCheckView {
+export function bandCheckView(
+  check: BandCheck,
+  facts: { now: number; connected: boolean; lastDownload: DownloadNote | null; lastSyncAt?: number | null; zone?: TimeZoneLike },
+): BandCheckView {
   const zone = facts.zone ?? deviceZone
   const { now, connected } = facts
   const last = facts.lastDownload ?? check.lastDownload
-  const lastRow = buildBandCheck(newCheckFacts(check.at, 'whoop5', last), now, false).rows.find((row) => row.key === 'lastDownload') ?? null
+  // A record an earlier version of Ember wrote has only when the last sync ended (lastSyncAt), not how.
+  const lastSync = facts.lastSyncAt ?? check.lastSyncAt
+  const lastRow = buildBandCheck(newCheckFacts(check.at, 'whoop5', last, lastSync), now, false).rows.find((row) => row.key === 'lastDownload') ?? null
   const after = last !== null && last.at > check.at ? last : null
   // Ember sets the clock while it greets the band, within seconds of the check's start.
   const setAt = timeWords(check.at, now, zone, true)

@@ -131,9 +131,12 @@ export function dayWord(instantMs: number, nowMs: number, zone: TimeZoneLike = d
 
 /**
  * A daily alarm is not armed again within this long after the instant it was last armed for, so
- * the night the clocks go back (two 01:30s) it rings once, and the next one is the next day's.
+ * the night the clocks go back (two 01:30s, an hour apart) it rings once, and so does a morning
+ * after flying a few hours west; the next one is the next day's. Short enough that after flying
+ * up to 12 hours east, the first morning in the new time zone, which comes 12 to 24 hours after
+ * the last alarm, is armed (a longer gap would skip it, and the one after is too far ahead to arm).
  */
-export const DAILY_REARM_GAP_MS = 20 * HOUR_MS
+export const DAILY_REARM_GAP_MS = 12 * HOUR_MS
 
 /**
  * Where the automatic daily re-arm starts looking for the next wake time (unix ms, to pass as
@@ -141,7 +144,7 @@ export const DAILY_REARM_GAP_MS = 20 * HOUR_MS
  * the last alarm the band took or may have taken, or null.
  *  - Still ahead but less than 2 minutes away: null. Arming the next one would replace it with
  *    tomorrow's just before it goes off.
- *  - Passed less than 20 hours ago: 20 hours after it (the next day's, never a second one the
+ *  - Passed less than 12 hours ago: 12 hours after it (the next day's, never a second one the
  *    same night).
  *  - Otherwise: now. An alarm still ahead is then normally armed again for the same instant.
  */

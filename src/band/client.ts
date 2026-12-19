@@ -1096,8 +1096,10 @@ export class BandClient {
         // The check's Last download row follows the record.
         const facts = this.checkFacts
         const last = device.lastDownload ?? null
-        if (facts && (last?.at !== facts.lastDownload?.at || last?.outcome !== facts.lastDownload?.outcome)) {
+        const synced = device.lastSyncAt ?? null
+        if (facts && (last?.at !== facts.lastDownload?.at || last?.outcome !== facts.lastDownload?.outcome || synced !== facts.lastSyncAt)) {
           facts.lastDownload = last
+          facts.lastSyncAt = synced
           this.publishCheck()
         }
       })
@@ -1148,7 +1150,7 @@ export class BandClient {
   private startCheck(wire: WhoopGeneration): void {
     this.stopCheckTimer()
     this.checkLiveAsked = false
-    this.checkFacts = newCheckFacts(this.deps.now(), wire, this.currentDevice?.lastDownload ?? null)
+    this.checkFacts = newCheckFacts(this.deps.now(), wire, this.currentDevice?.lastDownload ?? null, this.currentDevice?.lastSyncAt ?? null)
     this.checkFacts.firmware = this.connectionFirmware
     this.checkRunning = true
     this.publishCheck()

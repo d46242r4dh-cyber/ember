@@ -570,17 +570,22 @@ again from the phone, as NOOP does. The independent safety review advised agains
 re-arm or daily repeat [C: its recommendation]; this version offers 'daily' all the same, as a
 product decision, and bounds it. The controller (`useBand.ts`) re-arms once per connection, in
 the tab that has the band, only after the download of that connection has ended (or when none
-started within 5 s), through the same single-write path, with a read-back. Within 20 hours
-after the instant it last armed it looks for the next day's, so the night the clocks go back
-rings once; it leaves an alarm that is due within 2 minutes alone, because arming the next one
-would replace it. A failure leaves a short notice and changes nothing else. A 'once' alarm
-turns off after its time and is never armed again. The Every day switch changes the repeat of an
-alarm that is on, on the phone only: nothing is sent for it (the band holds the next alarm
-already), and the re-arm sends nothing more on that connection. Set again (Change with nothing
-changed) sends the same alarm once more from a tap, under the same rules. What the person asked
-for is kept on the phone (kv `band:alarm`) with the band it was set on, and is never armed on
-another band.
-The review suggested arming at most 24 hours ahead [C]; Ember allows 26, which the 20-hour rule
+started within 5 s), through the same single-write path, with a read-back. On a connection that
+lasts past the alarm time (a phone left connected overnight), it re-arms once more for that
+time: 10 minutes after it (the band runs its alarm for up to about 30 s), after any download,
+from a timer or when the page is in front again; never twice for the same alarm time on one
+connection, however the first try ended [C: Ember tests]. Within 12 hours after the instant it
+last armed it looks for the next day's, so the night the clocks go back (two 01:30s an hour
+apart) rings once, and so does a morning after flying a few hours west; after flying up to 12
+hours east the first morning in the new zone is armed. It leaves an alarm that is due within 2
+minutes alone, because arming the next one would replace it. A failure leaves a short notice and
+changes nothing else. A 'once' alarm turns off after its time and is never armed again. The
+Every day switch changes the repeat of an alarm that is on, on the phone only: nothing is sent
+for it (the band holds the next alarm already), and the re-arm sends nothing more on that
+connection until the alarm time has passed. Set again (Change with nothing changed) sends the
+same alarm once more from a tap, under the same rules. What the person asked for is kept on the
+phone (kv `band:alarm`) with the band it was set on, and is never armed on another band.
+The review suggested arming at most 24 hours ahead [C]; Ember allows 26, which the 12-hour rule
 needs on the night the clocks go back.
 
 **Hazards.**
@@ -1210,9 +1215,19 @@ connection, and the first of each version, are logged with their readings.
   left to the person because the first backlog is the long one and needs the page in front and
   the screen on (5.7, 6.3) [C].
 - A connection that becomes ready while the page is hidden downloads once the page is in front
-  again, under the same rules, if the connection is still there [C]. The daily alarm re-arm
-  (3.11) waits for the automatic download and runs after it ends, however it ended [C: Ember
-  tests].
+  again, under the same rules, if the connection is still there [C]. So does a connection that
+  lasted while the page was hidden for 15 minutes or more, for example a phone locked overnight
+  while the band stayed connected [C: Ember tests]. The daily alarm re-arm (3.11) waits for the
+  automatic download and runs after it ends, however it ended [C: Ember tests]. A re-arm already
+  under way when the page comes back in front ends first, and the download is decided after it
+  [C: Ember tests].
+- Under the switch the screen says why none started on the connection. Once a download the
+  person started has finished there, it says instead that Ember downloads by itself from the
+  next connection; a reason about the last download that a later one made untrue is said again
+  [C: Ember tests].
+- The band check's Last download row comes from the device record. A record an earlier version
+  wrote has only `lastSyncAt` (a download that finished or went quiet): the row then says when
+  that sync ended ("Synced, 59 min ago"), never "None yet" [C: Ember tests].
 - **Band check** (`check.ts`), built only from what the connect procedure asks anyway (no extra
   command): firmware (hello); battery as one number (the standard battery service on a WHOOP 5.0,
   the hello on a WHOOP 4.0, 1.2); the clock (its offset before Ember set it, set, or stopped,
@@ -1267,7 +1282,7 @@ connection, and the first of each version, are logged with their readings.
 | Sub-seconds of the alarm record | from milliseconds (NOOP) vs zero (the official record) vs a time-zone offset (one guess, refuted by captures at two offsets) | zero | 3.11 |
 | Last byte of the alarm record | "crescendo" (NOOP) vs Type (official iOS symbols) | `00` under either name | 3.11 |
 | RUN_ALARM and slot 1 | deletes it (NOOP) vs leaves it armed (OpenStrap) | never sent | 3.11 |
-| Daily repeat | none: one-shot only, no automatic re-arm (safety review) vs re-armed from the app every day (NOOP) | re-armed once per connection after the download, with the bounds of 3.11 | 3.11 |
+| Daily repeat | none: one-shot only, no automatic re-arm (safety review) vs re-armed from the app every day (NOOP) | re-armed once per connection after the download, and once more for an alarm time that passes while a connection lasts, with the bounds of 3.11 | 3.11 |
 
 ## 8. Open questions, by risk
 

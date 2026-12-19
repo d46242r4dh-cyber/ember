@@ -124,10 +124,12 @@ store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone
   the clock when it is off). If the band would not take the time, the card says so and sets
   nothing: keep a phone alarm.
 - **Every day**: the band stores an alarm as one date and time, so Ember sets the next one
-  whenever it connects to the band, for example at the morning download. On a day Ember does
-  not connect to the band, no next alarm is set. While an alarm is on, the switch changes it at
-  once ("You asked for" shows the change) and sends the band nothing: the band already holds the
-  next alarm.
+  whenever it connects to the band, for example at the morning download. If the band stays
+  connected past the alarm time (the phone left locked overnight with Ember open), Ember sets the
+  next one about 10 minutes after the alarm time, or once Ember is back in front, after any
+  download. On a day Ember does not connect to the band, no next alarm is set. While an alarm is
+  on, the switch changes it at once ("You asked for" shows the change) and sends the band
+  nothing: the band already holds the next alarm.
 - With the same time, **Change** reads **Set again**: one tap sends the same alarm to the band
   again, for example after the official WHOOP app may have cleared it. Ember never sends it again
   by itself for that.
@@ -149,8 +151,10 @@ store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone
 starts a download by itself when Ember connects to a WHOOP band, so opening Ember in the morning
 fetches the night. It starts only after a download you started yourself has completed on that
 band, not within 15 minutes of the last one, and not for an hour after one ran into trouble. Keep
-Ember in front: it waits while the page is in the background. Under the switch, the screen says
-why it did not start.
+Ember in front: it waits while the page is in the background. If the band stayed connected while
+Ember was in the background for 15 minutes or more (overnight, for example), it downloads once
+Ember is in front again. Under the switch, the screen says why it did not start, and once your
+first download has finished, that it downloads by itself from the next connection.
 
 **Band check** shows what Ember learned when it connected, from what it asks the band anyway:
 the software version, battery, whether the clock was right, whether the band answers Ember,
