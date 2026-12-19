@@ -1,0 +1,187 @@
+# Ember
+
+A personal fitness log that runs on your phone: photograph meals to track calories, log
+workouts, follow your weight toward a goal, and read your own heart-rate band.
+
+**Open it:** https://d46242r4dh-cyber.github.io/ember/
+
+Ember is a web app with no account and no server. Everything you log is stored on the device
+you log it on, and it keeps working without a connection.
+
+## What it does
+
+| | |
+|---|---|
+| **Food** | Photograph a meal and get an estimate of what is on the plate, with calories and macros for each item. Correct anything by hand or in a sentence ("the rice was about half that") before saving. Also: describe a meal in words, scan a barcode, photograph a nutrition label, search 1,900 built-in foods and packaged products, reuse saved meals, track water. |
+| **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. |
+| **Progress** | Weigh-ins, a smoothed trend, pace against your goal, a projected date, and a calorie target that follows what your own data says you burn. Short coaching notes on Today. |
+| **Recover** | Sleep, recovery, strain and heart rate from a band you already own, read over Bluetooth. Experimental: see [The band](#the-band). |
+| **Your data** | One backup file holds everything, photos included. Import it on another phone or browser. |
+
+## Put it on an iPhone
+
+1. Open the address above in **Safari** and go through setup. It asks for your height, weight,
+   activity and goal, and turns them into daily targets you can change later.
+2. Add it to the Home Screen from Safari's Share menu, **Add to Home Screen**. There are two
+   ways to do that, and they differ in one thing that matters:
+
+| | Opens | Bluetooth band | Data |
+|---|---|---|---|
+| **"Open as Web App" off** | in Safari, as a tab | works, with the extension below | Safari's own storage |
+| **"Open as Web App" on** | full screen, like an app | does not work: iOS loads no Safari extensions there | separate storage, kept apart from Safari |
+
+If you want the band, use the first. If you never will, the second looks nicer. The two do not
+share data: to move from one to the other, export a backup in one and import it in the other
+(Settings, Data and backup).
+
+On a computer or an Android phone, open the same address in Chrome or Edge.
+
+## Photo estimates need a free key
+
+The estimate from a photo is made by an AI service that you connect with your own key. Ember
+never sees the key or the photo on any server, because it has none: the phone talks to the
+service directly.
+
+1. Open [aistudio.google.com/apikey](https://aistudio.google.com/apikey), sign in with a Google
+   account and choose **Create API key**. No card is needed for the free tier.
+2. Copy the key and paste it into Ember: the "Photo estimates" step of setup, or later under
+   Settings, Photo estimates, Google Gemini. **Check key** tells you whether it works.
+
+The free tier allows a limited number of requests a day (at the time of writing, roughly twenty
+photo estimates on the best free model, more on the smaller ones). Ember uses the best model
+your key allows and steps down when one runs out. A second service (Groq or OpenRouter, both
+with free keys) can be added as a fallback on the same settings page. Search, barcodes, saved
+meals and typing a meal in by hand work with no key at all.
+
+What leaves the phone for an estimate: the photo, shrunk first, the note you typed with it, and
+the instructions that ask for a structured answer. Nothing else you have logged is sent. On the
+free tiers the provider may use what it receives to improve its models; read its terms if that
+matters to you.
+
+An estimate from a picture is an estimate. Oil, butter and portion size are what it gets wrong
+most, which is why every item can be corrected before it is saved.
+
+## The band
+
+Ember can read a WHOOP 4.0, 5.0 or MG band directly over Bluetooth, without the official app or
+a membership: live heart rate, and the history the band stores while you wear it, from which
+Ember works out sleep, recovery and strain with its own formulas.
+
+**This part is experimental.** It was written from other people's published research into how
+the band talks, without a band in hand, and has only been run against a simulated band. Known
+unknowns:
+
+- Newer WHOOP 5.0 firmware may refuse to hand over history or live heart rate unless the
+  official app has recently unlocked it. Whether a band with a lapsed membership does is not
+  known.
+- The band wants an encrypted (paired) Bluetooth link for most of what it sends. A phone that
+  was paired with the band through the official app has the best chance. Chrome on Windows is
+  reported not to pair with it.
+- If the full connection fails, Ember falls back to the standard heart-rate broadcast, which
+  gives live heart rate only.
+
+Two rules are built in, because the band is yours and its memory is not a place for
+experiments. Ember only ever sends commands from a short read-only list: nothing that updates
+firmware, resets, erases or changes how the band records. And when history is downloaded, the
+band forgets each batch once it is acknowledged, so Ember saves the raw data on the phone first
+and acknowledges second. A **trial download** saves everything and acknowledges nothing, so the
+band still holds all of it: do that first.
+
+### On an iPhone
+
+Safari has no Bluetooth of its own. The free [beacio](https://apps.apple.com/app/id6761301368)
+Safari extension adds it (iOS 18 or later).
+
+1. Install beacio from the App Store.
+2. Settings, Apps, Safari, Extensions, beacio: turn on **Allow Extension**.
+3. Open Ember in a Safari tab (not from a full-screen Home Screen icon), open the page menu in
+   the address bar, choose beacio and allow it for this site. Reload the page.
+4. In Ember: Recover, then the band screen, then **Connect**.
+
+Quit the official WHOOP app first; while it is connected to the band, nothing else can be.
+Keep Ember on screen during a download: iOS pauses a web page in the background, and a long
+backlog takes many minutes. If beacio does not work on your phone, the free Bluefy browser is
+the alternative; it has Bluetooth built in and keeps its own separate data.
+
+### If it does not connect
+
+The band screen keeps a diagnostics log of everything said between the phone and the band.
+**Share log** copies it as text. It contains the band's Bluetooth name, which includes part of
+its serial number, and samples of the raw data the band sent.
+
+## Your data
+
+- Stored in the browser's own database (IndexedDB) on the device. No account, no cloud, no
+  analytics.
+- **Back up.** Settings, Data and backup, Export a backup writes one file with everything,
+  photos included. Keep it somewhere other than the phone. Today reminds you once a week.
+- **Restore or move.** Import a backup shows what is in the file first, then either merges it
+  with what is on the device or replaces it.
+- Never in a backup: API keys, cached look-ups, the band's diagnostics log and its raw frames.
+- A browser can clear a site's storage, for example when the site has not been opened for a
+  long time. The backup file is the copy that survives.
+- Erase everything is on the same settings page.
+
+## About the numbers
+
+- **Targets.** Resting energy from the Mifflin-St Jeor equation, times an activity factor, with
+  a deficit or surplus for the pace you choose (7,700 kcal per kg). The pace is capped and the
+  target never goes below a floor. After a few weeks of weigh-ins and logged food, Ember
+  measures what you actually burn from your own data and adjusts in small steps.
+- **Trend.** The weight shown is a smoothed trend, because a single weigh-in moves with water
+  and meals.
+- **Sleep, recovery and strain** are Ember's own calculations from heart rate, heart-rate
+  variability and movement. They are in the spirit of what fitness bands show, they are not the
+  same formulas, and the numbers will differ from any official app.
+
+Ember is not a medical device and gives no medical advice.
+
+## Development
+
+```bash
+npm ci
+npm run dev          # development server
+npm test             # unit tests (Vitest)
+npm run build        # type-check and production build into dist/
+```
+
+Looking at the built app the way GitHub Pages serves it, and walking through it at phone size
+(setup, a weigh-in, a workout, a meal photo with a canned AI answer, backup, offline start):
+
+```bash
+node scripts/serve-dist.cjs &
+node scripts/e2e-smoke.cjs --base http://127.0.0.1:4173/ember/
+```
+
+`node scripts/sheet.cjs` renders many screens into one contact sheet; its header lists the
+options. In a development build, `#/dev/seed` loads six weeks of sample data.
+
+Pushing to `main` runs the tests, builds, and publishes to GitHub Pages
+(`.github/workflows/deploy.yml`).
+
+| Path | What is there |
+|---|---|
+| `src/features/*` | The screens: today, food, train, progress, recover, onboarding, settings |
+| `src/ai` | Requests to the AI services and the checks on their answers |
+| `src/band` | Bluetooth transport, the band's protocol, the sync client, a simulated band. `PROTOCOL.md` records what is known, with the evidence for each statement |
+| `src/lib/health` | Sleep, recovery and strain from heart-rate minutes |
+| `src/lib/nutrition` | Targets, weight trend, measured energy use, coaching notes |
+| `src/lib/food`, `src/lib/training` | Food search and portions, barcodes; the exercise list and strength maths |
+| `src/ui` | The interface kit and charts |
+| `public/data` | The built-in food table and exercise list, built by `scripts/build-*.mjs` |
+
+Stack: Vite, React, TypeScript, Dexie (IndexedDB), a Workbox service worker.
+
+## Credits
+
+- Food values: [USDA FoodData Central](https://fdc.nal.usda.gov/), SR Legacy. Public domain.
+- Packaged foods: [Open Food Facts](https://world.openfoodfacts.org/), Open Database License.
+- Exercises, instructions and pictures: [free-exercise-db](https://github.com/yuhonas/free-exercise-db).
+- The open-source research into how fitness bands talk over Bluetooth. The projects are listed,
+  with their licences, in section 9 of `src/band/PROTOCOL.md`. The code here is an independent
+  implementation written from those descriptions.
+- Typeface: Archivo (SIL Open Font License). Icons: Lucide (ISC). Barcode reading: zxing-wasm
+  and barcode-detector (MIT).
+
+WHOOP is a trademark of WHOOP, Inc. Ember is a personal project and is not affiliated with,
+endorsed by or supported by WHOOP, Google, or any other company named here.
