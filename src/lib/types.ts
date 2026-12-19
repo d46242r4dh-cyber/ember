@@ -352,7 +352,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  theme: 'system',
+  theme: 'dark',
   ai: {
     order: ['gemini', 'groq', 'openrouter', 'custom'],
     providers: {

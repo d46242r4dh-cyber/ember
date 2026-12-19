@@ -1,68 +1,72 @@
 /*
  * Ember design tokens.
  *
- * The visual idea: the app is one long nutrition label. Black ink on white
- * paper, structure carried by rules of three weights (thick / mid / hairline)
- * instead of cards and shadows, heavy condensed numerals, square corners.
- * Colour is reserved for meaning: the three macros, energy burned (ember),
- * and status.
+ * The look: a calm, dark instrument panel. Near-black page, soft charcoal
+ * cards with generous radii, one warm accent (ember), and a small set of
+ * colours that each mean one thing: recovery is green/amber/red by state,
+ * strain is blue, sleep is lavender, energy is ember, and the three macros
+ * have their own hues. Motion is short and eased; nothing flashes.
+ *
+ * Dark is the default. Light is available from Settings.
  */
 
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
   /* surfaces and ink */
-  --paper: #ffffff;
-  --ink: #000000;
-  --ink-2: #4a4a4a;
-  --ink-3: #737373;
-  --line: #000000;
-  --line-soft: #dcdcdc;
-  --fill-soft: #f1f1f1;
-  --fill-press: #e4e4e4;
-  --on-ink: #ffffff;
-  --scrim: rgba(0, 0, 0, 0.55);
+  --paper: #0b0e11;
+  --paper-top: #151b21;
+  --surface: #161b20;
+  --surface-2: #1f262d;
+  --fill-soft: #1f262d;
+  --fill-press: #29323b;
+  --line: #3b4651;
+  --line-soft: #262e36;
+  --ink: #f4f6f8;
+  --ink-2: #a8b3be;
+  --ink-3: #75818d;
+  --on-ink: #0b0e11;
+  --scrim: rgba(3, 5, 7, 0.68);
 
-  /* meaning */
-  --ember: #ff4f1a;
-  --on-ember: #000000;
-  --protein: #ec4647;
-  --carbs: #f2a600;
-  --fat: #257de0;
+  /* brand */
+  --ember: #ff6b2c;
+  --on-ember: #1a0a03;
 
-  --good: #0aac23;
-  --good-text: #006c10;
-  --warn: #fbb315;
-  --serious: #f18a59;
-  --critical: #dc3c3d;
-  --critical-text: #b3261e;
+  /* what each colour means */
+  --good: #2fb86c;
+  --good-text: #4fd68a;
+  --warn: #f5c043;
+  --warn-text: #f5c043;
+  --serious: #f58a4b;
+  --critical: #f0524f;
+  --critical-text: #ff7b78;
+  --strain: #2f7fe6;
+  --sleep: #b09bff;
+  --protein: #e5484d;
+  --carbs: #d28e05;
+  --fat: #338ced;
 
-  /* one-hue ramps for ordered data, light to dark */
-  --sleep-1: #b6d5f8;
-  --sleep-2: #6aabf1;
-  --sleep-3: #257de0;
-  --sleep-4: #0f4a96;
-  --zone-1: #cfcfcf;
-  --zone-2: #ffc7ad;
-  --zone-3: #ff9466;
-  --zone-4: #f4511e;
-  --zone-5: #a8300b;
+  /* one-hue ramps for ordered data, least to most */
+  --sleep-1: #3d3470;
+  --sleep-2: #6253b5;
+  --sleep-3: #8f7ee8;
+  --sleep-4: #c9bdff;
+  --zone-1: #4a535c;
+  --zone-2: #7d3b1c;
+  --zone-3: #b9501f;
+  --zone-4: #f26b2b;
+  --zone-5: #ffb38c;
 
   /* type */
-  --font: 'Archivo Variable', 'Helvetica Neue', Arial, system-ui, sans-serif;
-  --fs-micro: 0.75rem;
-  --fs-small: 0.875rem;
+  --font: 'Archivo Variable', -apple-system, 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --fs-micro: 0.6875rem;
+  --fs-small: 0.8125rem;
   --fs-body: 1rem;
-  --fs-lead: 1.125rem;
-  --fs-h3: 1.3125rem;
-  --fs-h2: 1.75rem;
-  --fs-h1: 2.25rem;
-  --fs-display: clamp(4rem, 23vw, 6.25rem);
-
-  /* rules */
-  --rule-hair: 1px;
-  --rule-mid: 4px;
-  --rule-thick: 10px;
+  --fs-lead: 1.0625rem;
+  --fs-h3: 1.0625rem;
+  --fs-h2: 1.375rem;
+  --fs-h1: 1.75rem;
+  --fs-display: clamp(3.25rem, 17vw, 4.75rem);
 
   /* space */
   --s1: 4px;
@@ -76,74 +80,100 @@
   --s9: 56px;
 
   --gutter: 16px;
-  --radius: 2px;
+  --radius: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
   --tap: 48px;
-  --tabbar-h: 58px;
+  --tabbar-h: 60px;
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
 
-  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.5);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme='light'])) {
-    color-scheme: dark;
-    --paper: #000000;
-    --ink: #ffffff;
-    --ink-2: #b8b8b8;
-    --ink-3: #8c8c8c;
-    --line: #ffffff;
-    --line-soft: #2e2e2e;
-    --fill-soft: #1a1a1a;
-    --fill-press: #2a2a2a;
-    --on-ink: #000000;
-    --scrim: rgba(0, 0, 0, 0.7);
-    --ember: #ff5a26;
-    --protein: #e5484d;
-    --carbs: #d28e05;
-    --fat: #338ced;
-    --good-text: #3fcf57;
-    --critical-text: #ff7a7b;
-    --sleep-1: #0f4a96;
-    --sleep-2: #1b64be;
-    --sleep-3: #338ced;
-    --sleep-4: #9dc8f7;
-    --zone-1: #4a4a4a;
-    --zone-2: #7a2f14;
-    --zone-3: #b8451c;
+/* Light theme: chosen in Settings, or follows the system when the theme is "system". */
+@media (prefers-color-scheme: light) {
+  :root:where(:not([data-theme='dark'])) {
+    color-scheme: light;
+    --paper: #f3f4f6;
+    --paper-top: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #eceef1;
+    --fill-soft: #eceef1;
+    --fill-press: #dfe3e8;
+    --line: #c3c9d1;
+    --line-soft: #e2e5e9;
+    --ink: #0e1317;
+    --ink-2: #4a5662;
+    --ink-3: #6f7b87;
+    --on-ink: #ffffff;
+    --scrim: rgba(14, 19, 23, 0.45);
+    --ember: #f2571a;
+    --good: #1f9d57;
+    --good-text: #14713d;
+    --warn: #e0a100;
+    --warn-text: #8a6100;
+    --serious: #e07a3a;
+    --critical: #d83a3a;
+    --critical-text: #b3261e;
+    --strain: #1f6fd6;
+    --sleep: #c44fb0;
+    --protein: #ec4647;
+    --carbs: #f2a600;
+    --fat: #257de0;
+    --sleep-1: #f0d3ea;
+    --sleep-2: #e09bd2;
+    --sleep-3: #c44fb0;
+    --sleep-4: #8a2b7a;
+    --zone-1: #cfd4da;
+    --zone-2: #ffc7ad;
+    --zone-3: #ff9466;
     --zone-4: #f4511e;
-    --zone-5: #ffa07a;
+    --zone-5: #a8300b;
+    --shadow-pop: 0 18px 48px rgba(14, 19, 23, 0.18);
   }
 }
 
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --paper: #000000;
-  --ink: #ffffff;
-  --ink-2: #b8b8b8;
-  --ink-3: #8c8c8c;
-  --line: #ffffff;
-  --line-soft: #2e2e2e;
-  --fill-soft: #1a1a1a;
-  --fill-press: #2a2a2a;
-  --on-ink: #000000;
-  --scrim: rgba(0, 0, 0, 0.7);
-  --ember: #ff5a26;
-  --protein: #e5484d;
-  --carbs: #d28e05;
-  --fat: #338ced;
-  --good-text: #3fcf57;
-  --critical-text: #ff7a7b;
-  --sleep-1: #0f4a96;
-  --sleep-2: #1b64be;
-  --sleep-3: #338ced;
-  --sleep-4: #9dc8f7;
-  --zone-1: #4a4a4a;
-  --zone-2: #7a2f14;
-  --zone-3: #b8451c;
+:root[data-theme='light'] {
+  color-scheme: light;
+  --paper: #f3f4f6;
+  --paper-top: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #eceef1;
+  --fill-soft: #eceef1;
+  --fill-press: #dfe3e8;
+  --line: #c3c9d1;
+  --line-soft: #e2e5e9;
+  --ink: #0e1317;
+  --ink-2: #4a5662;
+  --ink-3: #6f7b87;
+  --on-ink: #ffffff;
+  --scrim: rgba(14, 19, 23, 0.45);
+  --ember: #f2571a;
+  --good: #1f9d57;
+  --good-text: #14713d;
+  --warn: #e0a100;
+  --warn-text: #8a6100;
+  --serious: #e07a3a;
+  --critical: #d83a3a;
+  --critical-text: #b3261e;
+  --strain: #1f6fd6;
+  --sleep: #c44fb0;
+  --protein: #ec4647;
+  --carbs: #f2a600;
+  --fat: #257de0;
+  --sleep-1: #f0d3ea;
+  --sleep-2: #e09bd2;
+  --sleep-3: #c44fb0;
+  --sleep-4: #8a2b7a;
+  --zone-1: #cfd4da;
+  --zone-2: #ffc7ad;
+  --zone-3: #ff9466;
   --zone-4: #f4511e;
-  --zone-5: #ffa07a;
+  --zone-5: #a8300b;
+  --shadow-pop: 0 18px 48px rgba(14, 19, 23, 0.18);
 }

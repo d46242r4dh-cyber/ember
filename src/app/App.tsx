@@ -1,35 +1,91 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import { Activity, Camera, Dumbbell, HeartPulse, House, Keyboard, LineChart, Plus, ScanBarcode, ScanLine, Scale, Search, Star, Utensils, type LucideIcon } from 'lucide-react'
 import { requestPersistentStorage } from '@/lib/db'
 import { useProfile, useSettings } from '@/lib/settings'
 import type { ThemeChoice } from '@/lib/types'
 import { FeedbackProviders, ListRow, Rows, Sheet, Spinner } from '@/ui'
-import { Onboarding } from '@/features/onboarding/Onboarding'
-import { TodayScreen } from '@/features/today/TodayScreen'
-import { FoodScreen } from '@/features/food/FoodScreen'
-import { MealFlow } from '@/features/food/MealFlow'
-import { WaterSheet } from '@/features/food/WaterSheet'
-import { TrainScreen } from '@/features/train/TrainScreen'
-import { WorkoutScreen } from '@/features/train/WorkoutScreen'
-import { ExerciseScreen } from '@/features/train/ExerciseScreen'
-import { ExercisePhotoFlow } from '@/features/train/ExercisePhotoFlow'
-import { ProgressScreen } from '@/features/progress/ProgressScreen'
-import { WeightSheet } from '@/features/progress/WeightSheet'
-import { RecoverScreen } from '@/features/recover/RecoverScreen'
-import { BandScreen } from '@/features/recover/BandScreen'
-import { SettingsScreen } from '@/features/settings/SettingsScreen'
+import { ErrorBoundary } from './ErrorBoundary'
 import { CaptureProvider, useCapture, type CaptureRequest } from './capture'
+import { DevScreen } from './Dev'
 import { Link, navigate, useRoute, type Route } from './router'
+
+// ---------------------------------------------------------------- screens
+
+/**
+ * Every screen is its own chunk, so the first paint only carries the shell and
+ * a fault in one screen cannot take the others down. They are all fetched in
+ * the background right after start, which keeps tab changes instant.
+ */
+const loaders = {
+  Onboarding: () => import('@/features/onboarding/Onboarding').then((m) => ({ default: m.Onboarding })),
+  TodayScreen: () => import('@/features/today/TodayScreen').then((m) => ({ default: m.TodayScreen })),
+  FoodScreen: () => import('@/features/food/FoodScreen').then((m) => ({ default: m.FoodScreen })),
+  MealFlow: () => import('@/features/food/MealFlow').then((m) => ({ default: m.MealFlow })),
+  WaterSheet: () => import('@/features/food/WaterSheet').then((m) => ({ default: m.WaterSheet })),
+  TrainScreen: () => import('@/features/train/TrainScreen').then((m) => ({ default: m.TrainScreen })),
+  WorkoutScreen: () => import('@/features/train/WorkoutScreen').then((m) => ({ default: m.WorkoutScreen })),
+  ExerciseScreen: () => import('@/features/train/ExerciseScreen').then((m) => ({ default: m.ExerciseScreen })),
+  ExercisePhotoFlow: () => import('@/features/train/ExercisePhotoFlow').then((m) => ({ default: m.ExercisePhotoFlow })),
+  ProgressScreen: () => import('@/features/progress/ProgressScreen').then((m) => ({ default: m.ProgressScreen })),
+  WeightSheet: () => import('@/features/progress/WeightSheet').then((m) => ({ default: m.WeightSheet })),
+  RecoverScreen: () => import('@/features/recover/RecoverScreen').then((m) => ({ default: m.RecoverScreen })),
+  BandScreen: () => import('@/features/recover/BandScreen').then((m) => ({ default: m.BandScreen })),
+  SettingsScreen: () => import('@/features/settings/SettingsScreen').then((m) => ({ default: m.SettingsScreen })),
+}
+
+const Onboarding = lazy(loaders.Onboarding)
+const TodayScreen = lazy(loaders.TodayScreen)
+const FoodScreen = lazy(loaders.FoodScreen)
+const MealFlow = lazy(loaders.MealFlow)
+const WaterSheet = lazy(loaders.WaterSheet)
+const TrainScreen = lazy(loaders.TrainScreen)
+const WorkoutScreen = lazy(loaders.WorkoutScreen)
+const ExerciseScreen = lazy(loaders.ExerciseScreen)
+const ExercisePhotoFlow = lazy(loaders.ExercisePhotoFlow)
+const ProgressScreen = lazy(loaders.ProgressScreen)
+const WeightSheet = lazy(loaders.WeightSheet)
+const RecoverScreen = lazy(loaders.RecoverScreen)
+const BandScreen = lazy(loaders.BandScreen)
+const SettingsScreen = lazy(loaders.SettingsScreen)
+
+function usePreloadScreens(ready: boolean): void {
+  useEffect(() => {
+    if (!ready) return
+    const run = () => {
+      for (const load of Object.values(loaders) as (() => Promise<{ default: ComponentType<never> }>)[]) void load().catch(() => undefined)
+    }
+    const timer = window.setTimeout(run, 1200)
+    return () => window.clearTimeout(timer)
+  }, [ready])
+}
 
 // ---------------------------------------------------------------- environment hooks
 
+const THEME_KEY = 'ember:theme'
+
+/**
+ * Applies the chosen theme. Dark is the default; index.html applies the stored
+ * choice before the first paint, and this keeps it in step with Settings.
+ */
 function useTheme(theme: ThemeChoice | undefined): void {
   useEffect(() => {
+    if (!theme) return
     const root = document.documentElement
-    if (!theme || theme === 'system') root.removeAttribute('data-theme')
+    if (theme === 'system') root.removeAttribute('data-theme')
     else root.setAttribute('data-theme', theme)
-    const dark = theme === 'dark' || (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#000000' : '#ffffff')
+    try {
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {
+      // Private browsing can refuse storage; the theme still applies for this visit.
+    }
+    const media = window.matchMedia('(prefers-color-scheme: light)')
+    const paint = () => {
+      const light = theme === 'light' || (theme === 'system' && media.matches)
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', light ? '#ffffff' : '#151b21')
+    }
+    paint()
+    media.addEventListener('change', paint)
+    return () => media.removeEventListener('change', paint)
   }, [theme])
 }
 
@@ -108,7 +164,7 @@ function LogMenu({ onPick, onClose }: { onPick: (request: CaptureRequest) => voi
             key={title}
             title={title}
             subtitle={subtitle}
-            leading={<Icon size={26} strokeWidth={2.2} aria-hidden="true" />}
+            leading={<Icon size={22} strokeWidth={2.1} aria-hidden="true" />}
             chevron
             onClick={() => onPick(request)}
           />
@@ -164,7 +220,7 @@ function RouteView({ route }: { route: Route }) {
 
 function Shell() {
   const route = useRoute()
-  const { open, request } = useCapture()
+  const { open, close, request } = useCapture()
   const root = route.parts[0] ?? ''
   const known = TAB_ROOTS.has(root) || root === 'settings'
 
@@ -181,19 +237,28 @@ function Shell() {
 
   return (
     <>
-      {known ? <RouteView route={route} /> : null}
+      {known ? (
+        <ErrorBoundary key={route.path} what="This screen">
+          <Suspense fallback={null}>
+            <RouteView route={route} />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
       {showChrome ? (
         <>
           {!request ? (
-            <button type="button" className="fab" onClick={() => open({ kind: 'menu' })}>
-              <Plus size={26} strokeWidth={3} aria-hidden="true" />
-              Log
+            <button type="button" className="fab" aria-label="Log" title="Log" onClick={() => open({ kind: 'menu' })}>
+              <Plus size={30} strokeWidth={2.6} aria-hidden="true" />
             </button>
           ) : null}
           <TabBar current={root} />
         </>
       ) : null}
-      <CaptureHost />
+      <ErrorBoundary key={request ? request.kind : 'none'} what="This step" onReset={close}>
+        <Suspense fallback={null}>
+          <CaptureHost />
+        </Suspense>
+      </ErrorBoundary>
     </>
   )
 }
@@ -216,10 +281,27 @@ export function App() {
     if (profile) void requestPersistentStorage()
   }, [profile])
 
+  usePreloadScreens(Boolean(profile))
+
+  const route = useRoute()
+  const dev = import.meta.env.DEV && route.parts[0] === 'dev'
+
   return (
     <FeedbackProviders>
       <CaptureProvider>
-        {profile === undefined ? <Splash /> : profile === null ? <Onboarding /> : <Shell />}
+        {dev ? (
+          <DevScreen name={route.parts[1]} />
+        ) : profile === undefined ? (
+          <Splash />
+        ) : profile === null ? (
+          <ErrorBoundary what="Setup">
+            <Suspense fallback={<Splash />}>
+              <Onboarding />
+            </Suspense>
+          </ErrorBoundary>
+        ) : (
+          <Shell />
+        )}
       </CaptureProvider>
     </FeedbackProviders>
   )

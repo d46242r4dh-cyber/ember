@@ -3,7 +3,7 @@ import { db } from './db'
 import { addDays, todayISO } from './dates'
 import { newId } from './id'
 import { itemTotals, sumNutrients, ZERO_NUTRIENTS } from './nutrients'
-import type { ISODate, MealEntry, MealSlot, Nutrients, SavedFood, WaterEntry, WeightEntry, Workout } from './types'
+import type { BandDevice, DailyHealth, ISODate, MealEntry, MealSlot, Nutrients, SavedFood, SleepSession, WaterEntry, WeightEntry, Workout } from './types'
 
 // ---------------------------------------------------------------- meals
 
@@ -180,4 +180,26 @@ export async function deleteWorkout(id: string): Promise<Workout | undefined> {
   const existing = await db.workouts.get(id)
   if (existing) await db.workouts.delete(id)
   return existing
+}
+
+// ---------------------------------------------------------------- health (from the band)
+
+/** The day's health summary; null when the band has no data for that day. */
+export function useDailyHealth(date: ISODate): DailyHealth | null | undefined {
+  return useLiveQuery(async () => (await db.dailyHealth.get(date)) ?? null, [date])
+}
+
+/** Health summaries for a span of days, oldest first. Days without data are absent. */
+export function useDailyHealthBetween(from: ISODate, to: ISODate): DailyHealth[] | undefined {
+  return useLiveQuery(() => db.dailyHealth.where('date').between(from, to, true, true).toArray(), [from, to])
+}
+
+/** Sleeps (naps included) that ended on days in the span, oldest first. */
+export function useSleepsBetween(from: ISODate, to: ISODate): SleepSession[] | undefined {
+  return useLiveQuery(() => db.sleeps.where('date').between(from, to, true, true).sortBy('start'), [from, to])
+}
+
+/** Bands this app has connected to, most recently seen first. */
+export function useDevices(): BandDevice[] | undefined {
+  return useLiveQuery(async () => (await db.devices.toArray()).sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0)), [])
 }
