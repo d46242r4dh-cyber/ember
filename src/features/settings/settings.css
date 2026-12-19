@@ -1,0 +1,123 @@
+/* Settings: the few bits of layout the kit has no piece for. */
+
+.settings-disclosure__toggle {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 640;
+  text-align: left;
+}
+
+.settings-disclosure__chev {
+  flex: none;
+  color: var(--ink-2);
+  transition: transform 200ms var(--ease);
+}
+
+.settings-disclosure__toggle[aria-expanded='true'] .settings-disclosure__chev {
+  transform: rotate(180deg);
+}
+
+.settings-disclosure__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  padding-top: var(--s2);
+}
+
+/* A provider card: its place in the order, its name, and the reorder buttons on the right. */
+.settings-provider__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 44px;
+}
+
+.settings-provider__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-provider__order {
+  flex: none;
+  display: flex;
+  margin-right: calc(var(--s2) * -1);
+}
+
+.settings-provider__rank {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Protein, carbs and fat side by side where there is room for three number fields. */
+.settings-macros {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+}
+
+@media (max-width: 359px) {
+  .settings-macros {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-prose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  line-height: 1.5;
+}
+
+.settings-prose p {
+  margin: 0;
+}
+
+.settings-credits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.settings-credits__name {
+  display: block;
+  font-weight: 620;
+}
+
+.settings-credits__note {
+  display: block;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+/* The file input behind "Import a backup"; the visible control is a button. */
+.settings-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.settings-version {
+  text-align: center;
+}

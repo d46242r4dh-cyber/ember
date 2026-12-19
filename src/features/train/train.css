@@ -1,0 +1,664 @@
+/*
+ * Layout the train screens need beyond the UI kit. Colours, radii and spacing
+ * come from styles/tokens.css only.
+ */
+
+.train-faint {
+  color: var(--ink-3);
+}
+
+/* ------------------------------------------------------------ train tab */
+
+.train-live {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  border-color: color-mix(in srgb, var(--ember) 40%, var(--line-soft));
+}
+
+.train-live__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+}
+
+.train-live__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  margin-top: var(--s1);
+}
+
+.train-live__clock {
+  flex: none;
+  font-size: 2.25rem;
+  font-weight: 720;
+  font-stretch: 86%;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+/* The tab's main action, pinned beside the floating Log button so it is under the thumb. */
+.train-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--s4) + 2px);
+  z-index: 31;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 0 calc(var(--gutter) + var(--safe-right) + 60px + var(--s3)) 0 calc(var(--gutter) + var(--safe-left));
+  pointer-events: none;
+}
+
+.train-dock > * {
+  pointer-events: auto;
+  box-shadow: var(--shadow-pop);
+}
+
+.train-end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s1);
+}
+
+.train-chart {
+  margin-top: var(--s5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.train-more {
+  display: flex;
+  justify-content: center;
+  padding: var(--s2) 0 var(--s3);
+  border-top: 1px solid var(--line-soft);
+}
+
+/* ------------------------------------------------------------ exercise picker */
+
+.train-picker__head {
+  position: sticky;
+  top: calc(var(--s1) * -1);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s1) 0 var(--s3);
+  background: var(--surface);
+}
+
+.train-picker__icon {
+  display: flex;
+  align-items: center;
+  padding-left: var(--s4);
+  color: var(--ink-3);
+}
+
+.train-picker__search {
+  padding-left: var(--s3);
+}
+
+.train-picker__clear {
+  appearance: none;
+  flex: none;
+  width: var(--tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+}
+
+.train-picker__chips {
+  margin: 0 calc(var(--s5) * -1);
+  padding: 0 var(--s5);
+}
+
+.train-picker__label {
+  font-weight: 640;
+  margin: var(--s2) 0 0;
+}
+
+.train-picker__body {
+  padding-bottom: var(--s4);
+}
+
+/* ------------------------------------------------------------ workout logger */
+
+.train-title {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+}
+
+.train-title__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.train-title__icon {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.train-entry {
+  scroll-margin-top: calc(var(--safe-top) + 84px);
+}
+
+.train-ex {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4) var(--s4);
+}
+
+.train-ex__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin-right: calc(var(--s3) * -1);
+}
+
+.train-ex__name {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-h3);
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: left;
+}
+
+.train-ex__name:active {
+  opacity: 0.62;
+}
+
+.train-ex__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+  margin-top: calc(var(--s2) * -1);
+}
+
+.train-tips {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.train-sets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.train-set {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1.15fr) minmax(0, 1fr) var(--tap);
+  align-items: center;
+  gap: var(--s2);
+}
+
+.train-set--head {
+  min-height: 28px;
+  align-items: end;
+}
+
+.train-set__cap {
+  text-align: center;
+}
+
+.train-set__cap--field {
+  text-align: right;
+  padding-right: var(--s4);
+}
+
+.train-plates-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s1);
+  width: 100%;
+  min-height: 44px;
+  margin: -8px 0;
+  padding: 0 var(--s4) 0 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+
+.train-plates-btn__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-micro);
+  font-weight: 660;
+}
+
+.train-set__no {
+  appearance: none;
+  width: 44px;
+  height: 52px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 140ms linear;
+}
+
+.train-set__no:active {
+  background: var(--fill-press);
+}
+
+.train-set__no--warmup {
+  color: var(--warn-text);
+}
+
+.train-set__rpe {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--ink-3);
+  line-height: 1;
+}
+
+.train-set .input__control {
+  padding: 0 var(--s3);
+  text-align: center;
+  font-size: var(--fs-lead);
+  font-weight: 640;
+}
+
+.train-set--done .input {
+  background: color-mix(in srgb, var(--ember) 9%, var(--surface-2));
+  border-color: transparent;
+}
+
+.train-set__done {
+  appearance: none;
+  width: var(--tap);
+  height: var(--tap);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: none;
+  color: var(--ink-3);
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease), transform 180ms var(--ease);
+}
+
+.train-set__done:active {
+  transform: scale(0.92);
+}
+
+.train-set__done[aria-pressed='true'] {
+  background: var(--ember);
+  border-color: var(--ember);
+  color: var(--on-ember);
+}
+
+.train-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+/* ------------------------------------------------------------ rest timer */
+
+.train-rest {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--safe-bottom) + var(--s3));
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  padding: 0 calc(var(--gutter) + var(--safe-right)) 0 calc(var(--gutter) + var(--safe-left));
+  pointer-events: none;
+  animation: train-rise 220ms var(--ease) both;
+}
+
+.train-rest__bar {
+  pointer-events: auto;
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 608px;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 var(--s1) 0 var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-pop);
+}
+
+.train-rest__time {
+  font-size: 1.625rem;
+  font-weight: 720;
+  font-stretch: 88%;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  min-width: 3.1ch;
+}
+
+.train-rest__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+
+.train-rest__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.train-rest__btn {
+  appearance: none;
+  flex: none;
+  min-width: 48px;
+  height: var(--tap);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.train-rest__btn:active {
+  background: var(--fill-press);
+}
+
+.train-rest__track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--line-soft);
+}
+
+.train-rest__fill {
+  height: 100%;
+  background: var(--ember);
+  transform-origin: left center;
+  transition: transform 260ms linear;
+}
+
+.train-rest--over .train-rest__bar {
+  border-color: var(--ember);
+}
+
+@keyframes train-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .train-rest {
+    animation: none;
+  }
+  .train-rest__fill {
+    transition: none;
+  }
+}
+
+/* ------------------------------------------------------------ sheets */
+
+.train-rpe {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line-soft);
+}
+
+.train-plates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.train-plate {
+  min-width: 52px;
+  min-height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--s2);
+  border: 2px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.train-summary__hero {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--ember) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ember) 30%, transparent);
+}
+
+.train-summary__count {
+  font-size: 3.25rem;
+  font-weight: 720;
+  font-stretch: 84%;
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+  color: var(--ember);
+  font-variant-numeric: tabular-nums;
+}
+
+.train-record {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.train-record:first-child {
+  border-top: 0;
+}
+
+.train-record__name {
+  font-weight: 640;
+}
+
+/* ------------------------------------------------------------ exercise page */
+
+.train-fullname {
+  margin: 0 0 var(--s3);
+}
+
+.train-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.train-pics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+
+.train-pics--one {
+  grid-template-columns: 1fr;
+}
+
+.train-pic {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.train-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: train-step;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.train-steps > li {
+  counter-increment: train-step;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--s3);
+  line-height: 1.45;
+}
+
+.train-steps > li::before {
+  content: counter(train-step);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------ photo flow */
+
+.train-photo {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.train-photo > img {
+  display: block;
+  width: 100%;
+  max-height: 44vh;
+  object-fit: cover;
+}
+
+.train-photo--busy > img {
+  opacity: 0.4;
+}
+
+.train-photo__busy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  text-align: center;
+  padding: var(--s4);
+}
+
+.train-shot {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.train-shot > img {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.train-best {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s1);
+  border-color: var(--ember);
+  background: color-mix(in srgb, var(--ember) 8%, var(--surface));
+}
+
+.train-best__name {
+  margin-top: var(--s1);
+}
+
+.train-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}

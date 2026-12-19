@@ -1,5 +1,5 @@
 import type { AiProviderSettings } from '@/lib/types'
-import { blockModel, fingerprint, isBlocked, msUntilPacificMidnight, requestJson, sleep, worse, type HttpResult } from './http'
+import { fingerprint, msUntilPacificMidnight, requestJson, tryModels, type Failure, type HttpResult } from './http'
 import { extractJson, isRecord, list, num, str } from './json'
 import { AiError, type AdapterDeps, type AiAdapter, type AiReply, type AiRequest } from './types'
 
@@ -50,24 +50,36 @@ export function orderGeminiModels(available: readonly string[] | null, chosen: s
   return [...new Set(ordered)]
 }
 
-type Variant = 'format' | 'legacy' | 'json' | 'bare'
-const VARIANTS: readonly Variant[] = ['format', 'legacy', 'json', 'bare']
-/** The request shape that worked for each model, so later calls skip the ones that failed. */
-const workingVariant = new Map<string, Variant>()
+export type GeminiVariant = 'legacy' | 'plain' | 'format' | 'json' | 'bare'
+/**
+ * Request shapes, in the order they are tried.
+ *  - legacy: responseMimeType + responseJsonSchema, the structured-output
+ *    fields the Gemini API documents and Google's SDK sends (checked against
+ *    googleapis/js-genai, December 2026).
+ *  - plain: the same without the thinking and resolution options, which some
+ *    models refuse.
+ *  - format: generationConfig.responseFormat, the list-valued field Google
+ *    names as the successor of responseMimeType. The SDK still marks it as
+ *    not supported by the Gemini API, so it comes after the fields that are
+ *    known to work and is there for the day the older ones are switched off.
+ *  - json: JSON mode with the schema in the prompt.
+ *  - bare: plain text with the schema in the prompt.
+ */
+export const GEMINI_VARIANTS: readonly GeminiVariant[] = ['legacy', 'plain', 'format', 'json', 'bare']
 
 function schemaHint(request: AiRequest): string {
   return `\n\nReply with one JSON object only, no other text, matching this JSON Schema:\n${JSON.stringify(request.schema)}`
 }
 
 /** The request body for one attempt. Exported for tests. */
-export function buildGeminiBody(request: AiRequest, variant: Variant): Record<string, unknown> {
+export function buildGeminiBody(request: AiRequest, variant: GeminiVariant): Record<string, unknown> {
   const parts: Record<string, unknown>[] = request.images.map((image) => ({ inlineData: { mimeType: image.mime, data: image.base64 } }))
   parts.push({ text: request.text })
   const generationConfig: Record<string, unknown> = { maxOutputTokens: request.maxOutputTokens }
   let system = request.system
   if (variant === 'format') {
-    generationConfig.responseFormat = { text: { mimeType: 'APPLICATION_JSON', schema: request.schema } }
-  } else if (variant === 'legacy') {
+    generationConfig.responseFormat = [{ text: { mimeType: 'application/json', schema: request.schema } }]
+  } else if (variant === 'legacy' || variant === 'plain') {
     generationConfig.responseMimeType = 'application/json'
     generationConfig.responseJsonSchema = request.schema
   } else {
@@ -85,15 +97,6 @@ export function buildGeminiBody(request: AiRequest, variant: Variant): Record<st
     contents: [{ role: 'user', parts }],
     generationConfig,
   }
-}
-
-interface Failure {
-  error: AiError
-  /** Try the next request shape with the same model. */
-  nextVariant?: boolean
-  /** Skip this model for this long. */
-  blockMs?: number
-  blockWhy?: string
 }
 
 function errorInfo(body: unknown): { message: string; status: string; reasons: string[]; quotaIds: string[]; quotaZero: boolean; retrySec: number | undefined } {
@@ -138,6 +141,10 @@ export function classifyGeminiFailure(result: HttpResult, now: number): Failure 
   if (status === 403) {
     return { error: new AiError('bad-key', info.message || 'Google refused this API key for the Gemini API.', { provider, status }) }
   }
+  if (status === 400 && info.status === 'FAILED_PRECONDITION') {
+    // "User location is not supported for the API use": the free tier is not offered there, for any model.
+    return { error: new AiError('unavailable', info.message || "Google's free plan is not available for this account or region.", { provider, status }), stop: true }
+  }
   if (status === 400) {
     return { error: new AiError('unavailable', info.message || 'The model rejected the request.', { provider, status }), nextVariant: true }
   }
@@ -149,9 +156,10 @@ export function classifyGeminiFailure(result: HttpResult, now: number): Failure 
       return { error: new AiError('quota', 'That model is not included in the free tier.', { provider, status }), blockMs: 7 * DAY_MS, blockWhy: 'not free' }
     }
     if (info.quotaIds.some((id) => /PerDay/i.test(id))) {
-      return { error: new AiError('quota', "Today's free allowance for this model is used up.", { provider, status }), blockMs: msUntilPacificMidnight(now), blockWhy: 'daily quota' }
+      const untilReset = msUntilPacificMidnight(now)
+      return { error: new AiError('quota', "Today's free allowance for this model is used up.", { provider, status, retryAfterSec: Math.ceil(untilReset / 1000) }), blockMs: untilReset, blockWhy: 'daily quota' }
     }
-    const retryAfterSec = Math.ceil(info.retrySec ?? result.retryAfterSec ?? 60)
+    const retryAfterSec = Math.max(1, Math.ceil(info.retrySec ?? result.retryAfterSec ?? 60))
     return { error: new AiError('rate-limit', 'Too many requests in the last minute.', { provider, status, retryAfterSec }) }
   }
   if (status >= 500) {
@@ -185,7 +193,8 @@ export function parseGeminiSuccess(body: unknown): unknown {
     throw new AiError('bad-response', 'The answer was empty.', { provider })
   }
   const json = extractJson(text)
-  if (json === undefined) {
+  if (!isRecord(json)) {
+    if (BLOCK_FINISH.has(finish)) throw new AiError('blocked', "Google's safety filter declined this request.", { provider })
     throw new AiError('bad-response', finish === 'MAX_TOKENS' ? 'The answer was cut off before it finished.' : 'The answer was not in the expected format.', { provider })
   }
   return json
@@ -232,26 +241,28 @@ async function availableModels(config: AiProviderSettings, deps: AdapterDeps, si
   }
 }
 
-async function attempt(config: AiProviderSettings, request: AiRequest, model: string, deps: AdapterDeps): Promise<AiReply> {
-  const start = Math.max(0, VARIANTS.indexOf(workingVariant.get(model) ?? 'format'))
+function variantKey(model: string): string {
+  return `ai:variant:gemini:${model}`
+}
+
+/** One model, walking the request shapes from the one that last worked for it. */
+async function attempt(config: AiProviderSettings, request: AiRequest, model: string, deps: AdapterDeps): Promise<AiReply | Failure> {
+  const remembered = await deps.memory.get(variantKey(model)).catch(() => undefined)
+  const start = Math.max(0, GEMINI_VARIANTS.indexOf(remembered as GeminiVariant))
   let last: Failure | undefined
-  for (const variant of VARIANTS.slice(start)) {
+  for (const variant of GEMINI_VARIANTS.slice(start)) {
     const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`
     const result = await requestJson(deps, 'gemini', url, { method: 'POST', headers: headers(config), body: buildGeminiBody(request, variant) }, request.signal)
     if (result.status === 200) {
       const json = parseGeminiSuccess(result.body)
-      workingVariant.set(model, variant)
+      if (variant !== remembered) await deps.memory.set(variantKey(model), variant).catch(() => {})
       return { json, provider: 'gemini', model }
     }
     last = classifyGeminiFailure(result, deps.now())
     if (!last.nextVariant) break
   }
-  const failure = last as Failure
-  if (failure.blockMs) await blockModel(deps, 'gemini', model, failure.blockMs, failure.blockWhy ?? '')
-  throw failure.error
+  return last ?? { error: new AiError('unavailable', 'No Gemini model answered.', { provider: 'gemini' }) }
 }
-
-const STOP_KINDS = new Set(['aborted', 'bad-key', 'needs-verification', 'network', 'blocked'])
 
 export const geminiAdapter: AiAdapter = {
   id: 'gemini',
@@ -265,34 +276,7 @@ export const geminiAdapter: AiAdapter = {
   async run(config, request, deps) {
     const available = await availableModels(config, deps, request.signal)
     const ordered = orderGeminiModels(available, config.model, request.weight)
-    const open: string[] = []
-    for (const model of ordered) {
-      if (!(await isBlocked(deps, 'gemini', model))) open.push(model)
-    }
-    // If everything is marked used-up, still try the list once: the marks may be stale.
-    const models = open.length > 0 ? open : ordered
-    if (models.length === 0) throw new AiError('unavailable', 'This key has no Gemini model that can read images.', { provider: 'gemini' })
-
-    for (let pass = 0; pass < 2; pass++) {
-      let failure: AiError | undefined
-      let soonest = Number.POSITIVE_INFINITY
-      for (const model of models) {
-        try {
-          return await attempt(config, request, model, deps)
-        } catch (error) {
-          const aiError = error instanceof AiError ? error : new AiError('bad-response', 'Something went wrong reading the answer.', { provider: 'gemini' })
-          if (STOP_KINDS.has(aiError.kind)) throw aiError
-          if (aiError.kind === 'rate-limit') soonest = Math.min(soonest, aiError.retryAfterSec ?? 60)
-          failure = worse(failure, aiError)
-        }
-      }
-      // Every model was busy for a moment: one short wait is better than failing.
-      if (pass === 0 && failure?.kind === 'rate-limit' && soonest <= 20) {
-        await sleep((soonest + 1) * 1000, request.signal)
-        continue
-      }
-      throw failure ?? new AiError('unavailable', 'No Gemini model answered.', { provider: 'gemini' })
-    }
-    throw new AiError('unavailable', 'No Gemini model answered.', { provider: 'gemini' })
+    if (ordered.length === 0) throw new AiError('unavailable', 'This key has no Gemini model that can read images.', { provider: 'gemini' })
+    return tryModels(deps, 'gemini', fingerprint(config.apiKey.trim()), ordered, request, (model) => attempt(config, request, model, deps))
   },
 }

@@ -1,0 +1,277 @@
+/* First-run setup: full-screen steps with the action pinned in thumb reach. */
+
+.onboarding {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  background: linear-gradient(180deg, var(--paper-top) 0, var(--paper) 340px) no-repeat;
+}
+
+.onboarding__top {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--tap);
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: calc(var(--safe-top) + var(--s2)) var(--gutter) 0;
+}
+
+.onboarding__top > .iconbtn {
+  margin-left: calc(var(--s3) * -1);
+}
+
+.onboarding__progress {
+  flex: 1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: var(--s1);
+}
+
+.onboarding__seg {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--line-soft);
+  transition: background-color 260ms var(--ease);
+}
+
+.onboarding__seg--done {
+  background: var(--ember);
+}
+
+.onboarding__count {
+  min-width: 3.2em;
+  text-align: right;
+}
+
+.onboarding__body {
+  flex: 1;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: var(--s5) var(--gutter) var(--s6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  animation: onboarding-rise 260ms var(--ease) both;
+}
+
+.onboarding__body--center {
+  justify-content: center;
+}
+
+.onboarding__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  outline: none;
+}
+
+.onboarding__foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: var(--s5) var(--gutter) calc(var(--safe-bottom) + var(--s4));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  background: linear-gradient(180deg, transparent 0, var(--paper) var(--s5));
+}
+
+@keyframes onboarding-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding__body {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------- welcome */
+
+.onboarding__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+}
+
+/* The ring lays its own drawing over itself; the icon in its centre is ordinary content. */
+.onboarding__brand .onboarding__flame {
+  position: static;
+  transform: none;
+  color: var(--ember);
+}
+
+.onboarding-features {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.onboarding-feature {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+}
+
+.onboarding-feature__icon {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.onboarding-feature__title {
+  display: block;
+  font-weight: 660;
+}
+
+.onboarding-feature__text {
+  display: block;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- selectable cards */
+
+.onboarding-choices {
+  display: grid;
+  gap: var(--s2);
+}
+
+.onboarding-choices--row {
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+}
+
+.onboarding-choice {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-width: 0;
+  min-height: 56px;
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  text-align: left;
+  transition: border-color 140ms linear, background-color 140ms linear, transform 180ms var(--ease);
+}
+
+.onboarding-choice:active {
+  transform: scale(0.985);
+}
+
+.onboarding-choice[aria-checked='true'] {
+  border-color: var(--ember);
+  background: color-mix(in srgb, var(--ember) 9%, var(--surface));
+}
+
+.onboarding-choice__mark {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--on-ember);
+  transition: border-color 140ms linear, background-color 140ms linear;
+}
+
+.onboarding-choice[aria-checked='true'] .onboarding-choice__mark {
+  border-color: var(--ember);
+  background: var(--ember);
+}
+
+.onboarding-choice__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.onboarding-choice__title {
+  display: block;
+  font-weight: 640;
+}
+
+.onboarding-choice__desc {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- numbered steps */
+
+.onboarding-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.onboarding-steps__item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  line-height: 1.4;
+}
+
+.onboarding-steps__num {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* The show and remove buttons sit inside the key field's own right padding. */
+.onboarding-keyfield .input__suffix {
+  padding-right: var(--s1);
+}
+
+.onboarding-prose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.onboarding-prose p {
+  margin: 0;
+}

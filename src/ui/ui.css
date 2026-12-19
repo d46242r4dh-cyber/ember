@@ -18,7 +18,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--s5);
-  animation: rise 260ms var(--ease) both;
+  /* No fill mode: once it has played, nothing of the animation stays on the element, so
+     position: fixed children are placed against the screen again. */
+  animation: rise 260ms var(--ease);
 }
 
 .screen--bare .screen__body {

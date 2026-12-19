@@ -1,0 +1,485 @@
+{
+ "about": "Notification sequences and the frames a deframer must produce; expectations from generate.py's reference reassembler.",
+ "cases": [
+  {
+   "name": "gen5_one_frame_20_byte_notifications",
+   "generation": "whoop5",
+   "note": "a record split at the default MTU",
+   "notifications": [
+    "aa01740001003fb12f1280e8030000803bb16a39",
+    "30003d02d603de0300000000000000008d3c0000",
+    "000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e",
+    "0000000100000000004b013101540d0007010c02",
+    "0c20610000000000000000000000000000000000",
+    "000000000000656f1e1f00000000000000000000",
+    "defe98b7"
+   ],
+   "expectedFrames": [
+    "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_large_notifications_next_frame_appended",
+   "generation": "whoop5",
+   "note": "negotiated MTU: the end of one frame and the start of the next share a notification",
+   "notifications": [
+    "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bdaa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedFrames": [
+    "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7",
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+    "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_two_frames_one_notification",
+   "generation": "whoop5",
+   "note": "two frames back to back",
+   "notifications": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bdaa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+    "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_one_byte_at_a_time",
+   "generation": "whoop5",
+   "note": "worst-case chunking",
+   "notifications": [
+    "aa",
+    "01",
+    "1c",
+    "00",
+    "01",
+    "00",
+    "23",
+    "d1",
+    "31",
+    "07",
+    "02",
+    "88",
+    "3b",
+    "b1",
+    "6a",
+    "e7",
+    "03",
+    "3d",
+    "00",
+    "00",
+    "00",
+    "41",
+    "b6",
+    "01",
+    "00",
+    "10",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "7a",
+    "a1",
+    "d3",
+    "bd",
+    "aa",
+    "01",
+    "18",
+    "00",
+    "01",
+    "00",
+    "22",
+    "e1",
+    "28",
+    "02",
+    "86",
+    "3b",
+    "b1",
+    "6a",
+    "ae",
+    "47",
+    "62",
+    "02",
+    "5b",
+    "02",
+    "4b",
+    "02",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "9b",
+    "7b",
+    "88",
+    "a3"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+    "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_leading_garbage",
+   "generation": "whoop5",
+   "note": "bytes before the start byte are dropped",
+   "notifications": [
+    "0011223344aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_zero_padding_between_frames",
+   "generation": "whoop5",
+   "note": "idle zero bytes between frames",
+   "notifications": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd00000000000000aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+    "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_split_inside_header",
+   "generation": "whoop5",
+   "note": "the header itself arrives in two pieces",
+   "notifications": [
+    "aa011c",
+    "00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen5_corrupt_header_then_good",
+   "generation": "whoop5",
+   "note": "a damaged length field must not swallow the next frame",
+   "notifications": [
+    "aa01700001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen5_corrupt_body_then_good",
+   "generation": "whoop5",
+   "note": "a damaged record is not delivered; the next frame is",
+   "notifications": [
+    "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000100000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen5_lost_notification",
+   "generation": "whoop5",
+   "note": "one notification of a record never arrives; later frames still come through",
+   "notifications": [
+    "aa01740001003fb12f1280e8030000803bb16a39",
+    "30003d02d603de0300000000000000008d3c0000",
+    "0000000100000000004b013101540d0007010c02",
+    "0c20610000000000000000000000000000000000",
+    "000000000000656f1e1f00000000000000000000",
+    "defe98b7",
+    "aa011c00010023d1310702883bb16ae7033d0000",
+    "0041b60100100000000000007aa1d3bdaa011800",
+    "010022e12802863bb16aae4762025b024b020000",
+    "000000009b7b88a3"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+    "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen5_frame_inside_garbage",
+   "generation": "whoop5",
+   "note": "stray start bytes around a frame",
+   "notifications": [
+    "aa55aaaa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bdaa"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 2
+  },
+  {
+   "name": "gen5_oversize_length_claim",
+   "generation": "whoop5",
+   "note": "a valid header claiming an impossible length is skipped",
+   "notifications": [
+    "aa01f0ff01002771aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen4_one_frame_20_byte_notifications",
+   "generation": "whoop4",
+   "note": "a record split at the default MTU",
+   "notifications": [
+    "aa6400a12f18058bb70900803bb16ae03c000000",
+    "003e01c8030000000000000000f96dff00000000",
+    "7b14aebe3d0a573e8fc2753f000000460ad7233c",
+    "0ad7a3bc0000803fe5014602a2030c0028002900",
+    "4d00030000000000000000000000000000000000",
+    "76fe74ba"
+   ],
+   "expectedFrames": [
+    "aa6400a12f18058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74ba"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_large_notifications_next_frame_appended",
+   "generation": "whoop4",
+   "note": "negotiated MTU: the end of one frame and the start of the next share a notification",
+   "notifications": [
+    "aa6400a12f18058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74baaa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0aceaa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedFrames": [
+    "aa6400a12f18058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74ba",
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_two_frames_one_notification",
+   "generation": "whoop4",
+   "note": "two frames back to back",
+   "notifications": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0aceaa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_one_byte_at_a_time",
+   "generation": "whoop4",
+   "note": "worst-case chunking",
+   "notifications": [
+    "aa",
+    "1c",
+    "00",
+    "ab",
+    "31",
+    "16",
+    "02",
+    "86",
+    "3b",
+    "b1",
+    "6a",
+    "b0",
+    "21",
+    "4b",
+    "00",
+    "00",
+    "00",
+    "22",
+    "73",
+    "00",
+    "00",
+    "1a",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "01",
+    "6f",
+    "0a",
+    "ce",
+    "aa",
+    "18",
+    "00",
+    "ff",
+    "28",
+    "ad",
+    "84",
+    "3b",
+    "b1",
+    "6a",
+    "f0",
+    "65",
+    "42",
+    "01",
+    "8d",
+    "03",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "00",
+    "17",
+    "d1",
+    "2b",
+    "41"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_leading_garbage",
+   "generation": "whoop4",
+   "note": "bytes before the start byte are dropped",
+   "notifications": [
+    "0011223344aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_zero_padding_between_frames",
+   "generation": "whoop4",
+   "note": "idle zero bytes between frames",
+   "notifications": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace00000000000000aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_split_inside_header",
+   "generation": "whoop4",
+   "note": "the header itself arrives in two pieces",
+   "notifications": [
+    "aa1c00",
+    "ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 0
+  },
+  {
+   "name": "gen4_corrupt_header_then_good",
+   "generation": "whoop4",
+   "note": "a damaged length field must not swallow the next frame",
+   "notifications": [
+    "aa6404a12f18058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74baaa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen4_corrupt_body_then_good",
+   "generation": "whoop4",
+   "note": "a damaged record is not delivered; the next frame is",
+   "notifications": [
+    "aa6400a12f18058bb70900803bb16ae03c000000003e01c8030000000000010000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74baaa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen4_lost_notification",
+   "generation": "whoop4",
+   "note": "one notification of a record never arrives; later frames still come through",
+   "notifications": [
+    "aa6400a12f18058bb70900803bb16ae03c000000",
+    "003e01c8030000000000000000f96dff00000000",
+    "0ad7a3bc0000803fe5014602a2030c0028002900",
+    "4d00030000000000000000000000000000000000",
+    "76fe74ba",
+    "aa1c00ab311602863bb16ab0214b000000227300",
+    "001a000000000000016f0aceaa1800ff28ad843b",
+    "b16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen4_frame_inside_garbage",
+   "generation": "whoop4",
+   "note": "stray start bytes around a frame",
+   "notifications": [
+    "aa55aaaa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0aceaa"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 2
+  },
+  {
+   "name": "gen4_oversize_length_claim",
+   "generation": "whoop4",
+   "note": "a valid header claiming an impossible length is skipped",
+   "notifications": [
+    "aaf0ffe7aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen4_false_header_in_garbage",
+   "generation": "whoop4",
+   "note": "garbage that passes the header check delays, but does not lose, the frames behind it",
+   "notifications": [
+    "aa100057aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0aceaa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedFrames": [
+    "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+    "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41"
+   ],
+   "expectedResyncs": 1
+  },
+  {
+   "name": "gen5_unknown_format_then_good",
+   "generation": "whoop5",
+   "note": "format byte 2 is not decoded; the next format-1 frame is",
+   "notifications": [
+    "aa020800010062210000000000000000aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedFrames": [
+    "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd"
+   ],
+   "expectedResyncs": 1
+  }
+ ]
+}

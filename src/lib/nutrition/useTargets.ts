@@ -2,6 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db'
 import { getSettings } from '../settings'
 import type { Profile } from '../types'
+import { loadMeasuredTdee } from './adaptive'
 import { computeTargets, type Targets } from './targets'
 
 export interface TargetsState {
@@ -12,9 +13,10 @@ export interface TargetsState {
 }
 
 /**
- * Current weight and daily targets for the person, recomputed whenever the
- * profile, weigh-ins or settings change. `undefined` while loading, `null`
- * when there is no profile yet.
+ * Current weight and daily targets for the person; null when there is no
+ * profile yet. With adaptive targets on, the plan uses the expenditure measured
+ * from logged meals and the weight trend (blended with the formula, see
+ * adaptive.ts) as soon as there is enough data.
  */
 export async function loadTargets(now: number = Date.now()): Promise<TargetsState | null> {
   const profile = await db.profile.get('me')
@@ -27,13 +29,9 @@ export async function loadTargets(now: number = Date.now()): Promise<TargetsStat
 }
 
 /**
- * Expenditure measured from intake and weight trend, when there is enough data.
- * Replaced by the adaptive module; until then the formula estimate is used.
+ * Live targets, recomputed whenever the profile, weigh-ins, meals or settings
+ * change. `undefined` while loading, `null` when there is no profile yet.
  */
-async function loadMeasuredTdee(_now: number): Promise<number | null> {
-  return null
-}
-
 export function useTargets(): TargetsState | null | undefined {
   return useLiveQuery(() => loadTargets(), [])
 }

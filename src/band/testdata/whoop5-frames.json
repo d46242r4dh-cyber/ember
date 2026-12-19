@@ -1,0 +1,1285 @@
+{
+ "about": "WHOOP 5.0 / MG frames. \"ember\": built by generate.py from the layouts in PROTOCOL.md; no band data.",
+ "ember": [
+  {
+   "name": "r18_worn",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000defe98b7",
+   "note": "WHOOP 5.0 v18 summary record, worn, asleep, SpO2 byte in the percent range",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 18,
+    "layout": "summary",
+    "index": 1000,
+    "unix": 1790000000,
+    "subsec": 12345,
+    "plausible": true,
+    "hrRaw": 61,
+    "rrRaw": [
+     982,
+     990
+    ],
+    "hr": 61,
+    "rr": [
+     982,
+     990
+    ],
+    "accel": [
+     0.10000000149011612,
+     -0.20000000298023224,
+     0.9700000286102295
+    ],
+    "hasSample": true,
+    "worn": true,
+    "skinTempC": 34.12,
+    "skinTempRaw": 3412,
+    "auxTemp1C": 33.1,
+    "auxTemp2C": 30.5,
+    "spo2Raw": 97,
+    "spo2Candidate": 97,
+    "stepCounter": 4321,
+    "cadence": 110,
+    "activity": 1,
+    "bandState": "sleep",
+    "statusWords": [
+     1792,
+     3073,
+     3074
+    ],
+    "opticalBaseline": [
+     101,
+     111
+    ],
+    "opticalAmplitude": [
+     30,
+     31
+    ],
+    "signalFlags": 0,
+    "hrQualityFlags": 141,
+    "hrAlt": 60,
+    "dynamicAccelG": 0.019999999552965164,
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "r18_off_wrist_baselines",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a39300000000000000000000000000000008d000000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101c7080007010c020c0000000000000000000000000000000000000000000000000000008080000000000000000000003c207111",
+   "note": "off the wrist: heart rate 0, both optical baselines 0, off-wrist bit clear (as in the one real off-wrist record)",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "hrRaw": 0,
+    "hr": 0,
+    "rr": [],
+    "worn": false,
+    "skinTempC": 22.47,
+    "spo2Candidate": null,
+    "bandState": "wake",
+    "opticalBaseline": [
+     0,
+     0
+    ],
+    "opticalAmplitude": [
+     128,
+     128
+    ],
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "r18_off_wrist_bit",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a39300000000000000000000000001000008d000000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000a2f735d2",
+   "note": "off the wrist by the band's own bit only",
+   "expect": {
+    "kind": "history",
+    "hr": 0,
+    "worn": false,
+    "signalFlags": 16,
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "r18_rr_gate",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a393000460396002003b80b0000000000008d450000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000e11260bf",
+   "note": "intervals outside 200..2500 ms are dropped and reported",
+   "expect": {
+    "kind": "history",
+    "hrRaw": 70,
+    "hr": 70,
+    "rrRaw": [
+     150,
+     800,
+     3000
+    ],
+    "rr": [
+     800
+    ],
+    "rejectedFields": [
+     "rr",
+     "rr"
+    ]
+   }
+  },
+  {
+   "name": "r18_rr_count_gate",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a393000460520032a0334033e03000000008d450000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f000000000000000000000a3e2341",
+   "note": "a record claiming more than 4 intervals is given none",
+   "expect": {
+    "kind": "history",
+    "hr": 70,
+    "rrRaw": [],
+    "rr": [],
+    "rejectedFields": [
+     "rrCount"
+    ]
+   }
+  },
+  {
+   "name": "r18_hr_gate",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a393000f0012003000000000000000000008def0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f0000000000000000000036883f82",
+   "note": "heart rate outside 25..230 becomes 0 and its intervals are not kept",
+   "expect": {
+    "kind": "history",
+    "hrRaw": 240,
+    "hr": 0,
+    "rr": [],
+    "hasSample": true,
+    "rejectedFields": [
+     "hr"
+    ]
+   }
+  },
+  {
+   "name": "r18_clock_lost",
+   "hex": "aa01740001003fb12f1280e80300004bd3e4013930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f0000000000000000000023eec2c8",
+   "note": "timestamp from a band whose clock was lost (1971): decoded, but no BandSample",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "unix": 31773515,
+    "plausible": false,
+    "hasSample": false,
+    "hrRaw": 61,
+    "rejectedFields": [
+     "timestamp"
+    ]
+   }
+  },
+  {
+   "name": "r18_bad_gravity",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33c0000c07f000000000000803fe1106e0000000100000000004b013101540d0007010c020c20610000000000000000000000000000000000000000000000656f1e1f00000000000000000000742483ed",
+   "note": "a non-finite gravity component: no acceleration, nothing non-finite escapes",
+   "expect": {
+    "kind": "history",
+    "hr": 61,
+    "accel": null,
+    "hasSample": true,
+    "rejectedFields": [
+     "accel"
+    ]
+   }
+  },
+  {
+   "name": "r18_skin_gate",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b01310170170007010c020c20610000000000000000000000000000000000000000000000656f1e1f0000000000000000000029c026ad",
+   "note": "skin temperature outside 5..45 deg C is not reported",
+   "expect": {
+    "kind": "history",
+    "skinTempRaw": 6000,
+    "skinTempC": null,
+    "rejectedFields": [
+     "skinTemp"
+    ]
+   }
+  },
+  {
+   "name": "r18_spo2_status_code",
+   "hex": "aa01740001003fb12f1280e8030000803bb16a3930003d02d603de0300000000000000008d3c0000000ad7a33ccdcccc3dcdcc4cbeec51783fe1106e0000000100000000004b013101540d0007010c020c20a00000000000000000000000000000000000000000000000656f1e1f00000000000000000000e44c882c",
+   "note": "SpO2 byte holding a status code",
+   "expect": {
+    "kind": "history",
+    "spo2Raw": 160,
+    "spo2Candidate": null
+   }
+  },
+  {
+   "name": "r18_truncated",
+   "hex": "aa014000010031812f1280e8030000803bb16a3930000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000031029191",
+   "note": "version 18 but far too short for the layout",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 18,
+    "why": "length",
+    "length": 60,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "r20_raw_optical",
+   "hex": "aa0154080100b5b32f1481d0070000813bb16a64000000000000190000000000000000000000000000000000000000f0cc0100f1cc0100f2cc0100f3cc0100f4cc0100f5cc0100f6cc0100f7cc0100f8cc0100f9cc0100facc0100fbcc0100fccc0100fdcc0100fecc0100ffcc010000cd010001cd010002cd010003cd010004cd010005cd010006cd010007cd010008cd01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010aaffff0faaffff0eaaffff0daaffff0caaffff0baaffff0aaaffff09aaffff08aaffff07aaffff06aaffff05aaffff04aaffff03aaffff02aaffff01aaffff00aaffffffa9fffffea9fffffda9fffffca9fffffba9fffffaa9fffff9a9fffff8a9ffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001900000000000000000000000000000000000000001cce01001dce01001ece01001fce010020ce010021ce010022ce010023ce010024ce010025ce010026ce010027ce010028ce010029ce01002ace01002bce01002cce01002dce01002ece01002fce010030ce010031ce010032ce010033ce010034ce010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e4a8ffffe3a8ffffe2a8ffffe1a8ffffe0a8ffffdfa8ffffdea8ffffdda8ffffdca8ffffdba8ffffdaa8ffffd9a8ffffd8a8ffffd7a8ffffd6a8ffffd5a8ffffd4a8ffffd3a8ffffd2a8ffffd1a8ffffd0a8ffffcfa8ffffcea8ffffcda8ffffcca8ffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000019000000000000000000000000000000000000000080ce010081ce010082ce010083ce010084ce010085ce010086ce010087ce010088ce010089ce01008ace01008bce01008cce01008dce01008ece01008fce010090ce010091ce010092ce010093ce010094ce010095ce010096ce010097ce010098ce01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080a8ffff7fa8ffff7ea8ffff7da8ffff7ca8ffff7ba8ffff7aa8ffff79a8ffff78a8ffff77a8ffff76a8ffff75a8ffff74a8ffff73a8ffff72a8ffff71a8ffff70a8ffff6fa8ffff6ea8ffff6da8ffff6ca8ffff6ba8ffff6aa8ffff69a8ffff68a8ffff0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ccf684d2",
+   "note": "WHOOP 5.0 v20 raw optical record, blocks 0, 3 and 4 active",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 20,
+    "layout": "raw-optical",
+    "index": 2000,
+    "unix": 1790000001,
+    "hasSample": false,
+    "blockCounts": [
+     25,
+     0,
+     0,
+     25,
+     25
+    ],
+    "block0A5": [
+     118000,
+     118001,
+     118002,
+     118003,
+     118004
+    ],
+    "block0B5": [
+     -22000,
+     -22001,
+     -22002,
+     -22003,
+     -22004
+    ],
+    "block4ALast": 118424,
+    "block4BLast": -22424
+   }
+  },
+  {
+   "name": "r21_motion",
+   "hex": "aa01d40401005c702f1500d1070000823bb16ac800000000640000006400650066006700680069006a006b006c006d006e006f0070007100720073007400750076007700780079007a007b007c007d007e007f0080008100820083008400850086008700880089008a008b008c008d008e008f0090009100920093009400950096009700980099009a009b009c009d009e009f00a000a100a200a300a400a500a600a700a800a900aa00ab00ac00ad00ae00af00b000b100b200b300b400b500b600b700b800b900ba00bb00bc00bd00be00bf00c000c100c200c300c400c500c600c70038ff37ff36ff35ff34ff33ff32ff31ff30ff2fff2eff2dff2cff2bff2aff29ff28ff27ff26ff25ff24ff23ff22ff21ff20ff1fff1eff1dff1cff1bff1aff19ff18ff17ff16ff15ff14ff13ff12ff11ff10ff0fff0eff0dff0cff0bff0aff09ff08ff07ff06ff05ff04ff03ff02ff01ff00fffffefefefdfefcfefbfefafef9fef8fef7fef6fef5fef4fef3fef2fef1fef0feeffeeefeedfeecfeebfeeafee9fee8fee7fee6fee5fee4fee3fee2fee1fee0fedffedefeddfedcfedbfedafed9fed8fed7fed6fed5fe0010ff0ffe0ffd0ffc0ffb0ffa0ff90ff80ff70ff60ff50ff40ff30ff20ff10ff00fef0fee0fed0fec0feb0fea0fe90fe80fe70fe60fe50fe40fe30fe20fe10fe00fdf0fde0fdd0fdc0fdb0fda0fd90fd80fd70fd60fd50fd40fd30fd20fd10fd00fcf0fce0fcd0fcc0fcb0fca0fc90fc80fc70fc60fc50fc40fc30fc20fc10fc00fbf0fbe0fbd0fbc0fbb0fba0fb90fb80fb70fb60fb50fb40fb30fb20fb10fb00faf0fae0fad0fac0fab0faa0fa90fa80fa70fa60fa50fa40fa30fa20fa10fa00f9f0f9e0f9d0f00006400000000000000000090019101920193019401950196019701980199019a019b019c019d019e019f01a001a101a201a301a401a501a601a701a801a901aa01ab01ac01ad01ae01af01b001b101b201b301b401b501b601b701b801b901ba01bb01bc01bd01be01bf01c001c101c201c301c401c501c601c701c801c901ca01cb01cc01cd01ce01cf01d001d101d201d301d401d501d601d701d801d901da01db01dc01dd01de01df01e001e101e201e301e401e501e601e701e801e901ea01eb01ec01ed01ee01ef01f001f101f201f3010cfe0bfe0afe09fe08fe07fe06fe05fe04fe03fe02fe01fe00fefffdfefdfdfdfcfdfbfdfafdf9fdf8fdf7fdf6fdf5fdf4fdf3fdf2fdf1fdf0fdeffdeefdedfdecfdebfdeafde9fde8fde7fde6fde5fde4fde3fde2fde1fde0fddffddefdddfddcfddbfddafdd9fdd8fdd7fdd6fdd5fdd4fdd3fdd2fdd1fdd0fdcffdcefdcdfdccfdcbfdcafdc9fdc8fdc7fdc6fdc5fdc4fdc3fdc2fdc1fdc0fdbffdbefdbdfdbcfdbbfdbafdb9fdb8fdb7fdb6fdb5fdb4fdb3fdb2fdb1fdb0fdaffdaefdadfdacfdabfdaafda9fd580259025a025b025c025d025e025f0260026102620263026402650266026702680269026a026b026c026d026e026f0270027102720273027402750276027702780279027a027b027c027d027e027f0280028102820283028402850286028702880289028a028b028c028d028e028f0290029102920293029402950296029702980299029a029b029c029d029e029f02a002a102a202a302a402a502a602a702a802a902aa02ab02ac02ad02ae02af02b002b102b202b302b402b502b602b702b802b902ba02bb02eb70dd08",
+   "note": "WHOOP 5.0 v21 motion record, 100 samples per axis",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 21,
+    "layout": "motion",
+    "index": 2001,
+    "hasSample": false,
+    "accelCount": 100,
+    "gyroCount": 100,
+    "accelX5": [
+     100,
+     101,
+     102,
+     103,
+     104
+    ],
+    "accelY5": [
+     -200,
+     -201,
+     -202,
+     -203,
+     -204
+    ],
+    "accelZ5": [
+     4096,
+     4095,
+     4094,
+     4093,
+     4092
+    ],
+    "gyroX5": [
+     400,
+     401,
+     402,
+     403,
+     404
+    ],
+    "gyroY5": [
+     -500,
+     -501,
+     -502,
+     -503,
+     -504
+    ],
+    "gyroZ5": [
+     600,
+     601,
+     602,
+     603,
+     604
+    ],
+    "accelXLast": 199,
+    "gyroZLast": 699
+   }
+  },
+  {
+   "name": "r22_research",
+   "hex": "aa01b400010003b12f1600d2070000833bb16a2c0103040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d6ce4b92",
+   "note": "WHOOP 5.0 v22 research record: labelled only",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 22,
+    "layout": "research",
+    "researchTag": 3,
+    "hasSample": false
+   }
+  },
+  {
+   "name": "r26_optical_burst",
+   "hex": "aa015000010035412f1a00d3070000843bb16a90010900c3c5050068faccfa0500fdffff7f00800100010001000100010001000100010001000100010001000100010001000100010001000000000000000000009aaf04f5",
+   "note": "WHOOP 5.0 v26 optical burst: first sample plus 24 differences",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 26,
+    "layout": "optical-burst",
+    "burstCounter": 9,
+    "opticalSamples": [
+     378307,
+     376875,
+     375543,
+     375548,
+     375545,
+     408312,
+     375544,
+     375545,
+     375546,
+     375547,
+     375548,
+     375549,
+     375550,
+     375551,
+     375552,
+     375553,
+     375554,
+     375555,
+     375556,
+     375557,
+     375558,
+     375559,
+     375560,
+     375561,
+     375562
+    ],
+    "hasSample": false
+   }
+  },
+  {
+   "name": "history_v16_unknown",
+   "hex": "aa01740001003fb12f1000c80b0000853bb16a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000783952a1",
+   "note": "no layout is known for this version on WHOOP 5.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 16,
+    "why": "version",
+    "length": 112,
+    "index": 3016,
+    "unix": 1790000005
+   }
+  },
+  {
+   "name": "history_v24_unknown",
+   "hex": "aa01740001003fb12f1800d00b0000853bb16a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000101208b3",
+   "note": "no layout is known for this version on WHOOP 5.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 24,
+    "why": "version",
+    "length": 112,
+    "index": 3024,
+    "unix": 1790000005
+   }
+  },
+  {
+   "name": "history_v25_unknown",
+   "hex": "aa01740001003fb12f1900d10b0000853bb16a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0b3cae0",
+   "note": "no layout is known for this version on WHOOP 5.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 25,
+    "why": "version",
+    "length": 112,
+    "index": 3025,
+    "unix": 1790000005
+   }
+  },
+  {
+   "name": "history_v99_unknown",
+   "hex": "aa01740001003fb12f63001b0c0000853bb16a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000fd82eda5",
+   "note": "no layout is known for this version on WHOOP 5.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 99,
+    "why": "version",
+    "length": 112,
+    "index": 3099,
+    "unix": 1790000005
+   }
+  },
+  {
+   "name": "realtime",
+   "hex": "aa011800010022e12802863bb16aae4762025b024b020000000000009b7b88a3",
+   "note": "live heart-rate packet",
+   "expect": {
+    "kind": "realtime",
+    "unix": 1790000006,
+    "subsec": 18350,
+    "hrRaw": 98,
+    "rrRaw": [
+     603,
+     587
+    ],
+    "hr": 98,
+    "rr": [
+     603,
+     587
+    ],
+    "hasSample": true,
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "event_wrist_on",
+   "hex": "aa0110000100208130050900873bb16a0903000067547e6c",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 9,
+    "eventName": "WRIST_ON",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_wrist_off",
+   "hex": "aa0110000100208130050a00873bb16a0903000064ef4987",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 10,
+    "eventName": "WRIST_OFF",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_charging_on",
+   "hex": "aa0110000100208130050700873bb16a09030000d464b772",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 7,
+    "eventName": "CHARGING_ON",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_charging_off",
+   "hex": "aa0110000100208130050800873bb16a09030000593fbc83",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 8,
+    "eventName": "CHARGING_OFF",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_double_tap",
+   "hex": "aa0110000100208130050e00873bb16a090300001e4fa28e",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 14,
+    "eventName": "DOUBLE_TAP",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_rtc_lost",
+   "hex": "aa0110000100208130050d00873bb16a090300001df49565",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 13,
+    "eventName": "RTC_LOST",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_set_rtc",
+   "hex": "aa0110000100208130051000873bb16a0903000045fec5b7",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 16,
+    "eventName": "SET_RTC",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_realtime_hr_on",
+   "hex": "aa0110000100208130052100873bb16a090300004317f430",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 33,
+    "eventName": "BLE_REALTIME_HR_ON",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_unnamed_200",
+   "hex": "aa011000010020813005c800873bb16a09030000f83103fb",
+   "note": "event with an empty payload",
+   "expect": {
+    "kind": "event",
+    "eventId": 200,
+    "eventName": "EVENT_200",
+    "unix": 1790000007,
+    "subsec": 777,
+    "plausible": true,
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "event_battery",
+   "hex": "aa01240001002eb130050300873bb16a090314000269030000ac0f000000010000000000000000000bbb885a",
+   "note": "battery event: 87.3 %, 4012 mV, charging",
+   "expect": {
+    "kind": "event",
+    "eventId": 3,
+    "eventName": "BATTERY_LEVEL",
+    "payloadLength": 20,
+    "batteryPercent": 87.3,
+    "millivolts": 4012,
+    "charging": true
+   }
+  },
+  {
+   "name": "event_clock_lost",
+   "hex": "aa01100001002081300521004bd3e401090300005372139f",
+   "note": "event stamped by a lost clock",
+   "expect": {
+    "kind": "event",
+    "eventId": 33,
+    "unix": 31773515,
+    "plausible": false
+   }
+  },
+  {
+   "name": "history_start",
+   "hex": "aa012c0001002cd1310701883bb16ae703000000000000000000000000000000000000000000000000000000000000002d3ae646",
+   "note": "HISTORY_START",
+   "expect": {
+    "kind": "metadata",
+    "meta": "start",
+    "unix": 1790000008
+   }
+  },
+  {
+   "name": "history_end",
+   "hex": "aa011c00010023d1310702883bb16ae7033d00000041b60100100000000000007aa1d3bd",
+   "note": "HISTORY_END with the token an acknowledgement must echo",
+   "expect": {
+    "kind": "metadata",
+    "meta": "end",
+    "unix": 1790000008,
+    "subsec": 999,
+    "token": "41b6010010000000",
+    "trimPage": 112193,
+    "wrapWord": 16,
+    "packetCount": 61,
+    "tokenRefused": false
+   }
+  },
+  {
+   "name": "history_end_type56",
+   "hex": "aa011c00010023d1380702883bb16ae7033d00000041b6010010000000000000e3f8fbee",
+   "note": "type 56 is treated as METADATA",
+   "expect": {
+    "kind": "metadata",
+    "meta": "end",
+    "token": "41b6010010000000"
+   }
+  },
+  {
+   "name": "history_end_erase_token",
+   "hex": "aa011c00010023d1310702883bb16ae70300000000fefefefefefefefe0000000e9f7082",
+   "note": "a token made of the erase sentinel must be flagged",
+   "expect": {
+    "kind": "metadata",
+    "meta": "end",
+    "tokenRefused": true
+   }
+  },
+  {
+   "name": "history_end_short",
+   "hex": "aa01100001002081310702000000000000000000ba7997d9",
+   "note": "HISTORY_END without room for a token",
+   "expect": {
+    "kind": "metadata",
+    "meta": "unknown"
+   }
+  },
+  {
+   "name": "history_complete",
+   "hex": "aa011c00010023d1310703883bb16ae703000000000000000000000000000000bba3d97e",
+   "note": "HISTORY_COMPLETE",
+   "expect": {
+    "kind": "metadata",
+    "meta": "complete",
+    "unix": 1790000008
+   }
+  },
+  {
+   "name": "history_complete_short",
+   "hex": "aa01080001002621310703009e05b147",
+   "note": "HISTORY_COMPLETE in its 16-byte form",
+   "expect": {
+    "kind": "metadata",
+    "meta": "complete",
+    "unix": null
+   }
+  },
+  {
+   "name": "metadata_type9",
+   "hex": "aa011c00010023d1310709883bb16ae7030000000000000000000000000000003b4ccae9",
+   "note": "unknown metadata type",
+   "expect": {
+    "kind": "metadata",
+    "meta": "unknown"
+   }
+  },
+  {
+   "name": "reply_clock_11",
+   "hex": "aa011400010021b124930b0901893bb16a004000000000005c14f6ea",
+   "note": "GET_CLOCK (11) reply: u32 seconds, u32 sub-seconds",
+   "expect": {
+    "kind": "response",
+    "cmd": 11,
+    "originSeq": 9,
+    "result": "success",
+    "clockUnix": 1790000009,
+    "clockSubsec": 16384,
+    "clockPlausible": true
+   }
+  },
+  {
+   "name": "reply_clock_11_lost",
+   "hex": "aa011400010021b124930b0901ea9aeb01500d00000000008a02b49f",
+   "note": "GET_CLOCK reply from a band whose clock was lost",
+   "expect": {
+    "kind": "response",
+    "clockUnix": 32217834,
+    "clockPlausible": false
+   }
+  },
+  {
+   "name": "reply_clock_147",
+   "hex": "aa011000010020812493930a0101893bb16a6400ce0629fb",
+   "note": "GET_CLOCK (147) reply: revision, u32 seconds, u16 sub-seconds",
+   "expect": {
+    "kind": "response",
+    "cmd": 147,
+    "originSeq": 10,
+    "clockUnix": 1790000009,
+    "clockSubsec": 100
+   }
+  },
+  {
+   "name": "reply_battery",
+   "hex": "aa0110000100208124931a02012f000000000000f1c132cb",
+   "note": "GET_BATTERY_LEVEL reply: whole percent",
+   "expect": {
+    "kind": "response",
+    "cmd": 26,
+    "originSeq": 2,
+    "result": "success",
+    "batteryPercent": 47,
+    "batteryRaw": 47
+   }
+  },
+  {
+   "name": "reply_battery_failure",
+   "hex": "aa0110000100208124931a0200000000000000001a886d3e",
+   "note": "a failed command decodes no value",
+   "expect": {
+    "kind": "response",
+    "result": "failure",
+    "batteryPercent": null
+   }
+  },
+  {
+   "name": "reply_unsupported",
+   "hex": "aa010c00010027112493070303000000e23a2e8e",
+   "note": "a command this firmware does not have",
+   "expect": {
+    "kind": "response",
+    "cmd": 7,
+    "result": "unsupported"
+   }
+  },
+  {
+   "name": "reply_data_range_pending",
+   "hex": "aa010c000100271124932204020000001215d3d3",
+   "note": "GET_DATA_RANGE first answers PENDING with no body",
+   "expect": {
+    "kind": "response",
+    "cmd": 34,
+    "originSeq": 4,
+    "result": "pending",
+    "pagesBehind": null
+   }
+  },
+  {
+   "name": "reply_data_range",
+   "hex": "aa014c00010032d124932204010180b901005ab7010048b901005ab701001000000000000200da1b00000ee31d0000b7926a64000000f827b16ac8000000f827b16a2c010000443bb16a900100000000cceaa4c8",
+   "note": "GET_DATA_RANGE final 65-byte body",
+   "expect": {
+    "kind": "response",
+    "cmd": 34,
+    "result": "success",
+    "readPage": 112474,
+    "writePage": 112968,
+    "trimPage": 112474,
+    "wrapCount": 16,
+    "capacityPages": 131072,
+    "pagesBehind": 494,
+    "oldestUnix": 1788000000,
+    "newestUnix": 1789999940
+   }
+  },
+  {
+   "name": "reply_data_range_wrapped",
+   "hex": "aa014c00010032d124932204010180b90100b8ff01001e000000b8ff01001000000000000200da1b00000ee31d000000000064000000f827b16ac8000000f827b16a2c010000ffffffff900100000000990d9de5",
+   "note": "write page has wrapped past trim; clock words hold \"no time\" sentinels",
+   "expect": {
+    "kind": "response",
+    "pagesBehind": 102,
+    "oldestUnix": null,
+    "newestUnix": null
+   }
+  },
+  {
+   "name": "reply_hello",
+   "hex": "aa01740001003fb124939101010169030000018a3bb16a004000003541475445535430303100eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeedddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd000000000000000000000000322a01000000000000000101000000002cfd9cc3",
+   "note": "GET_HELLO final reply (made-up serial)",
+   "expect": {
+    "kind": "response",
+    "cmd": 145,
+    "originSeq": 1,
+    "result": "success",
+    "batteryPercent": 87.3,
+    "charging": true,
+    "clockUnix": 1790000010,
+    "clockPlausible": true,
+    "serial": "5AGTEST001",
+    "firmware": "50.42.1.0",
+    "hrBroadcast": true,
+    "wristOn": true
+   }
+  },
+  {
+   "name": "reply_hello_pending",
+   "hex": "aa010c00010027112493910102000000b9fb6d87",
+   "note": "GET_HELLO may first answer PENDING",
+   "expect": {
+    "kind": "response",
+    "cmd": 145,
+    "result": "pending",
+    "serial": null
+   }
+  },
+  {
+   "name": "reply_advertising_name",
+   "hex": "aa011c00010023d124938d0c01011157484f4f50203541475445535430303100155e3a1e",
+   "note": "GET_ADVERTISING_NAME reply in the shape seen on WHOOP 4.0 (assumed for 5.0)",
+   "expect": {
+    "kind": "response",
+    "cmd": 141,
+    "advertisingName": "WHOOP 5AGTEST001"
+   }
+  },
+  {
+   "name": "console",
+   "hex": "aa014400010030b132ac02008b3bb16a33733300013134363535323131393a20424c455f434d443a20436f6d6d616e642053656e6420486973746f726963616c20446174610a000002781829",
+   "note": "console log chunk",
+   "expect": {
+    "kind": "console",
+    "text": "146552119: BLE_CMD: Command Send Historical Data\n"
+   }
+  },
+  {
+   "name": "other_type43",
+   "hex": "aa010c00010027112b01110000000000e37bc3af",
+   "note": "a packet type this module does not decode",
+   "expect": {
+    "kind": "other"
+   }
+  },
+  {
+   "name": "event_too_short",
+   "hex": "aa01080001002621300100008a4dadd0",
+   "note": "an event too short for its fixed fields",
+   "expect": {
+    "kind": "malformed"
+   }
+  }
+ ],
+ "built": [
+  {
+   "hex": "aa0108000001e67123019101363e5c8d",
+   "note": "BUILT: CLIENT_HELLO; reproduces the captured frame byte for byte.",
+   "expect": {
+    "kind": "command",
+    "cmd": 145,
+    "seq": 1
+   }
+  },
+  {
+   "hex": "aa0110000001e0d12300170141b6010010000000667da4fb",
+   "note": "BUILT: history ACK for END token 41b6010010000000; reproduces the hardware-proven frame.",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0114000001e1e1230113012f980000000000000000000098cb83a5",
+   "note": "BUILT: single haptic buzz; reproduces the source golden.",
+   "expect": {
+    "kind": "command",
+    "cmd": 19,
+    "seq": 1
+   }
+  },
+  {
+   "hex": "aa010c000001e74123024402010000008ad7f1d3",
+   "note": "BUILT: RUN_ALARM(68) seq 2; reproduces the source golden.",
+   "expect": {
+    "kind": "command",
+    "cmd": 68,
+    "seq": 2
+   }
+  },
+  {
+   "hex": "aa0108000001e67123041600c7c25288",
+   "note": "BUILT: SEND_HISTORICAL_DATA(22), empty body (goose, OpenStrap).",
+   "expect": {
+    "kind": "command",
+    "cmd": 22,
+    "seq": 4
+   }
+  },
+  {
+   "hex": "aa0108000001e67123041600c7c25288",
+   "note": "BUILT: SEND_HISTORICAL_DATA(22), body 00 (NOOP, whoof). Byte-identical to the empty-body frame because of pad-to-4.",
+   "expect": {
+    "kind": "command",
+    "cmd": 22,
+    "seq": 4
+   }
+  },
+  {
+   "hex": "aa0108000001e67123032200b5273736",
+   "note": "BUILT: GET_DATA_RANGE(34), empty body. Expect PENDING(2) then SUCCESS with a 65-byte body.",
+   "expect": {
+    "kind": "command",
+    "cmd": 34,
+    "seq": 3
+   }
+  },
+  {
+   "hex": "aa0108000001e6712305140072caa6bb",
+   "note": "BUILT: ABORT_HISTORICAL_TRANSMITS(20), empty body (identical to body 00).",
+   "expect": {
+    "kind": "command",
+    "cmd": 20,
+    "seq": 5
+   }
+  },
+  {
+   "hex": "aa0108000001e67123021a0079f16a20",
+   "note": "BUILT: GET_BATTERY_LEVEL(26), empty body (identical to body 00).",
+   "expect": {
+    "kind": "command",
+    "cmd": 26,
+    "seq": 2
+   }
+  },
+  {
+   "hex": "aa0108000001e671230703011caaa6ca",
+   "note": "BUILT: TOGGLE_REALTIME_HR(3) on. Starts type-40 frames at about 1 Hz; turn it off when done.",
+   "expect": {
+    "kind": "command",
+    "cmd": 3,
+    "seq": 7
+   }
+  },
+  {
+   "hex": "aa0108000001e67123080300b7ddfdb6",
+   "note": "BUILT: TOGGLE_REALTIME_HR(3) off.",
+   "expect": {
+    "kind": "command",
+    "cmd": 3,
+    "seq": 8
+   }
+  },
+  {
+   "hex": "aa0110000001e0d123060a9ea0266a000000000057cbf546",
+   "note": "BUILT: SET_CLOCK(10) 8-byte body: u32 unix seconds 1780916382 + u16 subseconds (1/32768 s) 0 + 00 00.",
+   "expect": {
+    "kind": "command",
+    "cmd": 10,
+    "seq": 6
+   }
+  },
+  {
+   "hex": "aa0108000001e67123090b00883de67f",
+   "note": "BUILT: GET_CLOCK(11), empty body. Sources disagree on whether current firmware answers it.",
+   "expect": {
+    "kind": "command",
+    "cmd": 11,
+    "seq": 9
+   }
+  },
+  {
+   "hex": "aa0108000001e671230a930155b33fb3",
+   "note": "BUILT: GET_CLOCK(147) revision 1 (documented for fw 50.42.1.0; no client studied sends it).",
+   "expect": {
+    "kind": "command",
+    "cmd": 147,
+    "seq": 10
+   }
+  },
+  {
+   "hex": "aa0110000001e0d1230b92019ea0266a00000000def8a89a",
+   "note": "BUILT: SET_CLOCK(146) revision 1 + u32 seconds + u16 ticks (documented for fw 50.42.1.0; no client studied sends it).",
+   "expect": {
+    "kind": "command",
+    "cmd": 146,
+    "seq": 11
+   }
+  },
+  {
+   "hex": "aa0108000001e671230c8d0138f0f363",
+   "note": "BUILT: GET_ADVERTISING_NAME(141) revision 1.",
+   "expect": {
+    "kind": "command",
+    "cmd": 141,
+    "seq": 12
+   }
+  },
+  {
+   "hex": "aa0108000001e671230d540159e4cb32",
+   "note": "BUILT: GET_BODY_LOCATION_AND_STATUS(84) revision 1; documented reply body 01 00 ff on_body.",
+   "expect": {
+    "kind": "command",
+    "cmd": 84,
+    "seq": 13
+   }
+  },
+  {
+   "hex": "aa0108000001e671230e010087c34680",
+   "note": "BUILT: LINK_VALID(1), no body.",
+   "expect": {
+    "kind": "command",
+    "cmd": 1,
+    "seq": 14
+   }
+  },
+  {
+   "hex": "aa010c000001e741230f6002b400201c2f373285",
+   "note": "BUILT: ENTER_HIGH_FREQ_SYNC(96): revision 2, period 180 s, duration 7200 s (not needed for a plain history drain).",
+   "expect": {
+    "kind": "command",
+    "cmd": 96,
+    "seq": 15
+   }
+  },
+  {
+   "hex": "aa0108000001e671231061005a2603f3",
+   "note": "BUILT: EXIT_HIGH_FREQ_SYNC(97).",
+   "expect": {
+    "kind": "command",
+    "cmd": 97,
+    "seq": 16
+   }
+  },
+  {
+   "hex": "aa010c000001e7412311430401000000c1948217",
+   "note": "BUILT: GET_ALARM_TIME(67) revision 4, slot 1.",
+   "expect": {
+    "kind": "command",
+    "cmd": 67,
+    "seq": 17
+   }
+  }
+ ],
+ "builtAbout": "Command frames built by the research scripts from documented opcodes and bodies (no capture copied). The first two are byte-identical to frames working clients send to a real WHOOP 5.0.",
+ "leonardseo": [
+  {
+   "name": "synthetic_r18",
+   "hex": "aa01740001003fb12f128007000000803bb16a0000003a020004d403000000000000000000000000000ad7a33c00000000000000000000803fd204000000000000000000004b014901540d0000000000002000000000000000000000000000000000000000000000000000000000000000000000000000007c2b9425",
+   "expect": {
+    "bandState": "sleep",
+    "hrRaw": 58,
+    "version": 18,
+    "type": 47,
+    "index": 7,
+    "rrRaw": [
+     1024,
+     980
+    ],
+    "skinTempC": 34.12,
+    "spo2Candidate": null,
+    "stepCounter": 1234,
+    "auxTemp1C": 33.1,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_r18_cold",
+   "hex": "aa01740001003fb12f128007000000803bb16a0000003a020004d403000000000000000000000000000ad7a33c00000000000000000000803fd204000000000000000000004b01490100000000000000002000000000000000000000000000000000000000000000000000000000000000000000000000006c2e82ed",
+   "expect": {
+    "bandState": "sleep",
+    "hrRaw": 58,
+    "version": 18,
+    "type": 47,
+    "index": 7,
+    "rrRaw": [
+     1024,
+     980
+    ],
+    "skinTempC": null,
+    "spo2Candidate": null,
+    "stepCounter": 1234,
+    "auxTemp1C": 33.1,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_r18_b82_value",
+   "hex": "aa01740001003fb12f128007000000803bb16a0000003a020004d403000000000000000000000000000ad7a33c00000000000000000000803fd204000000000000000000004b014901540d00000000000020610000000000000000000000000000000000000000000000000000000000000000000000000072f150a3",
+   "expect": {
+    "bandState": "sleep",
+    "hrRaw": 58,
+    "version": 18,
+    "type": 47,
+    "index": 7,
+    "rrRaw": [
+     1024,
+     980
+    ],
+    "skinTempC": 34.12,
+    "spo2Candidate": 97,
+    "stepCounter": 1234,
+    "auxTemp1C": 33.1,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_r18_b82_code",
+   "hex": "aa01740001003fb12f128007000000803bb16a0000003a020004d403000000000000000000000000000ad7a33c00000000000000000000803fd204000000000000000000004b014901540d00000000000020a00000000000000000000000000000000000000000000000000000000000000000000000000048434038",
+   "expect": {
+    "bandState": "sleep",
+    "hrRaw": 58,
+    "version": 18,
+    "type": 47,
+    "index": 7,
+    "rrRaw": [
+     1024,
+     980
+    ],
+    "skinTempC": 34.12,
+    "spo2Candidate": null,
+    "stepCounter": 1234,
+    "auxTemp1C": 33.1,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_r21",
+   "hex": "aa01d40401005c702f158007000000803bb16a0000000000050000006400650066006700680000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c800c900ca00cb00cc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002c012d012e012f013001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000050000000000000000009001910192019301940100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f401f501f601f701f80100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000580259025a025b025c0200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a6bf333d",
+   "expect": {
+    "accelX5": [
+     100,
+     101,
+     102,
+     103,
+     104
+    ],
+    "gyroZ5": [
+     600,
+     601,
+     602,
+     603,
+     604
+    ],
+    "version": 21,
+    "type": 47,
+    "index": 7,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_r26",
+   "hex": "aa015000010035412f1a8007000000803bb16a00000900a08601000500fdffff7f008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000654b1c68",
+   "expect": {
+    "burstCounter": 9,
+    "version": 26,
+    "type": 47,
+    "index": 7,
+    "opticalSamples": [
+     100000,
+     100005,
+     100002,
+     132769,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001,
+     100001
+    ],
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_realtime_hr",
+   "hex": "aa011400010021b12800803bb16a00003d02e8034c040000dd324f54",
+   "expect": {
+    "hrRaw": 61,
+    "type": 40,
+    "rrRaw": [
+     1000,
+     1100
+    ],
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_data_range",
+   "hex": "aa014c00010032d12405220401010000000000000000780000006400000000000000000002000000000000000000000000000000000000000000000000000000000000000000fb3bb16a00000000000010266950",
+   "expect": {
+    "cmd": 34,
+    "newestUnix": 1790000123,
+    "pagesBehind": 20,
+    "resultCode": 1
+   }
+  },
+  {
+   "name": "synthetic_data_range_wrap",
+   "hex": "aa014c00010032d1240522040101000000000000000005000000feff010000000000000002000000000000000000000000000000000000000000000000000000000000000000ffffffff0000000000009904b681",
+   "expect": {
+    "cmd": 34,
+    "newestUnix": null,
+    "pagesBehind": 7,
+    "resultCode": 1
+   }
+  },
+  {
+   "name": "synthetic_event_wrist_on",
+   "hex": "aa0110000100208130030901803bb16a00000000ad723be6",
+   "expect": {
+    "eventId": 9,
+    "eventName": "WRIST_ON",
+    "type": 48,
+    "payloadHex": "",
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_ecg_r17",
+   "hex": "aa01e800010011e12b110007000000803bb16a00000308000000000000000000050000007800acfef903fbff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d1903ae8",
+   "expect": {
+    "type": 43,
+    "kind": "other"
+   }
+  },
+  {
+   "name": "synthetic_ecg_r16",
+   "hex": "aa0128060100cde02f100007000000803bb16a00000308000000000000000000060080000040000103ffffc1ffff020000401092000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000030700f9ff2c0100000000000000000000000000000000f9ff0700d4fe00000000000000000000000000000000003663f7d9",
+   "expect": {
+    "type": 47,
+    "version": 16,
+    "unknown": true
+   }
+  },
+  {
+   "name": "synthetic_short_history_complete",
+   "hex": "aa01080001002621310c03007feae44b",
+   "expect": {
+    "metaType": 3,
+    "type": 49,
+    "unix": null
+   }
+  },
+  {
+   "name": "synthetic_battery_event",
+   "hex": "aa01240001002eb130090300803bb16a000014000241020000570f0000000000000000000000000097f7768e",
+   "expect": {
+    "eventId": 3,
+    "eventName": "BATTERY_LEVEL",
+    "millivolts": 3927,
+    "type": 48,
+    "payloadHex": "0241020000570f00000000000000000000000000",
+    "batteryPercent": 57.7,
+    "unix": 1790000000
+   }
+  },
+  {
+   "name": "synthetic_console",
+   "hex": "aa0138000100292132070200803bb16a0000260001424c455f434d443a2053656e642070657273697374656e7420636f6e666967206b65790a0000005fcafa25",
+   "expect": {
+    "type": 50,
+    "text": "BLE_CMD: Send persistent config key\n",
+    "unix": 1790000000
+   }
+  }
+ ],
+ "leonardseoAbout": "Synthetic fixtures from LeonardSEO/wearable5.0 fixtures/golden.json (MIT licence, copyright 2026 LeonardSEO), with that project's expected values: an independent implementation of the same layouts."
+}

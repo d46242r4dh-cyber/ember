@@ -1,0 +1,126 @@
+/*
+ * Barcode scanner. Tokens only: surfaces, the scrim and the ember accent come
+ * from src/styles/tokens.css, so the scanner follows the dark and light themes.
+ */
+
+.scanner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+/* The camera picture: a 4:3 rounded window, matching the 400x300 mask drawn over it. */
+.scanner__view {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* When the camera cannot be used the window is taken out of the layout; the video element stays mounted. */
+.scanner__view--off {
+  display: none;
+}
+
+.scanner__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+/* Dims everything outside the framing guide; the guide itself is the clear rounded cut-out. */
+.scanner__mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--scrim);
+  pointer-events: none;
+}
+
+/* A quiet sign of life across the guide while frames are being read. */
+.scanner__line {
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: var(--radius-pill);
+  background: var(--ember);
+  opacity: 0.85;
+  pointer-events: none;
+  animation: scanner-breathe 1600ms var(--ease) infinite alternate;
+}
+
+@keyframes scanner-breathe {
+  from {
+    opacity: 0.25;
+    transform: scaleX(0.82);
+  }
+  to {
+    opacity: 0.9;
+    transform: scaleX(1);
+  }
+}
+
+.scanner__wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s6);
+  text-align: center;
+  color: var(--ink-2);
+  background: var(--surface-2);
+}
+
+.scanner__wait p {
+  margin: 0;
+  max-width: 28ch;
+}
+
+.scanner__torch {
+  position: absolute;
+  top: var(--s3);
+  right: var(--s3);
+}
+
+.scanner__torch[aria-pressed='true'] {
+  background: var(--ember);
+  color: var(--on-ember);
+}
+
+.scanner__hint {
+  margin: 0;
+  min-height: 1.4em;
+  text-align: center;
+}
+
+.scanner__hint:empty {
+  display: none;
+}
+
+.scanner__manual {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scanner__line {
+    animation: none;
+    transform: none;
+    opacity: 0.7;
+  }
+}

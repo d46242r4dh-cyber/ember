@@ -1,0 +1,154 @@
+/* Layout the kit lacks for the Progress tab and the weigh-in sheet. Tokens only. */
+
+/* ---------------------------------------------------------------- goal card */
+
+.progress-goal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.progress-goal__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.progress-goal__target {
+  font-size: var(--fs-h2);
+  font-weight: 720;
+  font-stretch: 88%;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums lining-nums;
+  margin-top: var(--s1);
+}
+
+.progress-goal__gauge {
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+}
+
+.progress-goal__stats {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+.progress-goal__outlook {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.progress-goal__headline {
+  font-weight: 640;
+  line-height: 1.35;
+}
+
+/* Two buttons side by side; on a narrow phone each takes its own row instead of wrapping its label. */
+.progress-goal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.progress-goal__actions > * {
+  flex: 1 1 136px;
+  white-space: nowrap;
+}
+
+/* Narrow phones: the ring keeps its size, the gap gives way first. */
+@media (max-width: 359px) {
+  .progress-goal__gauge {
+    gap: var(--s3);
+  }
+}
+
+/* ---------------------------------------------------------------- cards with a chart */
+
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.progress-block__caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.progress-note {
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.progress-coach {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+/* ---------------------------------------------------------------- weigh-in sheet */
+
+.progress-weigh {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.progress-weigh__input {
+  min-height: 92px;
+  border-radius: var(--radius-lg);
+}
+
+.progress-weigh__input .input__control {
+  font-size: 3.25rem;
+  font-weight: 720;
+  font-stretch: 84%;
+  letter-spacing: -0.025em;
+  text-align: center;
+  /* Balances the unit on the right so the number sits in the middle. */
+  padding: 0 0 0 calc(var(--s4) + 2.25rem);
+  border-radius: var(--radius-lg);
+}
+
+.progress-weigh__input .input__suffix {
+  width: calc(var(--s4) + 2.25rem);
+  justify-content: flex-start;
+  font-size: var(--fs-lead);
+}
+
+.progress-recent {
+  list-style: none;
+  margin: var(--s1) 0 0;
+  padding: 0;
+}
+
+.progress-recent__item {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 56px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.progress-recent__item:first-child {
+  border-top: 0;
+}
+
+.progress-recent__day {
+  display: block;
+  font-weight: 620;
+}
+
+.progress-recent__value {
+  font-weight: 680;
+  white-space: nowrap;
+}
