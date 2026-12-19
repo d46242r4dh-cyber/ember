@@ -9,26 +9,46 @@ function domError(name: string, message: string): Error {
 describe('detectSupport', () => {
   const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 
-  it('says ok wherever navigator.bluetooth exists, Bluefy on an iPhone included', () => {
+  it('says ok wherever navigator.bluetooth exists, an iPhone with the extension or Bluefy included', () => {
     expect(detectSupport({ bluetooth: {}, userAgent: 'Mozilla/5.0 (Linux; Android 15) Chrome/140.0 Mobile' }, true)).toBe('ok')
     expect(detectSupport({ bluetooth: {}, userAgent: iphone }, true)).toBe('ok')
+    expect(detectSupport({ bluetooth: {}, userAgent: iphone, standalone: true }, true)).toBe('ok')
   })
 
-  it('sends iPhone and iPad browsers without it to Bluefy', () => {
-    expect(detectSupport({ userAgent: iphone }, true)).toBe('ios-needs-bluefy')
-    expect(detectSupport({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15', maxTouchPoints: 5 }, true)).toBe('ios-needs-bluefy')
+  it('sends Safari on an iPhone or iPad without it to the extension', () => {
+    expect(detectSupport({ userAgent: iphone }, true)).toBe('ios-needs-extension')
+    expect(detectSupport({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15', maxTouchPoints: 5 }, true)).toBe('ios-needs-extension')
+  })
+
+  it('knows the Home Screen app, where iOS loads no extensions', () => {
+    // A Home Screen web app drops the Safari token from its user agent.
+    const homeScreen = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'
+    expect(detectSupport({ userAgent: homeScreen, standalone: true }, true)).toBe('ios-home-screen')
+    expect(detectSupport({ userAgent: iphone }, true, true)).toBe('ios-home-screen')
+    expect(detectSupport({ userAgent: iphone, standalone: false }, true, false)).toBe('ios-needs-extension')
+  })
+
+  it('sends other iPhone browsers and pages inside other apps to Safari', () => {
+    const chrome = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0.7339.101 Mobile/15E148 Safari/604.1'
+    const firefox = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15'
+    const edge = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 EdgiOS/140.0.3485.54 Mobile/15E148 Safari/604.1'
+    const inApp = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 350.0'
+    for (const userAgent of [chrome, firefox, edge, inApp]) expect(detectSupport({ userAgent }, true)).toBe('ios-other-browser')
   })
 
   it('tells an insecure page from a browser without Bluetooth', () => {
     const firefox = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0' }
     expect(detectSupport(firefox, true)).toBe('unsupported-browser')
     expect(detectSupport({ userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140.0' }, false)).toBe('insecure-context')
+    expect(detectSupport({ userAgent: iphone }, false)).toBe('insecure-context')
     expect(detectSupport({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/18.0 Safari/605.1.15', maxTouchPoints: 0 }, true)).toBe('unsupported-browser')
     expect(detectSupport(undefined, true)).toBe('unsupported-browser')
   })
 
   it('has a sentence for every hint', () => {
-    expect(supportMessage('ios-needs-bluefy')).toMatch(/Bluefy/)
+    expect(supportMessage('ios-needs-extension')).toMatch(/beacio/)
+    expect(supportMessage('ios-home-screen')).toMatch(/Open Ember in Safari/)
+    expect(supportMessage('ios-other-browser')).toMatch(/only Safari/)
     expect(supportMessage('insecure-context')).toMatch(/https/)
     expect(supportMessage('unsupported-browser')).toMatch(/Chrome or Edge/)
     expect(supportMessage('ok')).toMatch(/can connect/)
@@ -36,6 +56,14 @@ describe('detectSupport', () => {
 })
 
 describe('mapGattError', () => {
+  it('does not mistake the iPhone extension being off for this site for a cancelled chooser', () => {
+    const e = mapGattError(domError('NotFoundError', 'User has not enabled Web Bluetooth for this origin.'), 'choosing a band')
+    expect(e.code).toBe('failed')
+    expect(e.message).toMatch(/not switched on for this site/)
+    expect(e.message).toMatch(/Enable Web Bluetooth/)
+    expect(mapGattError(domError('InvalidStateError', 'User has not enabled Web Bluetooth for this origin.'), 'choosing a band').code).toBe('failed')
+  })
+
   it('recognises a cancelled picker and says why the band may be missing from the list', () => {
     const e = mapGattError(domError('NotFoundError', 'User cancelled the requestDevice() chooser.'), 'choosing a band')
     expect(e.code).toBe('cancelled')

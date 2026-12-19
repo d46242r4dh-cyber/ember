@@ -2,9 +2,11 @@
  * The link to a band: a small Transport interface the client talks to, and its Web Bluetooth
  * implementation. The simulator in sim.ts implements the same interface.
  *
- * Where Web Bluetooth exists: Chrome and Edge on Windows, macOS, Android and ChromeOS, and the
- * Bluefy browser on iPhone and iPad. It does not exist in Safari, in any other iPhone browser,
- * or in the app once it is installed to the iPhone home screen (PROTOCOL.md 6.3).
+ * Where Web Bluetooth exists: Chrome and Edge on Windows, macOS, Android and ChromeOS. Safari on
+ * iPhone and iPad has none of its own: a Safari extension (beacio) adds the standard API to a
+ * normal Safari tab on iOS 18 and later, and the Bluefy browser brings its own. Neither reaches
+ * a page opened from the Home Screen as a web app, a Private Browsing tab, or another iPhone
+ * browser (PROTOCOL.md 6.3).
  */
 import type { BandGeneration } from '@/lib/types'
 import type { WhoopGeneration } from './constants'
@@ -82,30 +84,58 @@ export interface Transport {
 
 // ---------------------------------------------------------------- support detection
 
-export type SupportHint = 'ok' | 'ios-needs-bluefy' | 'unsupported-browser' | 'insecure-context'
+export type SupportHint =
+  | 'ok'
+  /** Safari on an iPhone or iPad without the extension that gives it Bluetooth (not installed, not allowed, or a Private Browsing tab). */
+  | 'ios-needs-extension'
+  /** Opened from the iPhone Home Screen as a web app: iOS loads no Safari extensions there. */
+  | 'ios-home-screen'
+  /** Another browser on an iPhone or iPad (Chrome, Firefox, a page inside another app): only Safari can load the extension. */
+  | 'ios-other-browser'
+  | 'unsupported-browser'
+  | 'insecure-context'
 
 interface NavigatorLike {
   bluetooth?: unknown
   userAgent?: string
   platform?: string
   maxTouchPoints?: number
+  /** iOS only: true when the page was opened from the Home Screen as a web app. */
+  standalone?: boolean
+}
+
+/** True when the page runs as an app opened from the Home Screen and not in a browser tab. */
+function runsStandalone(nav: NavigatorLike | undefined): boolean {
+  if (nav?.standalone === true) return true
+  try {
+    return typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
+  } catch {
+    return false
+  }
+}
+
+/** Safari itself, as opposed to another iPhone browser or a page shown inside another app. */
+function isSafariItself(ua: string): boolean {
+  return /Version\/[\d.]+/.test(ua) && /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|DuckDuckGo|GSA\//.test(ua)
 }
 
 /**
- * Whether this browser can talk to a band, and if not, why. Takes the navigator and the
- * secure-context flag as parameters so it can be tested.
+ * Whether this browser can talk to a band, and if not, why. Takes the navigator, the
+ * secure-context flag and the opened-from-the-Home-Screen flag as parameters so it can be tested.
  */
 export function detectSupport(
   nav: NavigatorLike | undefined = typeof navigator === 'undefined' ? undefined : navigator,
   secure: boolean = typeof isSecureContext === 'undefined' ? true : isSecureContext,
+  standalone: boolean = runsStandalone(nav),
 ): SupportHint {
   if (nav && typeof nav.bluetooth === 'object' && nav.bluetooth !== null) return 'ok'
   const ua = nav?.userAgent ?? ''
   // An iPad on iPadOS 13+ says "Macintosh" and gives itself away by having a touch screen.
   const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && (nav?.maxTouchPoints ?? 0) > 1)
-  if (apple) return 'ios-needs-bluefy'
-  // Web Bluetooth is only exposed to pages served over HTTPS (or localhost).
+  if (apple && standalone) return 'ios-home-screen'
+  // Web Bluetooth, the extension's included, is only exposed to pages served over HTTPS (or localhost).
   if (!secure) return 'insecure-context'
+  if (apple) return isSafariItself(ua) ? 'ios-needs-extension' : 'ios-other-browser'
   return 'unsupported-browser'
 }
 
@@ -114,12 +144,16 @@ export function supportMessage(hint: SupportHint): string {
   switch (hint) {
     case 'ok':
       return 'This browser can connect to a band.'
-    case 'ios-needs-bluefy':
-      return 'Safari on iPhone and iPad cannot use Bluetooth, and neither can Ember when opened from the home screen. Install the free Bluefy browser from the App Store, open Ember in it, and connect from there.'
+    case 'ios-needs-extension':
+      return 'Safari on an iPhone or iPad needs the free beacio extension before it can use Bluetooth. Install it, allow it for Safari in the Settings app, then reload this page. It does not work in a Private Browsing tab.'
+    case 'ios-home-screen':
+      return 'The band cannot be reached from the Home Screen app, because iOS loads no Safari extensions there. Open Ember in Safari and connect from there.'
+    case 'ios-other-browser':
+      return 'On an iPhone or iPad only Safari can reach the band. Open Ember in Safari and connect from there.'
     case 'insecure-context':
       return 'Bluetooth only works when Ember is opened over https. Open the https address of the app and try again.'
     case 'unsupported-browser':
-      return 'This browser has no Bluetooth support. Use Chrome or Edge on a computer or Android phone, or the Bluefy browser on an iPhone.'
+      return 'This browser has no Bluetooth support. Use Chrome or Edge on a computer or an Android phone, or Safari with the free beacio extension on an iPhone.'
   }
 }
 
@@ -127,6 +161,10 @@ export function supportMessage(hint: SupportHint): string {
 
 const TRY_GENERAL =
   'Try this: quit the official WHOOP app completely (it holds the band), hold the band close to this device, switch Bluetooth off and on, then connect again. If it still fails, put the band on its charger for a minute and retry.'
+
+/** The iPhone extension is there, but Bluetooth was not switched on for this site. */
+export const NOT_ENABLED_HERE =
+  "Bluetooth is not switched on for this site yet. In Safari, tap the page menu button in the address bar, choose beacio, then Enable Web Bluetooth. On an iPad, use Manage Extensions in the address bar. Then tap Connect again."
 
 const TRY_BOND =
   'The band refused an encrypted connection. Quit the official WHOOP app, then put the band in pairing mode: tap it firmly and repeatedly on the sensor side until its lights flash blue, and connect again. If this device was paired with the band before, open the Bluetooth settings, choose the band, tap "Forget this device", and retry. Chrome on Windows is known not to pair with this band; an Android phone or a Mac is more likely to work.'
@@ -152,6 +190,11 @@ export function mapGattError(error: unknown, attempting: string): TransportError
   const detail = `${name || 'Error'}: ${text}`.slice(0, 300)
   const lower = text.toLowerCase()
   const lead = `While ${attempting}, `
+  // The iPhone extension is installed but was never switched on for this site. It reports that as a
+  // NotFoundError whose text mentions the user, which would otherwise read as a cancelled chooser.
+  if (/has not enabled web bluetooth/.test(lower)) {
+    return new TransportError('failed', attempting, NOT_ENABLED_HERE, detail)
+  }
   if (name === 'NotFoundError' && /cancel|chooser|user/.test(lower)) {
     return new TransportError('cancelled', attempting, 'No band was chosen. If your band was not in the list, quit the official WHOOP app (it hides the band while it is connected), hold the band close and tap Connect again.', detail)
   }

@@ -93,10 +93,16 @@ Safari has no Bluetooth of its own. The free [beacio](https://apps.apple.com/app
 Safari extension adds it (iOS 18 or later).
 
 1. Install beacio from the App Store.
-2. Settings, Apps, Safari, Extensions, beacio: turn on **Allow Extension**.
-3. Open Ember in a Safari tab (not from a full-screen Home Screen icon), open the page menu in
-   the address bar, choose beacio and allow it for this site. Reload the page.
-4. In Ember: Recover, then the band screen, then **Connect**.
+2. Settings, Apps, Safari, Extensions, beacio: turn on **Allow Extension**, and under
+   Permissions set **Other Websites** to **Allow**.
+3. Open Ember in a normal Safari tab (not from a full-screen Home Screen icon, not in Private
+   Browsing) and reload the page.
+4. In Ember: Recover, then the band screen, then **Connect**. If it says Bluetooth is not
+   switched on for this site, open the page menu in Safari's address bar, choose beacio, then
+   **Enable Web Bluetooth**, and connect again.
+
+The band screen shows these steps itself whenever it finds Safari without the extension, and
+offers **Open in Safari** when Ember was opened from a full-screen Home Screen icon.
 
 Quit the official WHOOP app first; while it is connected to the band, nothing else can be.
 Keep Ember on screen during a download: iOS pauses a web page in the background, and a long

@@ -60,6 +60,8 @@ export interface BandActions {
   reprocess(): Promise<ReprocessResult>
   /** Disconnects and removes the band and its raw frames from this device. Decoded heart-rate history stays. */
   forget(): Promise<void>
+  /** Looks again at whether this browser can reach a band: a Bluetooth extension can be switched on while the page is open. */
+  recheckSupport(): void
 }
 
 export interface BandControllerOptions {
@@ -85,6 +87,8 @@ export class BandController {
   private notice: string | null = null
   private localError: string | null = null
   private started: boolean
+  /** For tests: the support hint given to the constructor, which no later look at the browser replaces. */
+  private readonly fixedSupport: SupportHint | undefined
   /** True while the simulator is connected next to a real band's data: its samples are shown, not stored. */
   private simDry = false
   /** The screen wake lock held while history downloads, where the browser has one. */
@@ -105,6 +109,7 @@ export class BandController {
     this.client = new BandClient({ ...options.clientDeps, ingest, recompute: this.recompute })
     this.pick = options.pick ?? (() => WebBluetoothTransport.request())
     this.started = options.autoStart === false
+    this.fixedSupport = options.support
     const hint = options.support ?? detectSupport()
     this.snapshot = {
       supported: hint === 'ok',
@@ -123,6 +128,14 @@ export class BandController {
     this.client.on('state', () => this.holdScreen())
     // A wake lock ends whenever the page is hidden, so it is asked for again when the page is back.
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => this.holdScreen())
+    // On an iPhone, Bluetooth comes from a Safari extension the person sets up in another app and
+    // then comes back from; a page restored from the back-forward cache keeps its old answer too.
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') this.recheckSupport()
+      })
+    }
+    if (typeof window !== 'undefined') window.addEventListener('pageshow', () => this.recheckSupport())
     this.client.on('state', refresh)
     this.client.on('device', refresh)
     this.client.on('live', refresh)
@@ -141,6 +154,7 @@ export class BandController {
       exportLog: () => exportLog(),
       reprocess: () => reprocessRawChunks({ recompute: this.recompute }),
       forget: () => this.forget(),
+      recheckSupport: () => this.recheckSupport(),
     }
   }
 
@@ -206,6 +220,15 @@ export class BandController {
       // Low Power Mode and some browsers refuse. The download still runs for as long as the screen stays on.
       () => undefined,
     )
+  }
+
+  private recheckSupport(): void {
+    const hint = this.fixedSupport ?? detectSupport()
+    if (hint === this.snapshot.supportHint) return
+    // The sentence that explained why there was no picker no longer describes this browser.
+    if (this.localError === supportMessage(this.snapshot.supportHint)) this.localError = null
+    this.snapshot = { ...this.snapshot, supported: hint === 'ok', supportHint: hint, error: this.client.error ?? this.localError }
+    for (const listener of [...this.listeners]) listener()
   }
 
   private refresh(): void {

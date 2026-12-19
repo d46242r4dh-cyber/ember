@@ -100,12 +100,41 @@ describe('BandController', () => {
     expect(c.getSnapshot().state).toBe('disconnected')
   })
 
+  it('notices that Bluetooth arrived while the page was open', async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const setNavigator = (value: unknown) => Object.defineProperty(globalThis, 'navigator', { value, configurable: true })
+    const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+    try {
+      setNavigator({ userAgent: iphone })
+      // No fixed answer: the controller looks at the browser itself.
+      const c = controller({ support: undefined })
+      let changes = 0
+      c.subscribe(() => {
+        changes += 1
+      })
+      expect(c.getSnapshot()).toMatchObject({ supported: false, supportHint: 'ios-needs-extension' })
+      await c.actions.connect()
+      expect(c.getSnapshot().error).toMatch(/beacio/)
+
+      // The person installs the extension, allows it and comes back to the page.
+      setNavigator({ userAgent: iphone, bluetooth: {} })
+      const before = changes
+      c.actions.recheckSupport()
+      expect(c.getSnapshot()).toMatchObject({ supported: true, supportHint: 'ok', error: null })
+      expect(changes).toBe(before + 1)
+      c.actions.recheckSupport()
+      expect(changes).toBe(before + 1)
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'navigator', original)
+    }
+  })
+
   it('explains why there is no picker where Bluetooth is missing', async () => {
-    const c = controller({ support: 'ios-needs-bluefy' })
-    expect(c.getSnapshot()).toMatchObject({ supported: false, supportHint: 'ios-needs-bluefy' })
+    const c = controller({ support: 'ios-needs-extension' })
+    expect(c.getSnapshot()).toMatchObject({ supported: false, supportHint: 'ios-needs-extension' })
     await c.actions.connect()
     expect(c.getSnapshot().state).toBe('idle')
-    expect(c.getSnapshot().error).toMatch(/Bluefy/)
+    expect(c.getSnapshot().error).toMatch(/beacio/)
   })
 
   it('goes back to idle with a sentence when the picker is cancelled, and to error when it fails', async () => {

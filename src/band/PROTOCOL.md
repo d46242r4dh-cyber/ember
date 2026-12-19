@@ -730,11 +730,22 @@ official app also avoids firmware updates, which arrive through it (6.4).
 
 ### 6.3 iPhone
 
-Safari on iOS has no Web Bluetooth [P]. The person needs a browser app that provides it through
-CoreBluetooth (Bluefy and similar), which also decides whether Ember can be used from the home
-screen there. If such a browser shares the operating system's bond with the official app, the
-band may need no new pairing (6.2); this is the first thing to find out on the owner's phone
-(open question 2).
+Safari on iOS has no Web Bluetooth of its own [P]. Two things provide the standard API there: a
+Safari web extension (beacio) that adds `navigator.bluetooth` to a normal HTTPS Safari tab on
+iOS 18 and later, and browser apps with their own implementation over CoreBluetooth (Bluefy and
+similar) [P: the extension's SDK documentation; nothing here has been tried on the owner's phone].
+
+- The extension does not load in a page opened from the Home Screen as a web app, in a Private
+  Browsing tab, or in another iPhone browser, and it has to be allowed for the site. A site that
+  was not allowed fails the device request with a NotFoundError whose text is "User has not
+  enabled Web Bluetooth for this origin."; `transport.ts` tells these cases apart
+  (`detectSupport`, `mapGattError`) and the Band screen gives the steps for each [P].
+- iOS suspends a page that is in the background. The extension buffers notifications per tab and
+  delivers them in order when the page resumes, so timers must not count the time the page was
+  suspended (`patientTimeout` in `client.ts`), and a history download needs the page open and
+  the screen on (`useBand.ts` holds a screen wake lock while one runs) [P].
+- If the browser shares the operating system's bond with the official app, the band may need no
+  new pairing (6.2); this is the first thing to find out on the owner's phone (open question 2).
 
 ### 6.4 Lapsed membership and firmware
 

@@ -10,7 +10,7 @@
  * sample data". Calls to AI services are answered by canned replies, never sent.
  *
  *   --shots DIR   save a screenshot at each stage
- *   --only NAME   run one part: setup | sample | meal | offline
+ *   --only NAME   run one part: setup | sample | meal | band | offline
  */
 const { chromium } = require('playwright')
 const path = require('node:path')
@@ -48,7 +48,7 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 const refuseAi = (route) =>
   route.fulfill({ status: 400, headers: CORS, contentType: 'application/json', body: JSON.stringify({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } }) })
 
-async function fresh(browser, ai = refuseAi) {
+async function fresh(browser, ai = refuseAi, extra = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -57,6 +57,7 @@ async function fresh(browser, ai = refuseAi) {
     reducedMotion: 'reduce',
     acceptDownloads: true,
     locale: 'en-GB',
+    ...extra,
   })
   const page = await context.newPage()
   current = page
@@ -318,6 +319,59 @@ async function meal(browser) {
   await context.close()
 }
 
+const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
+
+/** The band, played by the simulator built into the app, and what an iPhone without Bluetooth is told. */
+async function band(browser) {
+  const { context, page, problems } = await fresh(browser)
+  await page.goto(BASE, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: 'Look around with sample data' }).click()
+  await page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
+  await go(page, '/recover/band')
+  check('band: the band screen offers a simulated band', await seen(page, /Try with a simulated band/))
+  await checkFits(page, 'band: before connecting')
+  await page.getByRole('button', { name: 'Try with a simulated band' }).click()
+  check('band: the simulated band connects', (await seen(page, /Connected/, 30000)) && /Simulated band/.test(await bodyText(page)))
+  check('band: live heart rate is shown', await seen(page, /HEART RATE, LIVE[\s\S]*\d+\s*bpm/i, 15000))
+  await checkFits(page, 'band: connected')
+  await shot(page, 'band-connected')
+  await page.getByRole('button', { name: 'Trial download' }).click()
+  check('band: a trial download saves a batch and confirms nothing', await seen(page, /The trial download worked\.[\s\S]*Nothing was confirmed to the band/, 60000))
+  await shot(page, 'band-trial')
+  await page.getByRole('button', { name: /^Sync (history|again)$/ }).click()
+  check('band: a download shows progress', await seen(page, /Downloading/, 15000))
+  check('band: the download finishes', await seen(page, /Downloaded .+ Sleep and recovery are updated\.|Already up to date\./, 240000))
+  await checkFits(page, 'band: synced')
+  await shot(page, 'band-synced')
+  await go(page, '/recover')
+  const recover = await bodyText(page)
+  check('band: Recover shows recovery, strain and sleep', /RECOVERY/i.test(recover) && /STRAIN/i.test(recover) && /SLEEP/i.test(recover))
+  await checkFits(page, 'band: /recover')
+  await shot(page, 'band-recover')
+  check('band: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
+  await context.close()
+
+  // An iPhone: Safari without the Bluetooth extension, then the same site opened from the Home Screen.
+  for (const [name, standalone, pattern] of [
+    ['Safari without the extension', false, /Safari needs a free extension[\s\S]*Install beacio[\s\S]*Reload this page/],
+    ['the Home Screen app', true, /Open Ember in Safari to reach your band[\s\S]*Open in Safari[\s\S]*keep separate data/],
+  ]) {
+    const phone = await fresh(browser, refuseAi, { userAgent: IPHONE_SAFARI })
+    await phone.context.addInitScript((isStandalone) => {
+      Object.defineProperty(Navigator.prototype, 'bluetooth', { get: () => undefined, configurable: true })
+      Object.defineProperty(Navigator.prototype, 'standalone', { get: () => isStandalone, configurable: true })
+    }, standalone)
+    await phone.page.goto(BASE, { waitUntil: 'networkidle' })
+    await phone.page.getByRole('button', { name: 'Look around with sample data' }).click()
+    await phone.page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
+    await go(phone.page, '/recover/band')
+    check(`band: ${name} is told what to do`, await seen(phone.page, pattern))
+    await checkFits(phone.page, `band: ${name}`)
+    await shot(phone.page, `band-iphone-${standalone ? 'home' : 'safari'}`)
+    await phone.context.close()
+  }
+}
+
 async function offline(browser) {
   const { context, page } = await fresh(browser)
   await page.goto(BASE, { waitUntil: 'networkidle' })
@@ -338,7 +392,7 @@ async function offline(browser) {
 ;(async () => {
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const browser = await chromium.launch(!LOCAL && proxy ? { proxy: { server: proxy } } : {})
-  const parts = { setup, sample, meal, offline }
+  const parts = { setup, sample, meal, band, offline }
   for (const [name, run] of Object.entries(parts)) {
     if (ONLY && ONLY !== name) continue
     try {
