@@ -3,10 +3,11 @@ import { Activity, Camera, Dumbbell, HeartPulse, House, Keyboard, LineChart, Plu
 import { requestPersistentStorage } from '@/lib/db'
 import { useProfile, useSettings } from '@/lib/settings'
 import type { ThemeChoice } from '@/lib/types'
-import { FeedbackProviders, ListRow, Rows, Sheet, Spinner } from '@/ui'
+import { FeedbackProviders, ListRow, Rows, Sheet, Spinner, useToast } from '@/ui'
 import { ErrorBoundary } from './ErrorBoundary'
 import { CaptureProvider, useCapture, type CaptureRequest } from './capture'
 import { DevScreen } from './Dev'
+import { applyUpdate, startPwa, usePwaStatus } from './pwa'
 import { Link, navigate, useRoute, type Route } from './router'
 
 // ---------------------------------------------------------------- screens
@@ -263,6 +264,30 @@ function Shell() {
   )
 }
 
+/** Says when the app is stored for offline use, and when a new version is waiting. */
+function PwaNotices() {
+  const toast = useToast()
+  const { updateReady, offlineReady } = usePwaStatus()
+
+  useEffect(() => {
+    startPwa()
+  }, [])
+
+  useEffect(() => {
+    if (!updateReady) return
+    toast('A new version of Ember is ready', {
+      duration: 45_000,
+      action: { label: 'Update', onClick: () => void applyUpdate() },
+    })
+  }, [updateReady, toast])
+
+  useEffect(() => {
+    if (offlineReady) toast('Ember is stored on this device and works offline')
+  }, [offlineReady, toast])
+
+  return null
+}
+
 function Splash() {
   return (
     <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center' }}>
@@ -288,6 +313,7 @@ export function App() {
 
   return (
     <FeedbackProviders>
+      <PwaNotices />
       <CaptureProvider>
         {dev ? (
           <DevScreen name={route.parts[1]} />
