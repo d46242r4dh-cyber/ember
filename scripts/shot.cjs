@@ -5,9 +5,12 @@
  *   node scripts/shot.cjs --url 'http://127.0.0.1:5173/#/today' --out /tmp/today.png
  *
  * Options
- *   --dark            emulate dark mode
+ *   --dark            emulate a phone set to dark mode (the app itself is dark by default;
+ *                     for the light theme use --eval "document.documentElement.setAttribute('data-theme','light')")
  *   --full            capture the whole scrolling page instead of one screen
  *   --seed            load the demo data set first (opens #/dev/seed, then the url)
+ *   --bare            start with a profile and no other data (empty states); every run starts
+ *                     from an empty database, so one of --seed or --bare is needed to get past setup
  *   --width N         viewport width  (default 390)
  *   --height N        viewport height (default 844)
  *   --scale N         device scale factor (default 2)
@@ -26,7 +29,7 @@ function parseArgs(argv) {
     const key = argv[i]
     if (!key.startsWith('--')) continue
     const name = key.slice(2)
-    if (['dark', 'full', 'seed'].includes(name)) args[name] = true
+    if (['dark', 'full', 'seed', 'bare'].includes(name)) args[name] = true
     else if (name === 'click') args.click.push(argv[++i])
     else args[name] = argv[++i]
   }
@@ -36,7 +39,7 @@ function parseArgs(argv) {
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (!args.url || !args.out) {
-    console.error("usage: node scripts/shot.cjs --url <url> --out <file.png> [--dark] [--full] [--seed] [--click 'text'] [--eval 'js']")
+    console.error("usage: node scripts/shot.cjs --url <url> --out <file.png> [--full] [--seed | --bare] [--click 'text'] [--eval 'js']")
     process.exit(2)
   }
   const browser = await chromium.launch()
@@ -57,12 +60,12 @@ async function main() {
   page.on('requestfailed', (req) => problems.push(`request failed: ${req.url()} ${req.failure()?.errorText ?? ''}`))
 
   const origin = new URL(args.url).origin
-  if (args.seed) {
-    await page.goto(`${origin}/#/dev/seed`, { waitUntil: 'networkidle' })
+  if (args.seed || args.bare) {
+    await page.goto(`${origin}/#/dev/${args.bare ? 'bare' : 'seed'}`, { waitUntil: 'networkidle' })
     await page.waitForFunction(() => document.body.dataset.seeded === 'done', null, { timeout: 30000 })
   }
   await page.goto(args.url, { waitUntil: 'networkidle' })
-  if (args.seed) await page.reload({ waitUntil: 'networkidle' })
+  if (args.seed || args.bare) await page.reload({ waitUntil: 'networkidle' })
   await page.evaluate(() => document.fonts.ready)
   for (const text of args.click) {
     const target = text.startsWith('css:') ? page.locator(text.slice(4)).first() : page.getByText(text, { exact: false }).first()

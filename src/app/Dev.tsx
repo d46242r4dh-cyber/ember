@@ -18,11 +18,14 @@ function demoName(path: string): string {
 
 let seeding: Promise<void> | null = null
 
-/** #/dev/seed replaces everything with the sample data set; #/dev/clear empties the database. */
-function DataTask({ task }: { task: 'seed' | 'clear' }) {
+/**
+ * #/dev/seed replaces everything with the sample data set, #/dev/bare leaves
+ * only a profile (for empty states), #/dev/clear empties the database.
+ */
+function DataTask({ task }: { task: 'seed' | 'bare' | 'clear' }) {
   const [done, setDone] = useState(false)
   useEffect(() => {
-    seeding ??= clearAllData().then(() => (task === 'seed' ? seedDemoData() : undefined))
+    seeding ??= clearAllData().then(() => (task === 'clear' ? undefined : seedDemoData({ profileOnly: task === 'bare' })))
     void seeding.then(() => {
       document.body.dataset.seeded = 'done'
       setDone(true)
@@ -30,13 +33,13 @@ function DataTask({ task }: { task: 'seed' | 'clear' }) {
   }, [task])
   return (
     <Screen title="Sample data" bare>
-      <EmptyState title={done ? 'Done' : 'Working'}>{task === 'seed' ? 'Six weeks of sample data.' : 'All data erased.'}</EmptyState>
+      <EmptyState title={done ? 'Done' : 'Working'}>{task === 'seed' ? 'Six weeks of sample data.' : task === 'bare' ? 'A profile and nothing else.' : 'All data erased.'}</EmptyState>
     </Screen>
   )
 }
 
 export function DevScreen({ name }: { name: string | undefined }) {
-  if (name === 'seed' || name === 'clear') return <DataTask task={name} />
+  if (name === 'seed' || name === 'bare' || name === 'clear') return <DataTask task={name} />
   return <DemoScreen name={name} />
 }
 

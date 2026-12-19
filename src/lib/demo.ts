@@ -249,10 +249,12 @@ export interface DemoOptions {
   now?: number
   /** Days of history to create. */
   days?: number
+  /** Create only the profile, so screens can be seen in their empty states. */
+  profileOnly?: boolean
 }
 
 /** Fill the database with the sample data set. Existing records with the same ids are replaced. */
-export async function seedDemoData({ now = Date.now(), days = 42 }: DemoOptions = {}): Promise<void> {
+export async function seedDemoData({ now = Date.now(), days = 42, profileOnly = false }: DemoOptions = {}): Promise<void> {
   const r = rng(20261218)
   const today = todayISO(now)
   const first = addDays(today, -(days - 1))
@@ -272,6 +274,11 @@ export async function seedDemoData({ now = Date.now(), days = 42 }: DemoOptions 
     weeklyRateKg: 0.5,
     createdAt,
     updatedAt: createdAt,
+  }
+
+  if (profileOnly) {
+    await db.profile.put({ ...profile, createdAt: now, updatedAt: now })
+    return
   }
 
   const weights: WeightEntry[] = []
