@@ -1,0 +1,1061 @@
+{
+ "about": "WHOOP 4.0 frames. \"ember\": built by generate.py from the layouts in PROTOCOL.md; no band data.",
+ "ember": [
+  {
+   "name": "v12_summary",
+   "hex": "aa5c00f02f0c058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000b8d9de96",
+   "note": "WHOOP 4.0 v12 summary record",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 12,
+    "layout": "summary",
+    "index": 636811,
+    "unix": 1790000000,
+    "subsec": 15584,
+    "hrRaw": 62,
+    "rrRaw": [
+     968
+    ],
+    "hr": 62,
+    "rr": [
+     968
+    ],
+    "hasSample": true,
+    "accel": [
+     -0.3400000035762787,
+     0.20999999344348907,
+     0.9599999785423279
+    ],
+    "worn": true,
+    "ppgGreen": 28153,
+    "ppgRedIr": 255,
+    "skinContact": 70,
+    "gravity2": [
+     0.009999999776482582,
+     -0.019999999552965164,
+     1.0
+    ],
+    "spo2Red": 485,
+    "spo2Ir": 582,
+    "skinTempRaw": 930,
+    "skinTempC": null,
+    "ambient": 12,
+    "ledDrive": [
+     40,
+     41
+    ],
+    "respRaw": 77,
+    "signalQuality": 3,
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "v24_summary",
+   "hex": "aa6400a12f18058bb70900803bb16ae03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000076fe74ba",
+   "note": "WHOOP 4.0 v24 summary record",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 24,
+    "layout": "summary",
+    "index": 636811,
+    "unix": 1790000000,
+    "subsec": 15584,
+    "hrRaw": 62,
+    "rrRaw": [
+     968
+    ],
+    "hr": 62,
+    "rr": [
+     968
+    ],
+    "hasSample": true,
+    "accel": [
+     -0.3400000035762787,
+     0.20999999344348907,
+     0.9599999785423279
+    ],
+    "worn": true,
+    "ppgGreen": 28153,
+    "ppgRedIr": 255,
+    "skinContact": 70,
+    "gravity2": [
+     0.009999999776482582,
+     -0.019999999552965164,
+     1.0
+    ],
+    "spo2Red": 485,
+    "spo2Ir": 582,
+    "skinTempRaw": 930,
+    "skinTempC": null,
+    "ambient": 12,
+    "ledDrive": [
+     40,
+     41
+    ],
+    "respRaw": 77,
+    "signalQuality": 3,
+    "rejectedFields": []
+   }
+  },
+  {
+   "name": "v24_off_wrist",
+   "hex": "aa6400a12f18058bb70900803bb16ae03c00000000000000000000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000000ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d0003000000000000000000000000000000000071f9ee5a",
+   "note": "off the wrist",
+   "expect": {
+    "kind": "history",
+    "hr": 0,
+    "rr": [],
+    "worn": false,
+    "skinContact": 0
+   }
+  },
+  {
+   "name": "v24_clock_lost",
+   "hex": "aa6400a12f18058bb709004bd3e401e03c000000003e01c8030000000000000000f96dff000000007b14aebe3d0a573e8fc2753f000000460ad7233c0ad7a3bc0000803fe5014602a2030c00280029004d00030000000000000000000000000000000000c6f08325",
+   "note": "record stamped by a lost clock",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "plausible": false,
+    "hasSample": false,
+    "rejectedFields": [
+     "timestamp"
+    ]
+   }
+  },
+  {
+   "name": "v10_motion",
+   "hex": "aa8407f72f0a297020d700813bb16ab860000000003e01450300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800080108000801080008010800fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fc00fccc0ccd0cce0ccf0cd00cd10cd20cd30cd40cd50cd60cd70cd80cd90cda0cdb0cdc0cdd0cde0cdf0ce00ce10ce20ce30ce40ce50ce60ce70ce80ce90cea0ceb0cec0ced0cee0cef0cf00cf10cf20cf30cf40cf50cf60cf70cf80cf90cfa0cfb0cfc0cfd0cfe0cff0c000d010d020d030d040d050d060d070d080d090d0a0d0b0d0c0d0d0d0e0d0f0d100d110d120d130d140d150d160d170d180d190d1a0d1b0d1c0d1d0d1e0d1f0d200d210d220d230d240d250d260d270d280d290d2a0d2b0d2c0d2d0d2e0d2f0d0000000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003b003c003d003e003f0040004100420043004400450046004700480049004a004b004c004d004e004f0050005100520053005400550056005700580059005a005b005c005d005e005f0060006100620063006400650066006700680069006a006b006c006d00ecffebffeaffe9ffe8ffe7ffe6ffe5ffe4ffe3ffe2ffe1ffe0ffdfffdeffddffdcffdbffdaffd9ffd8ffd7ffd6ffd5ffd4ffd3ffd2ffd1ffd0ffcfffceffcdffccffcbffcaffc9ffc8ffc7ffc6ffc5ffc4ffc3ffc2ffc1ffc0ffbfffbeffbdffbcffbbffbaffb9ffb8ffb7ffb6ffb5ffb4ffb3ffb2ffb1ffb0ffafffaeffadffacffabffaaffa9ffa8ffa7ffa6ffa5ffa4ffa3ffa2ffa1ffa0ff9fff9eff9dff9cff9bff9aff99ff98ff97ff96ff95ff94ff93ff92ff91ff90ff8fff8eff8dff8cff8bff8aff89ff1e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003b003c003d003e003f0040004100420043004400450046004700480049004a004b004c004d004e004f0050005100520053005400550056005700580059005a005b005c005d005e005f0060006100620063006400650066006700680069006a006b006c006d006e006f0070007100720073007400750076007700780079007a007b007c007d007e007f008000810000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004016a7af",
+   "note": "WHOOP 4.0 v10 record with 100 Hz motion; acceleration = mean of the 100 samples / 4096",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 10,
+    "layout": "motion",
+    "index": 14098544,
+    "hrRaw": 62,
+    "hr": 62,
+    "rr": [
+     837
+    ],
+    "hasSample": true,
+    "accel": [
+     0.5001220703125,
+     -0.25,
+     0.8118896484375
+    ],
+    "accelCount": 100,
+    "gyroCount": 100,
+    "accelX5": [
+     2048,
+     2049,
+     2048,
+     2049,
+     2048
+    ],
+    "accelZ5": [
+     3276,
+     3277,
+     3278,
+     3279,
+     3280
+    ],
+    "gyroX5": [
+     10,
+     11,
+     12,
+     13,
+     14
+    ],
+    "gyroZ5": [
+     30,
+     31,
+     32,
+     33,
+     34
+    ],
+    "gyroZLast": 129
+   }
+  },
+  {
+   "name": "v25_optical_burst",
+   "hex": "aa50000c2f190000680000823bb16a2043000090d003000a00ecff1e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000029422ba7",
+   "note": "WHOOP 4.0 v25 optical burst: no heart rate",
+   "expect": {
+    "kind": "history",
+    "unknown": false,
+    "version": 25,
+    "layout": "optical-burst",
+    "hasSample": false,
+    "opticalSamples": [
+     250000,
+     250010,
+     249990,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020,
+     250020
+    ],
+    "burstCounter": null
+   }
+  },
+  {
+   "name": "v7_unknown",
+   "hex": "aa5c00f02f0700fb010000833bb16a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a93e6dc2",
+   "note": "no committed layout for this version on WHOOP 4.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 7,
+    "why": "version",
+    "length": 88
+   }
+  },
+  {
+   "name": "v9_unknown",
+   "hex": "aa5c00f02f0900fd010000833bb16a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000072803bce",
+   "note": "no committed layout for this version on WHOOP 4.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 9,
+    "why": "version",
+    "length": 88
+   }
+  },
+  {
+   "name": "v18_unknown",
+   "hex": "aa5c00f02f120006020000833bb16a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000069950ca3",
+   "note": "no committed layout for this version on WHOOP 4.0: must not throw",
+   "expect": {
+    "kind": "history",
+    "unknown": true,
+    "version": 18,
+    "why": "version",
+    "length": 88
+   }
+  },
+  {
+   "name": "realtime",
+   "hex": "aa1800ff28ad843bb16af06542018d03000000000000000017d12b41",
+   "note": "live heart-rate packet",
+   "expect": {
+    "kind": "realtime",
+    "unix": 1790000004,
+    "subsec": 26096,
+    "hrRaw": 66,
+    "rrRaw": [
+     909
+    ],
+    "hr": 66,
+    "rr": [
+     909
+    ],
+    "hasSample": true
+   }
+  },
+  {
+   "name": "event_battery",
+   "hex": "aa2400fa30b00300853bb16a901f140002e9000000e90e000001000000000000000000002ac89cc1",
+   "note": "battery event",
+   "expect": {
+    "kind": "event",
+    "eventId": 3,
+    "eventName": "BATTERY_LEVEL",
+    "unix": 1790000005,
+    "subsec": 8080,
+    "payloadLength": 20,
+    "batteryPercent": 23.3,
+    "millivolts": 3817,
+    "charging": false
+   }
+  },
+  {
+   "name": "event_wrist_on",
+   "hex": "aa100057307e0900853bb16a685d00007115e016",
+   "note": "wrist on",
+   "expect": {
+    "kind": "event",
+    "eventId": 9,
+    "eventName": "WRIST_ON",
+    "payloadLength": 0
+   }
+  },
+  {
+   "name": "history_end",
+   "hex": "aa1c00ab311602863bb16ab0214b000000227300001a000000000000016f0ace",
+   "note": "HISTORY_END",
+   "expect": {
+    "kind": "metadata",
+    "meta": "end",
+    "unix": 1790000006,
+    "token": "227300001a000000",
+    "trimPage": 29474,
+    "wrapWord": 26,
+    "packetCount": 75,
+    "tokenRefused": false
+   }
+  },
+  {
+   "name": "history_start",
+   "hex": "aa2c0052311501863bb16a640000000000000000000000000000000000000000000000000000000000000000a8eac36a",
+   "note": "HISTORY_START",
+   "expect": {
+    "kind": "metadata",
+    "meta": "start"
+   }
+  },
+  {
+   "name": "history_complete",
+   "hex": "aa1c00ab311703863bb16a6400000000000000000000000000000000d90dba6c",
+   "note": "HISTORY_COMPLETE",
+   "expect": {
+    "kind": "metadata",
+    "meta": "complete"
+   }
+  },
+  {
+   "name": "reply_clock",
+   "hex": "aa140003247d0b0101873bb16a500d00000000001fb15a93",
+   "note": "GET_CLOCK reply",
+   "expect": {
+    "kind": "response",
+    "cmd": 11,
+    "originSeq": 1,
+    "result": "success",
+    "clockUnix": 1790000007,
+    "clockSubsec": 3408,
+    "clockPlausible": true
+   }
+  },
+  {
+   "name": "reply_battery",
+   "hex": "aa0c00fc247d1a0201ba0200920e6f0f",
+   "note": "GET_BATTERY_LEVEL reply: tenths of a percent",
+   "expect": {
+    "kind": "response",
+    "cmd": 26,
+    "batteryPercent": 69.8,
+    "batteryRaw": 698
+   }
+  },
+  {
+   "name": "reply_hello",
+   "hex": "aa8c004a247d230a0104ba02000000883bb16aa0680000344354455354303031006666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666660000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000500a4700",
+   "note": "GET_HELLO_HARVARD reply (made-up serial)",
+   "expect": {
+    "kind": "response",
+    "cmd": 35,
+    "originSeq": 10,
+    "batteryPercent": 69.8,
+    "charging": false,
+    "clockUnix": 1790000008,
+    "serial": "4CTEST001",
+    "firmware": null,
+    "hrBroadcast": null
+   }
+  },
+  {
+   "name": "reply_version",
+   "hex": "aa540058247d070a010129000000100000000600000000000000110000000200000002000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007f4de88a",
+   "note": "REPORT_VERSION_INFO reply",
+   "expect": {
+    "kind": "response",
+    "cmd": 7,
+    "harvard": "41.16.6.0",
+    "boylston": "17.2.2.0"
+   }
+  },
+  {
+   "name": "reply_advertising_name",
+   "hex": "aa1c00ab247d4c0101011057484f4f502034435445535430303100004313fb78",
+   "note": "GET_ADVERTISING_NAME_HARVARD reply",
+   "expect": {
+    "kind": "response",
+    "cmd": 76,
+    "advertisingName": "WHOOP 4CTEST001"
+   }
+  }
+ ],
+ "built": [
+  {
+   "hex": "aa0800a8230001008deed88a",
+   "note": "LINK_VALID keep-alive, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 1,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a82300030199bce9cf",
+   "note": "TOGGLE_REALTIME_HR on",
+   "expect": {
+    "kind": "command",
+    "cmd": 3,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230003000f8ceeb8",
+   "note": "TOGGLE_REALTIME_HR off",
+   "expect": {
+    "kind": "command",
+    "cmd": 3,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230007000b4982dc",
+   "note": "REPORT_VERSION_INFO, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 7,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa10005723000a00f153650000000000b9269d7a",
+   "note": "SET_CLOCK unix 1700000000: body = u32 LE + 5 zero bytes (inner 12). Wire-identical to the 8-byte [sec][subsec=0] body after pad-to-4",
+   "expect": {
+    "kind": "command",
+    "cmd": 10,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa10005723000a00f153650040000000847e89e1",
+   "note": "SET_CLOCK variant (OpenStrap): [u32 sec 1700000000][u16 subsec 16384 = 0.5 s][00 00], padded to inner 12",
+   "expect": {
+    "kind": "command",
+    "cmd": 10,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0c00fc23000a00f1536501e5d7ed8c",
+   "note": "SET_CLOCK variant (whoop4-ble): [u32 sec 1700000000][01] (inner 8)",
+   "expect": {
+    "kind": "command",
+    "cmd": 10,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823000b0007063770",
+   "note": "GET_CLOCK, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 11,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823000e01d4c2477a",
+   "note": "TOGGLE_GENERIC_HR_PROFILE on (enables standard 0x2A37 broadcast; persists on the strap)",
+   "expect": {
+    "kind": "command",
+    "cmd": 14,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823000e0042f2400d",
+   "note": "TOGGLE_GENERIC_HR_PROFILE off",
+   "expect": {
+    "kind": "command",
+    "cmd": 14,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a82300140099086dbd",
+   "note": "ABORT_HISTORICAL_TRANSMITS (empty body padded = 00)",
+   "expect": {
+    "kind": "command",
+    "cmd": 20,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230016001b6a5b8f",
+   "note": "SEND_HISTORICAL_DATA, payload 00 (an EMPTY unpadded payload is ignored by the strap)",
+   "expect": {
+    "kind": "command",
+    "cmd": 22,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa10005723001701c7b60000100000009e22aca5",
+   "note": "HISTORICAL_DATA_RESULT ok: 01 + token c7b6000010000000 echoed verbatim from HISTORY_END openwhoop whoop_data.rs:2364",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa10005723051701227300001a00000091f553ee",
+   "note": "HISTORICAL_DATA_RESULT ok, seq 5: 01 + token 227300001a000000 echoed from HISTORY_END whoop4-ble SAMPLE_SESSION.md:101",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 5
+   }
+  },
+  {
+   "hex": "aa10005723001701227300000000000028eea0a0",
+   "note": "HISTORICAL_DATA_RESULT whoomp-style variant: 01 + trim u32 + 00000000 (second word NOT echoed) for the same HISTORY_END",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa100057230017012e47010004000000d43e1def",
+   "note": "HISTORICAL_DATA_RESULT ok: 01 + token 2e47010004000000 echoed from blog HISTORY_END (README.md:404)",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230017005a5b4096",
+   "note": "HISTORICAL_DATA_RESULT failure form: payload 00 (openwhoop history_end_failure / OpenStrap gen4 fail)",
+   "expect": {
+    "kind": "command",
+    "cmd": 23,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823001a001725ee23",
+   "note": "GET_BATTERY_LEVEL, payload 00 (noop uses this as the first with-response 'bond' write)",
+   "expect": {
+    "kind": "command",
+    "cmd": 26,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823001d00d0b3af6c",
+   "note": "REBOOT_STRAP (interrupts everything; strap re-advertises after boot). Send only on explicit user action",
+   "expect": {
+    "kind": "command",
+    "cmd": 29,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823002200ec997134",
+   "note": "GET_DATA_RANGE, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 34,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823002300ada86a2d",
+   "note": "GET_HELLO_HARVARD, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 35,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823003f00f0f51dcb",
+   "note": "SEND_R10_R11_REALTIME off: stops the persistent type-43 raw flood (safe; noop sends it on every connect)",
+   "expect": {
+    "kind": "command",
+    "cmd": 63,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa1000572300420100f1536500000000b0bf8f80",
+   "note": "SET_ALARM_TIME rev-1 form: 01 + u32 unix 1700000000 + u16 subsec 0 + u16 mode 0 (same shape as official-app captures)",
+   "expect": {
+    "kind": "command",
+    "cmd": 66,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230043019cf3903f",
+   "note": "GET_ALARM_TIME, payload 01 (OpenStrap HCI-snoop form)",
+   "expect": {
+    "kind": "command",
+    "cmd": 67,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230043000ac39748",
+   "note": "GET_ALARM_TIME variant, payload 00 (openwhoop)",
+   "expect": {
+    "kind": "command",
+    "cmd": 67,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230044015b65d170",
+   "note": "RUN_ALARM, payload 01 (OpenStrap / noop)",
+   "expect": {
+    "kind": "command",
+    "cmd": 68,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823004400cd55d607",
+   "note": "RUN_ALARM variant, payload 00 (whoomp / openwhoop)",
+   "expect": {
+    "kind": "command",
+    "cmd": 68,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230045011a54ca69",
+   "note": "DISABLE_ALARM, payload 01 (official-app capture form)",
+   "expect": {
+    "kind": "command",
+    "cmd": 69,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823004c00c5df0fcf",
+   "note": "GET_ADVERTISING_NAME_HARVARD (strap name), payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 76,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa1800ff23004d010a57484f4f5020544553540000000000949dc3c3",
+   "note": "SET_ADVERTISING_NAME_HARVARD 'WHOOP TEST' in the OpenStrap research form 01 + len + ascii + u32 0 (UNVERIFIED on hardware; renames the strap)",
+   "expect": {
+    "kind": "command",
+    "cmd": 77,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0c00fc23004f020000000005511596",
+   "note": "RUN_HAPTICS_PATTERN pattern 2, loops 0 (OpenStrap cmdBuzz form)",
+   "expect": {
+    "kind": "command",
+    "cmd": 79,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0c00fc23004f0203000000ebfea084",
+   "note": "RUN_HAPTICS_PATTERN pattern 2, loops 3 (noop build_whoop4_buzz default)",
+   "expect": {
+    "kind": "command",
+    "cmd": 79,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823004f00068c22e4",
+   "note": "RUN_HAPTICS_PATTERN variant, payload 00 (whoomp)",
+   "expect": {
+    "kind": "command",
+    "cmd": 79,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823007a00b04e1346",
+   "note": "STOP_HAPTICS, payload 00",
+   "expect": {
+    "kind": "command",
+    "cmd": 122,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230051014f836447",
+   "note": "START_RAW_DATA, payload 01 (whoomp). Research feature; not needed for HR/history",
+   "expect": {
+    "kind": "command",
+    "cmd": 81,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230052018cd0496c",
+   "note": "STOP_RAW_DATA, payload 01 (whoomp / OpenStrap protocol)",
+   "expect": {
+    "kind": "command",
+    "cmd": 82,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230052001ae04e1b",
+   "note": "STOP_RAW_DATA variant, payload 00 (OpenStrap research)",
+   "expect": {
+    "kind": "command",
+    "cmd": 82,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230054010a77133a",
+   "note": "GET_BODY_LOCATION_AND_STATUS, payload 01 (OpenStrap protocol form; payload 00 returned status 00 in atria capture)",
+   "expect": {
+    "kind": "command",
+    "cmd": 84,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230060006bb43ef6",
+   "note": "ENTER_HIGH_FREQ_SYNC, payload 00 (whoof / OpenStrap research). NOT required for history; one project saw 0 records after it",
+   "expect": {
+    "kind": "command",
+    "cmd": 96,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0c00fc23006002b400201cc6477a73",
+   "note": "ENTER_HIGH_FREQ_SYNC OpenStrap protocol form: 02 + u16 interval 180 s + u16 duration 7200 s",
+   "expect": {
+    "kind": "command",
+    "cmd": 96,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a8230061002a8525ef",
+   "note": "EXIT_HIGH_FREQ_SYNC (empty body padded = 00)",
+   "expect": {
+    "kind": "command",
+    "cmd": 97,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823006200e9d608c4",
+   "note": "GET_EXTENDED_BATTERY_INFO, payload 00 (response layout UNKNOWN)",
+   "expect": {
+    "kind": "command",
+    "cmd": 98,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823006901b43ffb50",
+   "note": "TOGGLE_IMU_MODE_HISTORICAL on (returned status 03 unsupported in atria capture on fw 41.17.6.0)",
+   "expect": {
+    "kind": "command",
+    "cmd": 105,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823006900220ffc27",
+   "note": "TOGGLE_IMU_MODE_HISTORICAL off",
+   "expect": {
+    "kind": "command",
+    "cmd": 105,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823006a01776cd67b",
+   "note": "TOGGLE_IMU_MODE on (refused with status 00 in atria captures on fw 41.17.6.0)",
+   "expect": {
+    "kind": "command",
+    "cmd": 106,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823006a00e15cd10c",
+   "note": "TOGGLE_IMU_MODE off",
+   "expect": {
+    "kind": "command",
+    "cmd": 106,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0c00fc23007b01010000000b09e2f6",
+   "note": "SELECT_WRIST OpenStrap protocol form: 01 + side (1 = right, 2 = left). UNVERIFIED",
+   "expect": {
+    "kind": "command",
+    "cmd": 123,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa07006b230016fa949e31",
+   "note": "NEGATIVE EXAMPLE - unpadded empty payload (inner 3, length field 7) as built by frameworks that do not pad; wearable/my-whoop reports the strap returns nothing for this",
+   "expect": {
+    "kind": "command",
+    "cmd": 22,
+    "seq": 0
+   }
+  }
+ ],
+ "builtAbout": "Command frames computed by the research scripts.",
+ "permissive": [
+  {
+   "hex": "aa0800a823002300ada86a2d",
+   "note": "INIT packet seq 0 ('HCI-snoop verbatim' per source): GET_HELLO_HARVARD payload 00",
+   "direction": "to_strap",
+   "source": "OpenStrap/research research_playground.py:693",
+   "licence": "MIT",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 35,
+    "seq": 0
+   }
+  },
+  {
+   "hex": "aa0800a823014c00f2b5cdce",
+   "note": "INIT packet seq 1 ('HCI-snoop verbatim' per source): GET_ADVERTISING_NAME_HARVARD payload 00",
+   "direction": "to_strap",
+   "source": "OpenStrap/research research_playground.py:694",
+   "licence": "MIT",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 76,
+    "seq": 1
+   }
+  },
+  {
+   "hex": "aa0800a823022200824df537",
+   "note": "INIT packet seq 2 ('HCI-snoop verbatim' per source): GET_DATA_RANGE payload 00",
+   "direction": "to_strap",
+   "source": "OpenStrap/research research_playground.py:695",
+   "licence": "MIT",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 34,
+    "seq": 2
+   }
+  },
+  {
+   "hex": "aa0800a823034301c54dd63d",
+   "note": "INIT packet seq 3 ('HCI-snoop verbatim' per source): GET_ALARM_TIME payload 01",
+   "direction": "to_strap",
+   "source": "OpenStrap/research research_playground.py:696",
+   "licence": "MIT",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 67,
+    "seq": 3
+   }
+  },
+  {
+   "hex": "aa0800a823041600c7c25288",
+   "note": "INIT packet seq 4 ('HCI-snoop verbatim' per source): SEND_HISTORICAL_DATA payload 00",
+   "direction": "to_strap",
+   "source": "OpenStrap/research research_playground.py:697",
+   "licence": "MIT",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 22,
+    "seq": 4
+   }
+  },
+  {
+   "hex": "aa2c0052311501465a026a687e060000001000000002000000290000001100000006000000000000000806001e4e5107",
+   "note": "METADATA HISTORY_START captured during a drain",
+   "direction": "from_strap",
+   "source": "andyguzmaneth/whoop4-ble docs/SAMPLE_SESSION.md:77",
+   "licence": "MIT",
+   "expect": {
+    "type": 49,
+    "unix": 1778539078,
+    "subsec": 32360
+   }
+  },
+  {
+   "hex": "aa6400a12f18056da9fc0138f6016a785a805440013c01e10300000000000000207d05ff0019403c8527083f85eba43ef6584e3f0002e4468527083f85eba43ef6584e3f03025902a402590252015004010c020c000000000007000116da000000000000b009ccfa",
+   "note": "HISTORICAL_DATA record version 24 (104-byte frame)",
+   "direction": "from_strap",
+   "source": "andyguzmaneth/whoop4-ble docs/SAMPLE_SESSION.md:84",
+   "licence": "MIT",
+   "expect": {
+    "type": 47,
+    "unix": 1778513464,
+    "subsec": 23160,
+    "hrRaw": 60,
+    "rrRaw": [
+     993
+    ],
+    "index": 33335661,
+    "version": 24
+   }
+  },
+  {
+   "hex": "aa2400fa307a03006262fd69303614000284030000cb1000000000311503001d00000000a4ca2c95",
+   "note": "EVENT BATTERY_LEVEL delivered inside the history stream (source labels body[5:7]/100 as skin temp; OpenStrap/noop decode body[5:9] as battery millivolts)",
+   "direction": "from_strap",
+   "source": "andyguzmaneth/whoop4-ble docs/SAMPLE_SESSION.md:94",
+   "licence": "MIT",
+   "expect": {
+    "type": 48,
+    "unix": 1778213474,
+    "subsec": 13872
+   }
+  },
+  {
+   "hex": "aa1c00ab311602495a026ab0214b000000227300001a000000000000c1e8af02",
+   "note": "METADATA HISTORY_END (source: trim_offset 0x00007322)",
+   "direction": "from_strap",
+   "source": "andyguzmaneth/whoop4-ble docs/SAMPLE_SESSION.md:101",
+   "licence": "MIT",
+   "expect": {
+    "type": 49,
+    "unix": 1778539081,
+    "subsec": 8624
+   }
+  },
+  {
+   "hex": "aa0800a8230123009ac2a82c",
+   "note": "GET_HELLO_HARVARD seq 1 (answered with a 144-byte type-36 frame, status 01)",
+   "direction": "to_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4811",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 35,
+    "seq": 1
+   }
+  },
+  {
+   "hex": "aa0800a823026a0119b85278",
+   "note": "TOGGLE_IMU_MODE payload 01 (refused on this strap: response status 00)",
+   "direction": "to_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4812",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 106,
+    "seq": 2
+   }
+  },
+  {
+   "hex": "aa140003247d0b0101ea9aeb01500d0000000000ca7c7d24",
+   "note": "COMMAND_RESPONSE to GET_CLOCK (payload 00) from a strap with lost RTC: 32217834 = 1971-01-08",
+   "direction": "from_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4618",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 36,
+    "unix": 32217834,
+    "subsec": 3408
+   }
+  },
+  {
+   "hex": "aa100057247e540200010000000000001d5ac8f4",
+   "note": "COMMAND_RESPONSE to GET_BODY_LOCATION_AND_STATUS sent with payload 00: status 00 (failure)",
+   "direction": "from_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4624",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 36
+   }
+  },
+  {
+   "hex": "aa10005723030a8c65b26a00000000009e16559c",
+   "note": "SET_CLOCK: u32 unix 1790076300 followed by five zero bytes (inner 12); acknowledged with status 01",
+   "direction": "to_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4628",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 10,
+    "seq": 3
+   }
+  },
+  {
+   "hex": "aa0c00fc24806a0400010000fcb925cd",
+   "note": "COMMAND_RESPONSE to TOGGLE_IMU_MODE [01]: status 00, body 01 00 00",
+   "direction": "from_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4631",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 36
+   }
+  },
+  {
+   "hex": "aa0800a823013f0151afd8bd",
+   "note": "DO NOT SEND CASUALLY: SEND_R10_R11_REALTIME payload 01 (starts a persistent ~1.9 kB raw flood that dropped the link)",
+   "direction": "to_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4896",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 35,
+    "kind": "command",
+    "cmd": 63,
+    "seq": 1
+   }
+  },
+  {
+   "hex": "aa0c00fc24843f010200000067290206",
+   "note": "COMMAND_RESPONSE to SEND_R10_R11_REALTIME [01]: status 02 (pending)",
+   "direction": "from_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4896",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 36
+   }
+  },
+  {
+   "hex": "aa0c00fc2475695703000000eeae3311",
+   "note": "COMMAND_RESPONSE to TOGGLE_IMU_MODE_HISTORICAL [00]: status 03 (unsupported)",
+   "direction": "from_strap",
+   "source": "adidshaft/atria docs/WHOOP4_PROTOCOL_FINDINGS.md:4477",
+   "licence": "MIT OR Apache-2.0",
+   "expect": {
+    "type": 36
+   }
+  }
+ ],
+ "permissiveAbout": "Frames quoted from repositories under a permissive licence; each entry names its repository, file and licence."
+}

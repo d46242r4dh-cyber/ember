@@ -1,0 +1,113 @@
+/**
+ * Catalogue ids of the lifts and machines people log most, most common first.
+ * It is an editorial ordering (there is no usage data to derive it from) used
+ * for the default list and to break ties in search, so "bench" finds the bench
+ * press before the bench dip. A test checks every id exists in the catalogue.
+ */
+export const POPULAR_EXERCISE_IDS: readonly string[] = [
+  'Barbell_Bench_Press_-_Medium_Grip',
+  'Barbell_Squat',
+  'Barbell_Deadlift',
+  'Standing_Military_Press',
+  'Bent_Over_Barbell_Row',
+  'Pullups',
+  'Wide-Grip_Lat_Pulldown',
+  'Dumbbell_Bench_Press',
+  'Dumbbell_Shoulder_Press',
+  'Dumbbell_Bicep_Curl',
+  'Triceps_Pushdown',
+  'Leg_Press',
+  'Leg_Extensions',
+  'Seated_Leg_Curl',
+  'Romanian_Deadlift',
+  'Seated_Cable_Rows',
+  'Side_Lateral_Raise',
+  'Incline_Dumbbell_Press',
+  'Barbell_Incline_Bench_Press_-_Medium_Grip',
+  'Machine_Bench_Press',
+  'Butterfly',
+  'Cable_Crossover',
+  'Machine_Shoulder_Military_Press',
+  'One-Arm_Dumbbell_Row',
+  'Barbell_Curl',
+  'Hammer_Curls',
+  'Pushups',
+  'Chin-Up',
+  'Dips_-_Chest_Version',
+  'Face_Pull',
+  'Barbell_Hip_Thrust',
+  'Dumbbell_Lunges',
+  'Lying_Leg_Curls',
+  'Hack_Squat',
+  'Smith_Machine_Squat',
+  'Front_Barbell_Squat',
+  'Goblet_Squat',
+  'Split_Squat_with_Dumbbells',
+  'Standing_Calf_Raises',
+  'Seated_Calf_Raise',
+  'Thigh_Abductor',
+  'Thigh_Adductor',
+  'EZ-Bar_Skullcrusher',
+  'Cable_Rope_Overhead_Triceps_Extension',
+  'Triceps_Pushdown_-_Rope_Attachment',
+  'Preacher_Curl',
+  'Machine_Preacher_Curls',
+  'EZ-Bar_Curl',
+  'Standing_Biceps_Cable_Curl',
+  'Dumbbell_Flyes',
+  'Reverse_Flyes',
+  'Reverse_Machine_Flyes',
+  'Front_Dumbbell_Raise',
+  'Arnold_Dumbbell_Press',
+  'Barbell_Shrug',
+  'Dumbbell_Shrug',
+  'Upright_Barbell_Row',
+  'T-Bar_Row_with_Handle',
+  'Straight-Arm_Pulldown',
+  'ember_seated_row_machine',
+  'ember_assisted_pull_up_machine',
+  'Hyperextensions_Back_Extensions',
+  'Close-Grip_Barbell_Bench_Press',
+  'Decline_Barbell_Bench_Press',
+  'Sumo_Deadlift',
+  'Trap_Bar_Deadlift',
+  'Plank',
+  'Crunches',
+  'Hanging_Leg_Raise',
+  'Cable_Crunch',
+  'Ab_Crunch_Machine',
+  'Russian_Twist',
+  'Sit-Up',
+  'ember_kettlebell_swing',
+  'ember_glute_kickback_machine',
+  'One-Legged_Cable_Kickback',
+  'Butt_Lift_Bridge',
+  'Machine_Bicep_Curl',
+  'Machine_Triceps_Extension',
+  'Dip_Machine',
+  'Smith_Machine_Bench_Press',
+  'Running_Treadmill',
+  'Walking_Treadmill',
+  'Bicycling_Stationary',
+  'Elliptical_Trainer',
+  'Rowing_Stationary',
+  'Stairmaster',
+  'ember_running_outdoor',
+  'ember_walking_outdoor',
+  'Rope_Jumping',
+  'Battling_Ropes',
+  'Burpees',
+]
+
+const RANK = new Map(POPULAR_EXERCISE_IDS.map((id, i) => [id, i] as const))
+
+/** Position in the popular list (0 is the most common); undefined for everything else. */
+export function popularRank(id: string): number | undefined {
+  return RANK.get(id)
+}
+
+/** 1 for the most common lift, falling linearly towards 0 at the end of the list; 0 for everything else. */
+export function popularity(id: string): number {
+  const rank = RANK.get(id)
+  return rank === undefined ? 0 : 1 - rank / POPULAR_EXERCISE_IDS.length
+}

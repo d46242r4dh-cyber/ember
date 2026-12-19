@@ -1,5 +1,5 @@
 import type { AiProviderId } from '@/lib/types'
-import { AiError, type AdapterDeps } from './types'
+import { AiError, type AdapterDeps, type AiErrorKind, type AiReply, type AiRequest } from './types'
 
 export interface HttpResult {
   status: number
@@ -31,7 +31,9 @@ export async function requestJson(
   const onAbort = () => controller.abort()
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
-    const response = await deps.fetch(url, {
+    // Called as a plain function: browsers reject window.fetch invoked as a method of another object.
+    const doFetch = deps.fetch
+    const response = await doFetch(url, {
       method: init.method,
       headers: init.headers,
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
@@ -45,7 +47,8 @@ export async function requestJson(
       body = undefined
     }
     const retryHeader = response.headers.get('retry-after')
-    const retryAfterSec = retryHeader && Number.isFinite(Number(retryHeader)) ? Number(retryHeader) : undefined
+    const retryNumber = retryHeader ? Number(retryHeader) : Number.NaN
+    const retryAfterSec = Number.isFinite(retryNumber) && retryNumber >= 0 ? retryNumber : undefined
     return { status: response.status, body, retryAfterSec }
   } catch (error) {
     if (signal?.aborted) throw new AiError('aborted', 'Cancelled.', { provider })
@@ -110,24 +113,161 @@ interface Block {
   why: string
 }
 
-/** Remember that a model should be skipped until a time (used up for the day, not on the free tier, removed). */
-export async function blockModel(deps: AdapterDeps, provider: AiProviderId, model: string, forMs: number, why: string): Promise<void> {
-  const block: Block = { until: deps.now() + forMs, why }
-  await deps.memory.set(`ai:block:${provider}:${model}`, block).catch(() => {})
+function blockKey(provider: AiProviderId, scope: string, model: string): string {
+  return `ai:block:${provider}:${scope}:${model}`
 }
 
-export async function isBlocked(deps: AdapterDeps, provider: AiProviderId, model: string): Promise<boolean> {
+/**
+ * Remember that a model should be skipped until a time (used up for the day,
+ * not on the free tier, removed). `scope` is the fingerprint of the key the
+ * fact was learned with, so a new key starts with a clean slate.
+ */
+export async function blockModel(deps: AdapterDeps, provider: AiProviderId, scope: string, model: string, forMs: number, why: string): Promise<void> {
+  if (!(forMs > 0)) return
+  const block: Block = { until: deps.now() + forMs, why }
+  await deps.memory.set(blockKey(provider, scope, model), block).catch(() => {})
+}
+
+/** Why a model is being skipped right now, or null when it is not. */
+export async function blockedWhy(deps: AdapterDeps, provider: AiProviderId, scope: string, model: string): Promise<string | null> {
   try {
-    const block = (await deps.memory.get(`ai:block:${provider}:${model}`)) as Block | undefined
-    return Boolean(block && typeof block.until === 'number' && block.until > deps.now())
+    const block = (await deps.memory.get(blockKey(provider, scope, model))) as Block | undefined
+    if (block && typeof block.until === 'number' && block.until > deps.now()) return typeof block.why === 'string' ? block.why : ''
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
-/** Keep the more useful of two failures to show the person when every model failed. */
+/** True while a model is marked to be skipped. */
+export async function isBlocked(deps: AdapterDeps, provider: AiProviderId, scope: string, model: string): Promise<boolean> {
+  return (await blockedWhy(deps, provider, scope, model)) !== null
+}
+
+const RANK: Partial<Record<AiErrorKind, number>> = { 'rate-limit': 5, quota: 4, blocked: 3, 'bad-response': 2, unavailable: 1 }
+
+/**
+ * Keep the more useful of two failures to show the person when every model or
+ * provider failed. A per-minute limit outranks a used-up daily allowance:
+ * when one model is merely busy, "try again in a moment" is the true answer.
+ */
 export function worse(a: AiError | undefined, b: AiError): AiError {
   if (!a) return b
-  const rank: Record<string, number> = { quota: 5, 'rate-limit': 4, blocked: 3, 'bad-response': 2, unavailable: 1 }
-  return (rank[b.kind] ?? 0) >= (rank[a.kind] ?? 0) ? b : a
+  return (RANK[b.kind] ?? 0) >= (RANK[a.kind] ?? 0) ? b : a
+}
+
+/** What an adapter learned from one failed attempt with one model. */
+export interface Failure {
+  error: AiError
+  /** Try the next request shape with the same model. */
+  nextVariant?: boolean
+  /** Skip straight to the request shapes that carry the schema in the prompt. */
+  promptVariant?: boolean
+  /** Skip this model for this long. */
+  blockMs?: number
+  blockWhy?: string
+  /** The block applies only to requests that carry a picture. */
+  blockImagesOnly?: boolean
+  /** No other model of this provider can do better (the account, not the model, is the problem). */
+  stop?: boolean
+}
+
+/** True when a value is a Failure rather than a reply. */
+export function isFailure(value: AiReply | Failure): value is Failure {
+  return 'error' in value
+}
+
+const STOP_KINDS: ReadonlySet<AiErrorKind> = new Set<AiErrorKind>(['aborted', 'bad-key', 'needs-verification', 'network', 'blocked', 'no-key'])
+/** Blocks that a fresh day does not lift, so probing them is pointless. */
+const LASTING_BLOCKS = new Set(['not found', 'not free', 'no images'])
+const IMAGE_SUFFIX = '#image'
+
+/**
+ * Walk a provider's models in order until one answers (at most `maxModels` of them). Skips models that are
+ * marked as used up or missing, remembers new such marks, stops at once on
+ * failures another model cannot fix (a bad key, no connection, refused
+ * content), and sits out one short per-minute rate limit before a second pass.
+ */
+export async function tryModels(
+  deps: AdapterDeps,
+  provider: AiProviderId,
+  scope: string,
+  ordered: readonly string[],
+  request: Pick<AiRequest, 'images' | 'signal'>,
+  attempt: (model: string) => Promise<AiReply | Failure>,
+  maxModels = 8,
+): Promise<AiReply> {
+  const hasImages = request.images.length > 0
+  const why = async (model: string): Promise<string | null> => {
+    const whole = await blockedWhy(deps, provider, scope, model)
+    if (whole !== null || !hasImages) return whole
+    return blockedWhy(deps, provider, scope, model + IMAGE_SUFFIX)
+  }
+
+  let models: string[] = []
+  let probe: string | undefined
+  for (const model of ordered) {
+    const reason = await why(model)
+    if (reason === null) models.push(model)
+    else if (probe === undefined && !LASTING_BLOCKS.has(reason)) probe = model
+  }
+  // Everything is marked as used up. The marks may be stale (a new plan, a reset), so ask one model, not all of them.
+  if (models.length === 0) models = ordered.slice(0, 1).map((first) => probe ?? first)
+  if (models.length === 0) throw new AiError('unavailable', 'There is no model to ask.', { provider })
+  // Every try uploads the request again, so a bad day must not turn into dozens of calls.
+  models = models.slice(0, Math.max(1, maxModels))
+
+  const maxWaitSec = deps.maxWaitSec ?? 20
+  const pause = deps.sleep ?? sleep
+  for (let pass = 0; pass < 2; pass++) {
+    let failure: AiError | undefined
+    let soonest: AiError | undefined
+    const skip = new Set<string>()
+    for (const model of models) {
+      let outcome: AiReply | Failure
+      try {
+        outcome = await attempt(model)
+      } catch (error) {
+        outcome = { error: error instanceof AiError ? error : new AiError('bad-response', 'Something went wrong reading the answer.', { provider }) }
+      }
+      if (!isFailure(outcome)) return outcome
+      const error = outcome.error
+      if (outcome.blockMs) {
+        await blockModel(deps, provider, scope, outcome.blockImagesOnly ? model + IMAGE_SUFFIX : model, outcome.blockMs, outcome.blockWhy ?? '')
+        skip.add(model)
+      }
+      if (outcome.stop || STOP_KINDS.has(error.kind)) throw error
+      if (error.kind === 'rate-limit' && (!soonest || (error.retryAfterSec ?? 60) < (soonest.retryAfterSec ?? 60))) soonest = error
+      failure = worse(failure, error)
+    }
+    // Report the shortest wait: that is when a retry first has a chance.
+    if (failure?.kind === 'rate-limit' && soonest) failure = soonest
+    const waitSec = failure?.kind === 'rate-limit' ? (failure.retryAfterSec ?? 60) : Number.POSITIVE_INFINITY
+    const rest = models.filter((model) => !skip.has(model))
+    // Every open model was busy for a moment: one short wait is better than failing.
+    if (pass === 0 && maxWaitSec > 0 && waitSec <= maxWaitSec && rest.length > 0) {
+      await pause((waitSec + 1) * 1000, request.signal)
+      models = rest
+      continue
+    }
+    throw failure ?? new AiError('unavailable', 'No model answered.', { provider })
+  }
+  throw new AiError('unavailable', 'No model answered.', { provider })
+}
+
+/**
+ * Seconds to wait, read from provider prose such as "Please try again in
+ * 7.2s", "try again in 1m26.4s" or "retry in 450ms". Undefined when the text
+ * names no wait.
+ */
+export function retrySecondsFromText(text: string): number | undefined {
+  const match = /(?:try again|retry)(?: after| in)?\s+(?:about\s+)?((?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+)/i.exec(text)
+  if (!match?.[1]) return undefined
+  let seconds = 0
+  for (const part of match[1].matchAll(/(\d+(?:\.\d+)?)\s*(ms|h|m|s)/gi)) {
+    const value = Number(part[1])
+    const unit = (part[2] ?? '').toLowerCase()
+    seconds += unit === 'ms' ? value / 1000 : unit === 'h' ? value * 3600 : unit === 'm' ? value * 60 : value
+  }
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }

@@ -97,6 +97,13 @@ export interface AdapterDeps {
   memory: AiMemory
   /** Milliseconds before one attempt is abandoned. */
   timeoutMs: number
+  /** Waits between attempts; tests pass a fake. Defaults to a real timer (sleep in ./http). */
+  sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>
+  /**
+   * The longest per-minute rate limit an adapter will sit out before one retry,
+   * in seconds. Defaults to 20; 0 means never wait (the caller has another provider to try).
+   */
+  maxWaitSec?: number
 }
 
 export interface AiMemory {

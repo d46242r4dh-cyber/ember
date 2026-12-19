@@ -1,0 +1,149 @@
+{
+ "about": "Checksum cases computed by generate.py (CRC-32 by zlib, the others bit by bit).",
+ "cases": [
+  {
+   "algorithm": "crc8",
+   "input": "313233343536373839",
+   "expected": 244,
+   "note": "catalogue check value for CRC-8 (poly 0x07): 0xF4"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "313233343536373839",
+   "expected": 19255,
+   "note": "catalogue check value for CRC-16/MODBUS: 0x4B37"
+  },
+  {
+   "algorithm": "crc32",
+   "input": "313233343536373839",
+   "expected": 3421780262,
+   "note": "catalogue check value for CRC-32/ISO-HDLC: 0xCBF43926"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "",
+   "expected": 0,
+   "note": "empty input"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "",
+   "expected": 65535,
+   "note": "empty input: 0xFFFF"
+  },
+  {
+   "algorithm": "crc32",
+   "input": "",
+   "expected": 0,
+   "note": "empty input: 0"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "0700",
+   "expected": 107,
+   "note": "WHOOP 4.0 length field 7"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "0800",
+   "expected": 168,
+   "note": "WHOOP 4.0 length field 8"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "0c00",
+   "expected": 252,
+   "note": "WHOOP 4.0 length field 12"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "1000",
+   "expected": 87,
+   "note": "WHOOP 4.0 length field 16"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "1800",
+   "expected": 255,
+   "note": "WHOOP 4.0 length field 24"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "1c00",
+   "expected": 171,
+   "note": "WHOOP 4.0 length field 28"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "2400",
+   "expected": 250,
+   "note": "WHOOP 4.0 length field 36"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "5c00",
+   "expected": 240,
+   "note": "WHOOP 4.0 length field 92"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "6400",
+   "expected": 161,
+   "note": "WHOOP 4.0 length field 100"
+  },
+  {
+   "algorithm": "crc8",
+   "input": "8407",
+   "expected": 247,
+   "note": "WHOOP 4.0 length field 1924"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "aa0108000001",
+   "expected": 29158,
+   "note": "WHOOP 5.0 header, declared length 8"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "aa0110000001",
+   "expected": 53728,
+   "note": "WHOOP 5.0 header, declared length 16"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "aa011c000100",
+   "expected": 53539,
+   "note": "WHOOP 5.0 header, declared length 28"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "aa0174000100",
+   "expected": 45375,
+   "note": "WHOOP 5.0 header, declared length 116"
+  },
+  {
+   "algorithm": "crc16Modbus",
+   "input": "aa0154080100",
+   "expected": 46005,
+   "note": "WHOOP 5.0 header, declared length 2132"
+  },
+  {
+   "algorithm": "crc32",
+   "input": "23019101",
+   "expected": 2371632694,
+   "note": "inner packet of a command"
+  },
+  {
+   "algorithm": "crc32",
+   "input": "2300170141b6010010000000",
+   "expected": 4221861222,
+   "note": "inner packet of a command"
+  },
+  {
+   "algorithm": "crc32",
+   "input": "23001600",
+   "expected": 2405132827,
+   "note": "inner packet of a command"
+  }
+ ]
+}

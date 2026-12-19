@@ -1,0 +1,50 @@
+{
+  "source": {
+    "repository": "https://github.com/yuhonas/free-exercise-db",
+    "url": "https://raw.githubusercontent.com/yuhonas/free-exercise-db/55d96380dc984af875228fb4ba576855584e67d9/dist/exercises.json",
+    "commit": "55d96380dc984af875228fb4ba576855584e67d9",
+    "sha256": "9e6e0362d6ada0ed6d9c130c56a17b938f3af96ecbbf54c67b734cb085bdde63",
+    "licence": "The Unlicense (public domain dedication); applies to the exercise data (JSON)",
+    "licenceUrl": "https://raw.githubusercontent.com/yuhonas/free-exercise-db/55d96380dc984af875228fb4ba576855584e67d9/LICENSE"
+  },
+  "images": {
+    "baseUrl": "https://raw.githubusercontent.com/yuhonas/free-exercise-db/55d96380dc984af875228fb4ba576855584e67d9/exercises/",
+    "note": "Linked by URL, not copied. The source README says the images came from an upstream project and must not be assumed to be public domain."
+  },
+  "counts": {
+    "total": 903,
+    "fromSource": 887,
+    "added": 16,
+    "withAliases": 190,
+    "aliases": 607,
+    "withImages": 873,
+    "withInstructions": 901,
+    "byCategory": {
+      "strength": 596,
+      "stretching": 123,
+      "plyometrics": 61,
+      "powerlifting": 38,
+      "olympic weightlifting": 35,
+      "cardio": 29,
+      "strongman": 21
+    },
+    "byEquipment": {
+      "body only": 188,
+      "barbell": 170,
+      "other": 134,
+      "dumbbell": 123,
+      "cable": 81,
+      "machine": 81,
+      "kettlebell": 57,
+      "bands": 20,
+      "medicine ball": 17,
+      "exercise ball": 12,
+      "foam roll": 11,
+      "e-z curl bar": 9
+    }
+  },
+  "bytes": {
+    "raw": 1089566,
+    "gzip": 176189
+  }
+}
