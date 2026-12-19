@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Camera, ChevronLeft, Dumbbell, Flame, Scale, Watch, type LucideIcon } from 'lucide-react'
-import { PROVIDER_INFO, testProvider, useAiWait, type ProviderTest } from '@/ai'
+import { PROVIDER_INFO, useAiWait, type ProviderTest } from '@/ai'
 import { navigate, useRoute } from '@/app/router'
+import { useWork } from '@/app/work'
 import { AiWaitLines } from '@/features/food/flow/parts'
 import { todayISO } from '@/lib/dates'
 import { db } from '@/lib/db'
@@ -12,6 +13,7 @@ import { saveProfile, updateAiProvider } from '@/lib/settings'
 import type { ActivityLevel, GoalType, Sex, UnitSystem } from '@/lib/types'
 import { defaultUnits, formatKcal, formatWeight } from '@/lib/units'
 import { Banner, Button, Card, IconButton, NumberField, Ring, Row, Rows, Segmented, Spinner } from '@/ui'
+import { keyChecker } from './check'
 import { onboardingFixture, STEP_ORDER, type StepId } from './fixtures'
 import { Choices, ExternalButton, HeightField, KeyField, NumberedSteps, PaceChoices, PlanCard, WeightField } from './parts'
 import {
@@ -284,7 +286,10 @@ export function Onboarding() {
   const [sampleError, setSampleError] = useState(false)
   const [keepKey, setKeepKey] = useState(Boolean(fixture?.key && fixture.check?.ok))
   const wait = useAiWait()
-  const checkRun = useRef(0)
+  const [checker] = useState(() => keyChecker())
+  // Past the first screen, what was typed lives only here: a new version of the app waits until setup is done (app/updates.ts).
+  const [touched, setTouched] = useState(false)
+  useWork(step !== 'welcome' || touched ? { kind: 'setup' } : null)
   const body = useRef<HTMLElement>(null)
   const firstRender = useRef(true)
   const alive = useRef(true)
@@ -313,7 +318,10 @@ export function Onboarding() {
   const preview = profile && draft.weightKg !== null ? previewPlan(profile, draft.weightKg, now, today) : null
 
   const index = STEP_ORDER.indexOf(step)
-  const go = (to: StepId) => setStep(to)
+  const go = (to: StepId) => {
+    if (to !== 'welcome') setTouched(true)
+    setStep(to)
+  }
   const back = () => go(STEP_ORDER[Math.max(0, index - 1)] ?? 'welcome')
   const forward = () => go(STEP_ORDER[Math.min(STEP_ORDER.length - 1, index + 1)] ?? 'done')
   /** Move on if the step's answers hold up; otherwise show what is missing. */
@@ -328,29 +336,38 @@ export function Onboarding() {
   /** The key to save: one that passed, or one the person chose to keep after a failed check. */
   const keyToSave = typedKey && (keyWorks || keepKey) ? typedKey : ''
 
+  /** Stop a key check that is still running: its request is cancelled and its answer will not count. */
+  const resetWait = wait.reset
+  const stopCheck = useCallback(() => {
+    checker.stop()
+    resetWait()
+    setChecking(false)
+  }, [checker, resetWait])
+
   const checkKey = async () => {
-    const run = ++checkRun.current
     setChecking(true)
     const waiting = wait.begin()
-    let result: ProviderTest
-    try {
-      result = await testProvider('gemini', { apiKey: typedKey, model: '' }, { onProgress: waiting.onProgress })
-    } catch {
-      result = { ok: false, message: 'The check could not run. Make sure you are online, then try again.' }
-    } finally {
-      waiting.end()
-    }
-    // A check that was left behind (the key changed, or the step was skipped) no longer counts.
-    if (!alive.current || run !== checkRun.current) return
+    const result = await checker.check(typedKey, waiting.onProgress)
+    waiting.end()
+    // A check that was stopped (another key typed, the step or the page left) no longer counts.
+    if (!alive.current || result === null) return
     setKey((current) => ({ ...current, check: result, checkedValue: typedKey }))
     setChecking(false)
   }
 
-  /** Leave the key step. Any check still running is abandoned. */
+  // A check runs only while its step is on screen: going back, moving on, or leaving the page stops it.
+  useEffect(() => {
+    if (step !== 'ai') return
+    window.addEventListener('pagehide', stopCheck)
+    return () => {
+      window.removeEventListener('pagehide', stopCheck)
+      stopCheck()
+    }
+  }, [step, stopCheck])
+
+  /** Leave the key step. Any check still running is stopped. */
   const leaveKeyStep = (keep: boolean) => {
-    checkRun.current += 1
-    wait.reset()
-    setChecking(false)
+    stopCheck()
     setKeepKey(keep)
     forward()
   }
@@ -428,10 +445,8 @@ export function Onboarding() {
         <AiStep
           state={key}
           setState={(next) => {
-            // Typing a different key abandons a running check and any earlier decision to keep the key.
-            checkRun.current += 1
-            wait.reset()
-            setChecking(false)
+            // Typing a different key stops a running check and drops any earlier decision to keep the key.
+            stopCheck()
             setKeepKey(false)
             setKey(next)
           }}
@@ -485,7 +500,11 @@ export function Onboarding() {
       <main ref={body} key={step} className={`onboarding__body${step === 'welcome' ? ' onboarding__body--center' : ''}`}>
         {content}
       </main>
-      {actions ? <footer className="onboarding__foot">{actions}</footer> : null}
+      {actions ? (
+        <footer className="onboarding__foot" data-dock>
+          {actions}
+        </footer>
+      ) : null}
     </div>
   )
 }

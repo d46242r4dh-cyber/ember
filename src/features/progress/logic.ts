@@ -1,7 +1,9 @@
 import { addDays, DAY_MS, diffDays, formatDay, formatMonthDay, fromISODate, isISODate } from '@/lib/dates'
+import { isCompleteDay, type LoggedDay } from '@/lib/nutrition/fullDay'
+import type { Pace } from '@/lib/nutrition/pace'
 import type { GoalStatus, Projection } from '@/lib/nutrition/projection'
 import { isPlausibleWeighIn, MAX_PLAUSIBLE_KG, MIN_PLAUSIBLE_KG } from '@/lib/nutrition/trend'
-import type { GoalType, ISODate, Nutrients, UnitSystem, WeightEntry } from '@/lib/types'
+import type { GoalType, ISODate, UnitSystem, WeightEntry } from '@/lib/types'
 import { clamp, formatKcal, formatNumber, formatWeight, kgToLb, weightUnit, weightValue } from '@/lib/units'
 import type { TagTone } from '@/ui'
 
@@ -92,9 +94,14 @@ export interface StatusWords {
 /**
  * A goal status in plain words. For a goal to lose or gain, standing still is
  * "Holding steady"; for a maintenance goal that same phrase is the good state.
- * Being ahead gets no praise colour: faster is not always better.
+ * Being ahead gets no praise colour: faster is not always better. While the
+ * coach warns that weight is coming off too fast (`tooFast`), the status says
+ * so too, whether or not the pace is confident yet, unless the goal is reached:
+ * "Too fast" for a goal to lose, and "Moving away" for a goal to gain or to keep
+ * a weight, where "Too fast" would read as gaining too fast.
  */
-export function statusWords(status: GoalStatus, goal: GoalType): StatusWords {
+export function statusWords(status: GoalStatus, goal: GoalType, tooFast = false): StatusWords {
+  if (tooFast && status !== 'reached') return goal === 'lose' ? { label: 'Too fast', tone: 'warn' } : { label: 'Moving away', tone: 'warn' }
   if (goal === 'maintain') {
     if (status === 'on-track') return { label: 'Holding steady', tone: 'good' }
     if (status === 'behind') return { label: 'Heading back', tone: undefined }
@@ -152,6 +159,25 @@ export function paceFigure(weeklyRateKg: number | null, units: UnitSystem): stri
   return formatSigned(units === 'imperial' ? kgToLb(weeklyRateKg) : weeklyRateKg, units === 'imperial' ? 1 : 2)
 }
 
+/** The goal card's pace figure: what it is called, and the signed pace it shows in kg a week (null shows "–"). */
+export interface PaceStat {
+  label: string
+  weeklyKg: number | null
+}
+
+/**
+ * The pace the goal card shows next to the ring: the measured pace once it is
+ * confident; while the coach warns that weight is coming off too fast, the
+ * rough pace that warning quotes, so the two agree; otherwise the plan's pace,
+ * signed like a measured one, or none.
+ */
+export function goalPaceStat(weeklyRateKg: number | null, tooFast: TooFastNote | null | undefined, plannedWeeklyKg: number): PaceStat {
+  if (finite(weeklyRateKg)) return { label: 'Pace', weeklyKg: weeklyRateKg }
+  if (tooFast && finite(tooFast.lossKg)) return { label: 'Rough pace', weeklyKg: -tooFast.lossKg }
+  if (finite(plannedWeeklyKg) && plannedWeeklyKg !== 0) return { label: 'Planned pace', weeklyKg: plannedWeeklyKg }
+  return { label: 'Pace', weeklyKg: null }
+}
+
 /** "0.5 kg a week" for a planned pace (always positive). */
 export function plannedPaceWords(weeklyKg: number, units: UnitSystem): string {
   const value = units === 'imperial' ? kgToLb(Math.abs(weeklyKg)) : Math.abs(weeklyKg)
@@ -165,11 +191,79 @@ export interface GoalOutlook {
   detail?: string
 }
 
+/** What the words need to know about a pace that is not confident yet (see estimatePace). */
+export type PaceNote = Pick<Pace, 'reason' | 'weighInsNeeded' | 'daysSinceWeighIn'>
+
+/** The figures of the coach's "too fast" warning (see lossOverLimit): the measured loss and the limit, kg a week. */
+export interface TooFastNote {
+  lossKg: number
+  limitKg: number
+}
+
+/** "one more weigh-in", "about 6 more weigh-ins". */
+function moreWeighIns(n: number): string {
+  return n === 1 ? 'one more weigh-in' : `about ${formatNumber(n)} more weigh-ins`
+}
+
+/** The count of weigh-ins still needed: a whole number of at least 1, 0 when the count has run out, null when there is none. */
+function neededCount(pace: PaceNote): number | null {
+  if (!finite(pace.weighInsNeeded) || pace.weighInsNeeded < 0) return null
+  return pace.weighInsNeeded < 0.5 ? 0 : Math.max(1, Math.round(pace.weighInsNeeded))
+}
+
 /**
- * What the goal card says under the ring: the projected date in words when the
- * trend is heading to the goal, and otherwise why there is no date yet.
+ * Why there is no measured pace yet, and roughly how long until there is, in
+ * one or two plain sentences. Counts of weigh-ins come from the person's own
+ * rhythm of weighing in and count down as weigh-ins come in (a weigh-in
+ * typed in for an earlier day works them out afresh, see estimatePace); before the
+ * rhythm is known, and past 60, there is no count, only "a few more weeks";
+ * once a count has run out without a pace, no new count, only that it is taking
+ * longer than expected.
  */
-export function goalOutlook(input: {
+export function paceWaitWords(pace: PaceNote): string {
+  const needed = neededCount(pace)
+  switch (pace.reason) {
+    case 'no-weigh-ins':
+      return 'Log your weight to start the trend. With regular weigh-ins your pace shows within about a month.'
+    case 'stale': {
+      const days = finite(pace.daysSinceWeighIn) && pace.daysSinceWeighIn >= 1 ? Math.floor(pace.daysSinceWeighIn) : null
+      return days === null
+        ? 'Your pace is on hold until you weigh in again.'
+        : `Your last weigh-in was ${formatNumber(days)} days ago, so your pace is on hold until you weigh in again.`
+    }
+    case 'after-break':
+      if (needed === null) return 'Settling after a break from the scale: a few more weeks of weigh-ins and your pace shows again.'
+      if (needed === 0) return 'Settling after a break from the scale: it is taking more weigh-ins than expected, so keep weighing in.'
+      return `Settling after a break from the scale: ${moreWeighIns(needed)} until your pace shows again.`
+    default:
+      if (needed === null) return 'Too early to tell your pace: keep weighing in for a few more weeks.'
+      if (needed === 0) return 'Too early to tell your pace: it is taking more weigh-ins than expected, so keep weighing in.'
+      return `Too early to tell your pace: ${moreWeighIns(needed)}.`
+  }
+}
+
+/**
+ * The goal card's words while the coach warns that weight is coming off too
+ * fast, so the card and the warning agree. Before the pace is confident there
+ * is no status or date to give, so the card says what is known: the loss is
+ * over 1% a week, and an exact pace takes more weigh-ins.
+ */
+function tooFastOutlook(goal: GoalType, projection: Projection, pace: PaceNote, usual: GoalOutlook): GoalOutlook {
+  if (projection.status !== 'no-data') {
+    // For a goal to lose the headline gives the date at this pace; for the others it does not speak of a pace.
+    const why = goal === 'lose' ? 'That is more than 1% of your weight a week' : 'You are losing more than 1% of your weight a week'
+    return { headline: usual.headline, detail: `${why}, which is hard on muscle and energy.` }
+  }
+  // Only a goal to lose has a date to come from this pace.
+  const what = goal === 'lose' ? 'An exact pace and a goal date need' : 'An exact pace needs'
+  const needed = neededCount(pace)
+  return {
+    headline: 'Losing faster than 1% of your weight a week.',
+    detail: needed === null ? `${what} a few more weigh-ins.` : needed === 0 ? `${what} more weigh-ins.` : `${what} ${moreWeighIns(needed)}.`,
+  }
+}
+
+export interface GoalOutlookInput {
   goal: GoalType
   projection: Projection
   /** The weight being maintained (maintenance goals) in kg. */
@@ -180,14 +274,40 @@ export function goalOutlook(input: {
   today: ISODate
   /** Days with a weigh-in so far. */
   weighInDays: number
+  /** Why the pace is not confident yet; without it, the words go by weighInDays alone. */
+  pace?: PaceNote
+  /** The coach's "too fast" warning, when it applies. */
+  tooFast?: TooFastNote | null
   locale?: string
-}): GoalOutlook {
+}
+
+/**
+ * What the goal card says under the ring: the projected date in words when the
+ * pace is known and heading to the goal, and otherwise why there is no date
+ * yet. Until the pace is confident the plan's date is given, as the plan's.
+ * While the coach warns that weight is coming off too fast (`tooFast`), the
+ * card says that instead of "too early to tell" (see tooFastOutlook).
+ */
+export function goalOutlook(input: GoalOutlookInput): GoalOutlook {
+  const usual = usualOutlook(input)
+  const started = finite(input.weighInDays) && input.weighInDays > 0
+  if (!input.tooFast || !started || input.projection.status === 'reached') return usual
+  const pace: PaceNote = input.pace ?? { reason: 'too-early', weighInsNeeded: null, daysSinceWeighIn: null }
+  return tooFastOutlook(input.goal, input.projection, pace, usual)
+}
+
+/** The goal card's words when there is no "too fast" warning. */
+function usualOutlook(input: GoalOutlookInput): GoalOutlook {
   const { goal, projection, units, today, locale } = input
+  const started = finite(input.weighInDays) && input.weighInDays > 0
+  const pace: PaceNote = input.pace ?? { reason: started ? 'too-early' : 'no-weigh-ins', weighInsNeeded: null, daysSinceWeighIn: null }
   if (goal === 'maintain') {
     const kept = formatWeight(input.startKg, units)
-    if (projection.status === 'no-data' || input.weighInDays === 0) return { headline: `Weigh in to see how close you are to ${kept}.` }
+    if (!started || (projection.status === 'no-data' && !(projection.remainingKg > 0))) return { headline: `Weigh in to see how close you are to ${kept}.` }
     if (projection.status === 'on-track') return { headline: `Within 1% of ${kept}, the weight you are keeping.` }
     if (projection.status === 'behind') return { headline: `Outside the 1% band around ${kept}, and heading back toward it.` }
+    // Outside the band, and the pace cannot tell yet which way the weight is heading.
+    if (projection.status === 'no-data') return { headline: `Outside the 1% band around ${kept}.`, detail: paceWaitWords(pace) }
     return { headline: `Outside the 1% band around ${kept}.`, detail: 'A small change to your calorie target brings it back. Review it in goal settings.' }
   }
 
@@ -201,16 +321,8 @@ export function goalOutlook(input: {
   switch (projection.status) {
     case 'reached':
       return { headline: 'You are at your goal weight.', detail: 'Set a new goal, or switch to keeping this weight, in goal settings.' }
-    case 'no-data': {
-      const need = Math.max(1, 4 - Math.max(0, Math.floor(input.weighInDays)))
-      const headline =
-        input.weighInDays <= 0
-          ? 'Log your weight to start the trend. A pace and a date appear after about ten days.'
-          : input.weighInDays < 4
-            ? `Weigh in on ${need} more ${need === 1 ? 'day' : 'days'} and keep going for about ten days to see your pace.`
-            : 'A few more days of weigh-ins and your pace and a date appear here.'
-      return withPlan(headline)
-    }
+    case 'no-data':
+      return withPlan(paceWaitWords(started ? pace : { ...pace, reason: 'no-weigh-ins' }))
     case 'stalled':
       return withPlan('The trend is flat, so there is no date yet.')
     case 'wrong-way':
@@ -223,12 +335,8 @@ export function goalOutlook(input: {
 
 // ---------------------------------------------------------------- eating
 
-/** One day of logged food, as produced by totalsByDay. */
-export interface DayIntake {
-  date: ISODate
-  totals: Nutrients
-  logged: boolean
-}
+/** One day of logged food, as produced by loggedDays (fullDay.ts), with whether it holds the three main meals. */
+export type DayIntake = LoggedDay
 
 export interface EatingAverage {
   /** Days the mean is taken over. */
@@ -241,7 +349,11 @@ export interface EatingAverage {
 }
 
 export interface EatingOptions {
-  /** A day counts from this much energy; days under it are treated as half-logged. Default 0. */
+  /**
+   * A day counts from this much energy, or with its three main meals (the
+   * coach's full-day rule, isCompleteDay); other days are treated as
+   * half-logged. Default 0.
+   */
   minKcal?: number
   /** How many calendar days before today are searched. Default: twice `count`. */
   lookbackDays?: number
@@ -261,15 +373,16 @@ function usableDays(days: readonly DayIntake[], today: ISODate, lookbackDays: nu
 /**
  * Mean calories and protein of the most recent `count` logged days before
  * today (plain arithmetic mean). Today is left out because it is not finished;
- * days under `minKcal` are left out because a forgotten dinner would read as
- * under-eating. Null when no day qualifies.
+ * days under `minKcal` without the three main meals are left out because a
+ * forgotten dinner would read as under-eating (the coach's rule, see
+ * isCompleteDay). Null when no day qualifies.
  */
 export function eatingAverage(days: readonly DayIntake[], count: number, today: ISODate, options: EatingOptions = {}): EatingAverage | null {
   const n = finite(count) ? Math.max(1, Math.floor(count)) : 1
   const minKcal = finite(options.minKcal) && options.minKcal > 0 ? options.minKcal : 0
   const lookback = finite(options.lookbackDays) ? options.lookbackDays : n * 2
   const used = usableDays(days, today, lookback)
-    .filter((d) => d.totals.kcal >= minKcal)
+    .filter((d) => isCompleteDay(d, minKcal))
     .slice(0, n)
   const newest = used[0]
   const oldest = used[used.length - 1]
@@ -280,10 +393,10 @@ export function eatingAverage(days: readonly DayIntake[], count: number, today: 
   return { days: used.length, kcal, proteinG: protein, from: oldest.date, to: newest.date }
 }
 
-/** Logged days before today, inside the lookback, that are under `minKcal` and so left out of the averages. */
+/** Logged days before today, inside the lookback, that are under `minKcal` without the three main meals, and so left out of the averages. */
 export function partlyLoggedDays(days: readonly DayIntake[], today: ISODate, minKcal: number, lookbackDays: number): number {
   if (!finite(minKcal) || minKcal <= 0) return 0
-  return usableDays(days, today, lookbackDays).filter((d) => d.totals.kcal < minKcal).length
+  return usableDays(days, today, lookbackDays).filter((d) => !isCompleteDay(d, minKcal)).length
 }
 
 /** A mean within this many kcal of the target reads as on target; logging is not more exact than that. */

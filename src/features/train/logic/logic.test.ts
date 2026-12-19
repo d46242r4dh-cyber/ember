@@ -4,6 +4,7 @@ import type { ExerciseDef, SetEntry, Workout, WorkoutExercise } from '@/lib/type
 import {
   addExercise,
   addSet,
+  applyEdit,
   applySuggestion,
   blankSet,
   canComplete,
@@ -14,6 +15,7 @@ import {
   findInProgress,
   finishTime,
   finishWorkout,
+  IDLE_LIMIT_MS,
   insertExercise,
   insertSet,
   insertWarmups,
@@ -555,6 +557,27 @@ describe('finishing', () => {
   })
   it('never ends before a minute has passed', () => {
     expect(finishTime({ startedAt: NOW, updatedAt: NOW }, NOW)).toBe(NOW + MINUTE_MS)
+  })
+
+  it('ends at the latest edit after a long pause, not at the save before it', () => {
+    // Started at 6 pm and saved a minute in; then a 100 minute pause; one set ticked; Finish 30 seconds later.
+    const start = NOW
+    const saved: Workout = addExercise({ ...newWorkout(start, ids('p')), updatedAt: start + MINUTE_MS }, entry(BENCH, [{ id: 'a', weightKg: 60, reps: 8, done: false }]))
+    const tickedAt = start + MINUTE_MS + IDLE_LIMIT_MS + 10 * MINUTE_MS
+    const ticked = applyEdit(saved, (w) => toggleDone(w, 'e-bench', 'a'), tickedAt)
+    expect(ticked?.updatedAt).toBe(tickedAt)
+    const finishAt = tickedAt + 30_000
+    expect(finishTime(ticked ?? saved, finishAt)).toBe(finishAt)
+    // The copy without the edit's time (what the logger used to keep on screen) would have ended a minute in.
+    expect(finishTime(toggleDone(saved, 'e-bench', 'a'), finishAt)).toBe(start + MINUTE_MS)
+  })
+
+  it('stamps an edit with its time, never moving the stamp back, and ignores edits that change nothing', () => {
+    const w: Workout = { ...newWorkout(NOW, ids('q')), updatedAt: NOW + HOUR_MS }
+    expect(applyEdit(w, (x) => x, NOW + 2 * HOUR_MS)).toBeNull()
+    expect(applyEdit(w, (x) => ({ ...x, title: 'Legs' }), NOW)?.updatedAt).toBe(NOW + HOUR_MS)
+    expect(applyEdit(w, (x) => ({ ...x, title: 'Legs' }), NOW + 2 * HOUR_MS)).toMatchObject({ title: 'Legs', updatedAt: NOW + 2 * HOUR_MS })
+    expect(applyEdit({ ...w, updatedAt: NaN }, (x) => ({ ...x, title: 'Legs' }), NOW)?.updatedAt).toBe(NOW)
   })
 
   it('drops empty unticked sets, keeps the rest, and stores the end and the energy estimate', () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addDays, formatMonthDay, startOfDayMs } from '../dates'
-import type { ISODate, Nutrients, Profile } from '../types'
+import { slotForTime } from '../queries'
+import type { ISODate, MealEntry, Nutrients, Profile, WeightEntry } from '../types'
 import { formatKcal, formatWeight } from '../units'
 import type { TdeeEstimate } from './adaptive'
 import {
@@ -9,7 +10,9 @@ import {
   connectBand,
   goalProgress,
   INSIGHT_RULES,
+  insightDays,
   logFirstMeal,
+  lossOverLimit,
   losingTooFast,
   lowReadiness,
   MAX_TITLE_LENGTH,
@@ -28,9 +31,10 @@ import {
   type InsightDay,
   type InsightInput,
 } from './insights'
+import { confidentPaceKg, estimatePace } from './pace'
 import { projectGoal, type GoalStatus, type Projection } from './projection'
 import { computeTargets, KCAL_FLOOR } from './targets'
-import { weeklyRateKg, weightTrend, type TrendPoint } from './trend'
+import { weightTrend, type TrendPoint } from './trend'
 
 const NOW = new Date(2026, 5, 15, 9).getTime()
 const TODAY: ISODate = '2026-06-15'
@@ -292,7 +296,9 @@ describe('d. losing too fast', () => {
   it('warns with the numbers and suggests eating more', () => {
     const i = run(losingTooFast, input({ weeklyRateKg: -1.1 }))
     expect(i).toMatchObject({ id: 'losing-too-fast', tone: 'warn', action: { kind: 'open-targets' } })
-    expect(i?.body).toContain(`falling ${formatWeight(1.1, 'metric', 2)} a week`)
+    // It speaks of the weigh-ins: the trend line drawn on Progress moves at a different rate.
+    expect(i?.body).toContain(`Your weigh-ins show you losing about ${formatWeight(1.1, 'metric', 2)} a week`)
+    expect(i?.body).not.toMatch(/trend/i)
     expect(i?.body).toContain(`(${formatWeight(0.8, 'metric', 2)})`)
     // 0.3 kg a week over the limit is 330 kcal a day, rounded up to 350
     expect(i?.body).toContain('Eating about 350 kcal more a day')
@@ -307,10 +313,42 @@ describe('d. losing too fast', () => {
     expect(run(losingTooFast, input({ weeklyRateKg: rate }))?.body).toContain(`about ${extra} kcal more a day`)
   })
 
+  it.each([
+    ['gain', 'while your goal is to gain'],
+    ['maintain', 'while your goal is to keep your weight'],
+  ] as const)('names a goal to %s and does not offer a slower loss as the way back', (goal, words) => {
+    const i = run(losingTooFast, input({ weeklyRateKg: -1.1, profile: { ...PROFILE, goal } }))
+    expect(i).toMatchObject({ id: 'losing-too-fast', tone: 'warn', title: 'Weight is coming off too fast', action: { kind: 'open-targets' } })
+    expect(i?.body).toBe(
+      `Your weigh-ins show you losing about ${formatWeight(1.1, 'metric', 2)} a week ${words}, more than 1% of your body weight (${formatWeight(0.8, 'metric', 2)}). Eating more would protect your muscle and energy; your targets show how much.`,
+    )
+    expect(i?.body).not.toMatch(/bring it back to a pace/)
+  })
+
   it('uses pounds for someone on imperial units', () => {
     const i = run(losingTooFast, input({ weeklyRateKg: -1.1, profile: { ...PROFILE, units: 'imperial' } }))
-    expect(i?.body).toContain('falling 2.4 lb a week')
+    expect(i?.body).toContain('losing about 2.4 lb a week')
     expect(i?.body).toContain('(1.8 lb)')
+  })
+
+  it('gives the goal card the same figures, and none when it does not warn', () => {
+    const over = lossOverLimit(input({ weeklyRateKg: -1.1 }))
+    expect(over?.lossKg).toBeCloseTo(1.1, 9)
+    expect(over?.limitKg).toBeCloseTo(0.8, 9)
+    expect(lossOverLimit(input({ weeklyRateKg: -0.7 }))).toBeNull()
+    expect(lossOverLimit(input({ weeklyRateKg: null }))).toBeNull()
+  })
+
+  it('says nothing once the last weigh-in is more than a week old, as the pace is on hold', () => {
+    // Three weeks of losing 2 kg a week, ending today or eight days ago.
+    const weighIns = (lastAgo: number): WeightEntry[] =>
+      Array.from({ length: 22 }, (_, i) => ({ id: `w${i}`, date: ago(lastAgo + 21 - i), time: 0, kg: Math.round((84 - (2 / 7) * i) * 10) / 10 }))
+    const fresh = estimatePace(weighIns(0), TODAY)
+    const stale = estimatePace(weighIns(8), TODAY)
+    expect(run(losingTooFast, input({ pace: fresh }))).not.toBeNull()
+    expect(stale).toMatchObject({ reason: 'stale', daysSinceWeighIn: 8 })
+    expect(run(losingTooFast, input({ pace: stale }))).toBeNull()
+    expect(lossOverLimit(input({ pace: stale }))).toBeNull()
   })
 })
 
@@ -339,14 +377,19 @@ describe('e. intake below the calorie floor', () => {
 
   it('warns and points toward the target, never below the floor', () => {
     const i = run(belowFloor, input({ recentDays: days(1300, 1250, 1350, 1300, 1300) }))
-    expect(i).toMatchObject({ id: 'below-floor', tone: 'warn' })
+    expect(i).toMatchObject({ id: 'below-floor', tone: 'warn', action: { kind: 'log-meal' } })
     expect(i?.body).toContain(`averaged ${formatKcal(1300)} kcal over the last 5 days of full logging`)
     expect(i?.body).toContain(`toward your ${formatKcal(2210)} kcal target`)
 
+    // A target set by hand under the floor is named as what needs raising, never as an amount to eat.
     const profile: Profile = { ...PROFILE, calorieTargetOverride: 1000 }
     const low = run(belowFloor, input({ profile, targets: computeTargets(profile, 80, { now: NOW }), recentDays: days(1300, 1300, 1300, 1300) }))
-    expect(low?.body).toContain(`to at least ${formatKcal(KCAL_FLOOR.male)} kcal`)
-    expect(low?.body).not.toContain(formatKcal(1000))
+    expect(low).toMatchObject({ title: 'Intake is below a safe minimum', action: { kind: 'open-targets' } })
+    expect(low?.body).toBe(
+      `Your logged intake averaged ${formatKcal(1300)} kcal over the last 4 days of full logging, and your target is set at ${formatKcal(1000)} kcal, both under the ${formatKcal(1500)} kcal this app treats as a minimum. If those logs are complete, raising both to at least ${formatKcal(1500)} kcal will protect your energy and muscle.`,
+    )
+    expect(low?.body).not.toMatch(/(toward|up to) your/)
+    if (low) expectGoodCopy(low)
   })
 
   describe('when the app\'s own plan is under the floor because maintenance is', () => {
@@ -364,16 +407,128 @@ describe('e. intake below the calorie floor', () => {
       expect(at(1180, 1150, 1130, 1140)).toBeNull()
     })
 
-    it('still warns below the plan, and never names a number under the floor', () => {
+    it('still warns below the plan, names the plan, and never asks for more than the plan', () => {
       const i = at(900, 900, 900, 900)
-      expect(i).toMatchObject({ id: 'below-floor', tone: 'warn' })
-      expect(i?.body).toContain(`to at least ${formatKcal(1200)} kcal`)
+      expect(i).toMatchObject({ id: 'below-floor', tone: 'warn', title: 'Intake is below your plan', action: { kind: 'log-meal' } })
+      expect(i?.body).toBe(
+        `Your logged intake averaged 900 kcal over the last 4 days of full logging, under your plan of ${formatKcal(1130)} kcal, which is already below the ${formatKcal(1200)} kcal this app usually treats as a minimum. If those logs are complete, eating up to your plan will protect your energy and muscle.`,
+      )
+      expect(i?.body).not.toMatch(/to at least|toward your/)
+      if (i) expectGoodCopy(i)
     })
 
     it('holds a target set by hand under the floor to the floor, as before', () => {
       const own: Profile = { ...profile, calorieTargetOverride: 1130 }
       expect(run(belowFloor, input({ profile: own, targets: computeTargets(own, 48, { now: NOW }), recentDays: days(1130, 1130, 1130, 1130) }))).not.toBeNull()
     })
+  })
+
+  describe('a day with breakfast, lunch and dinner logged is complete, whatever its total', () => {
+    // 62 kg woman of 24: BMR 1370, so a day under 822 kcal is "half-logged" by energy alone. Her plan is 1,330 kcal.
+    const profile: Profile = { ...PROFILE, sex: 'female', birthYear: 2002, heightCm: 165, startWeightKg: 62, activity: 'light', targetWeightKg: 55 }
+    const targets = computeTargets(profile, 62, { now: NOW })
+    /** Days of three logged main meals at the given totals (null: nothing logged), from yesterday back. */
+    const meals = (...kcals: (number | null)[]): InsightDay[] => days(...kcals).map((d) => ({ ...d, mainMeals: d.logged }))
+
+    it('warns someone who logs three small meals a day', () => {
+      const i = run(belowFloor, input({ profile, targets, recentDays: meals(750, 750, 750, 750, 750, 750, 750) }))
+      expect(i).toMatchObject({ id: 'below-floor', tone: 'warn' })
+      expect(i?.body).toContain(`averaged 750 kcal over the last 7 days of full logging, under the ${formatKcal(1200)} kcal`)
+      expect(i?.body).toContain(`toward your ${formatKcal(targets.kcal)} kcal target`)
+      if (i) expectGoodCopy(i)
+    })
+
+    it('stays silent for the same totals when a main meal is missing', () => {
+      const partial = days(750, 750, 750, 750, 750, 750, 750).map((d) => ({ ...d, mainMeals: false }))
+      expect(run(belowFloor, input({ profile, targets, recentDays: partial }))).toBeNull()
+      // Scattered 300-900 kcal days with meals missing stay silent, as before.
+      expect(run(belowFloor, input({ profile, targets, recentDays: days(600, 400, 900, 700, 500, 300) }))).toBeNull()
+    })
+
+    it('counts a three-meal day beside days that reach the energy mark', () => {
+      const mixed = [...meals(700, 700), ...days(1300, 1300)].map((d, i) => ({ ...d, date: ago(4 - i) }))
+      expect(recentIntake(input({ profile, targets, recentDays: mixed }), 7)).toEqual({ days: 4, meanKcal: 1000 })
+      // A three-meal day with no energy at all, or a typing mistake, is still left out.
+      const odd = [...meals(0, 12_000), ...days(1300, 1300)].map((d, i) => ({ ...d, date: ago(4 - i) }))
+      expect(recentIntake(input({ profile, targets, recentDays: odd }), 7)).toEqual({ days: 2, meanKcal: 1300 })
+    })
+
+    it('needs four complete days, as before', () => {
+      expect(run(belowFloor, input({ profile, targets, recentDays: meals(750, 750, 750) }))).toBeNull()
+      expect(run(belowFloor, input({ profile, targets, recentDays: meals(750, 750, 750, 750) }))).not.toBeNull()
+    })
+
+    it('uses the same days for intake over target and a flat trend', () => {
+      // Over target (2,210 kcal for this man): four big days alone average 2,600, but with three
+      // three-meal days of 1,000 kcal the week averages 1,914, under the target.
+      const week = [...days(2600, 2600, 2600, 2600), ...meals(1000, 1000, 1000)].map((d, i) => ({ ...d, date: ago(7 - i) }))
+      expect(run(overTarget, input({ recentDays: week }))).toBeNull()
+      expect(run(overTarget, input({ recentDays: week.map((d) => ({ ...d, mainMeals: false })) }))).not.toBeNull()
+      // A flat trend: seven three-meal days count toward the seven complete days the rule needs.
+      const flat = input({ trend: trendOf(82, 0.02), weeklyRateKg: 0.02, projection: projection('stalled'), recentDays: meals(1000, 1000, 1000, 1000, 1000, 1000, 1000) })
+      expect(run(stalled, flat)?.body).toContain(`logs average ${formatKcal(1000)} kcal`)
+      expect(run(stalled, { ...flat, recentDays: days(1000, 1000, 1000, 1000, 1000, 1000, 1000) })).toBeNull()
+    })
+  })
+})
+
+describe('insightDays: a main meal is a meal, wherever the clock filed it', () => {
+  // The man above: resting energy 1,780 kcal, so a main meal counts from 178 kcal.
+  const bmr = TARGETS.bmr
+  /** A meal logged as it is eaten, at hh:mm, n days ago, filed where the app files it by default. */
+  const at = (daysAgo: number, hour: number, minute: number, kcal: number, extra: Partial<MealEntry> = {}): MealEntry => {
+    const date = ago(daysAgo)
+    const time = startOfDayMs(date) + (hour * 60 + minute) * 60_000
+    return { id: `m${daysAgo}-${hour}${minute}`, date, time, slot: slotForTime(time), title: 'Food', items: [], totals: food(kcal, 20), createdAt: time, updatedAt: time, ...extra }
+  }
+  const full = (meals: MealEntry[]) => insightDays(meals, ago(1), ago(1), bmr)[0]?.mainMeals
+
+  it('is the threshold the tests expect', () => {
+    expect(bmr).toBe(1780)
+  })
+
+  it('does not let a snack the clock filed as dinner stand in for a forgotten dinner', () => {
+    expect(slotForTime(at(1, 17, 30, 150).time)).toBe('dinner')
+    expect(full([at(1, 8, 0, 400), at(1, 12, 30, 450), at(1, 17, 30, 150)])).toBe(false)
+    expect(full([at(1, 8, 0, 400), at(1, 12, 30, 450), at(1, 16, 30, 150)])).toBe(false)
+    // A real dinner, or a small one beside a snack, makes the day full.
+    expect(full([at(1, 8, 0, 400), at(1, 12, 30, 450), at(1, 19, 0, 300)])).toBe(true)
+    expect(full([at(1, 8, 0, 400), at(1, 12, 30, 450), at(1, 17, 30, 150), at(1, 19, 30, 100)])).toBe(true)
+  })
+
+  it('counts a late lunch the clock filed as a snack', () => {
+    expect(slotForTime(at(1, 15, 15, 250).time)).toBe('snack')
+    expect(full([at(1, 8, 0, 200), at(1, 15, 15, 250), at(1, 19, 0, 300)])).toBe(true)
+    expect(full([at(1, 8, 0, 200), at(1, 13, 0, 250), at(1, 19, 0, 300)])).toBe(true)
+    // A snack eaten later than that, or one logged for the day afterwards, is still a snack.
+    expect(full([at(1, 8, 0, 200), at(1, 22, 30, 250), at(1, 19, 0, 300)])).toBe(false)
+    const addedNextMorning = at(1, 15, 30, 250, { createdAt: startOfDayMs(ago(0)) + 9 * 3_600_000 })
+    expect(full([at(1, 8, 0, 200), addedNextMorning, at(1, 19, 0, 300)])).toBe(false)
+  })
+
+  it('does not count a snack typed in later the same day as lunch: it stays a snack', () => {
+    const time = startOfDayMs(ago(1)) + (15 * 60 + 30) * 60_000
+    // Typed in at 21:00 for 15:30.
+    const typedLater = at(1, 15, 30, 250, { createdAt: startOfDayMs(ago(1)) + 21 * 3_600_000 })
+    expect(full([at(1, 8, 0, 200), typedLater, at(1, 19, 0, 300)])).toBe(false)
+    // Saved within half an hour of eating it, as it was eaten: still a late lunch.
+    const savedSoon = at(1, 15, 30, 250, { createdAt: time + 25 * 60_000 })
+    expect(full([at(1, 8, 0, 200), savedSoon, at(1, 19, 0, 300)])).toBe(true)
+    // An hour later is no longer "as it was eaten".
+    const savedLater = at(1, 15, 30, 250, { createdAt: time + 60 * 60_000 })
+    expect(full([at(1, 8, 0, 200), savedLater, at(1, 19, 0, 300)])).toBe(false)
+  })
+
+  it('trusts a slot chosen by hand, and adds up the meals logged under it', () => {
+    const lunch = { slot: 'lunch' as const }
+    expect(full([at(1, 8, 0, 200), at(1, 9, 0, 100, lunch), at(1, 9, 5, 100, lunch), at(1, 19, 0, 300)])).toBe(true)
+    expect(full([at(1, 8, 0, 200), at(1, 9, 0, 100, lunch), at(1, 19, 0, 300)])).toBe(false)
+  })
+
+  it('without a resting energy, any energy in each main meal counts', () => {
+    const meals = [at(1, 8, 0, 40), at(1, 12, 30, 40), at(1, 19, 0, 40)]
+    expect(insightDays(meals, ago(1), ago(1))[0]?.mainMeals).toBe(true)
+    expect(insightDays(meals.slice(0, 2), ago(1), ago(1))[0]?.mainMeals).toBe(false)
   })
 })
 
@@ -786,7 +941,10 @@ function randomInput(seed: number, hostile: boolean): InsightInput {
     return { id: `w${i}`, date: addDays(today, -daysAgo), time: 0, kg: n(startKg - drift * (90 - daysAgo) + between(-1, 1)) }
   })
   const trend = weightTrend(weights, { until: today })
-  const measuredRate = weeklyRateKg(trend)
+  // As the coach does it: the confident pace, with its uncertainty for the "too fast" rule. One in
+  // five inputs gets a made-up pace instead, taken as exact.
+  const pace = estimatePace(weights, today)
+  const measuredRate = confidentPaceKg(pace)
   const rate = r() < 0.2 ? n(between(-2.5, 2)) : measuredRate
   const currentKg = trend[trend.length - 1]?.trendKg ?? startKg
   const tdeeEstimate: TdeeEstimate | null = maybe({
@@ -816,7 +974,9 @@ function randomInput(seed: number, hostile: boolean): InsightInput {
   const recentDays: InsightDay[] = Array.from({ length: 14 }, (_, i) => {
     const logged = r() < 0.8
     const kcal = logged ? n(Math.max(0, intakeLevel + between(-600, 600))) : 0
-    return { date: addDays(today, i - 13), totals: { kcal, proteinG: n(kcal / 20), carbsG: kcal / 10, fatG: kcal / 30 }, logged }
+    // Every third day of a seed in two has its three main meals logged.
+    const mainMeals = logged && seed % 2 === 0 && i % 3 === 0
+    return { date: addDays(today, i - 13), totals: { kcal, proteinG: n(kcal / 20), carbsG: kcal / 10, fatG: kcal / 30 }, logged, mainMeals }
   })
   const eatenToday = r() < 0.3 ? 0 : between(0, 4000)
   const current = pick([0, 1, 3, 7, 14, 30, 60, 100, Math.floor(between(0, 400))])
@@ -830,6 +990,7 @@ function randomInput(seed: number, hostile: boolean): InsightInput {
     recentDays,
     trend,
     weeklyRateKg: rate,
+    ...(rate === measuredRate ? { pace } : {}),
     projection: projected,
     tdeeEstimate,
     adaptiveTargets,
@@ -893,8 +1054,16 @@ describe('buildInsights: property-style checks', () => {
         expect(text).not.toMatch(/\b(lose|losing) (weight )?(faster|more quickly)|speed up/i)
         if (insight.id === 'below-floor') {
           const aims = [...insight.body.matchAll(/(?:toward your|to at least) ([\d,.\s]+) kcal/g)].map((m) => Number((m[1] ?? '').replace(/[^\d]/g, '')))
-          expect(aims.length).toBe(1)
-          for (const aim of aims) expect(aim).toBeGreaterThanOrEqual(floor)
+          const plan = i.targets.kcal
+          if (plan > 0 && plan < floor && !i.targets.customKcal) {
+            // The app's own plan is under the floor: the card names the plan and asks for no more than it.
+            expect(aims, `seed ${seed}`).toEqual([])
+            expect(insight.body).toContain(`under your plan of ${formatKcal(plan)} kcal`)
+            expect(insight.body).toContain('eating up to your plan')
+          } else {
+            expect(aims.length, `seed ${seed}`).toBe(1)
+            for (const aim of aims) expect(aim).toBeGreaterThanOrEqual(floor)
+          }
         }
       }
     }

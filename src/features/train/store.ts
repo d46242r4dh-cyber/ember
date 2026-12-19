@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { saveWorkout, useWorkout } from '@/lib/queries'
 import type { Workout } from '@/lib/types'
+import { applyEdit } from './logic/draft'
 
 /** How long typing may pause before it is written. */
 const TYPING_DELAY_MS = 400
@@ -71,8 +72,9 @@ export function useWorkoutDraft(workoutId: string): WorkoutDraft {
   const change = useCallback<WorkoutDraft['change']>((fn, options) => {
     const before = current.current
     if (!before || discarded.current) return
-    const next = fn(before)
-    if (next === before) return
+    // Stamped with the edit's time, so the copy on screen (which finishing reads) is never older than the edit.
+    const next = applyEdit(before, fn, Date.now())
+    if (!next) return
     current.current = next
     dirty.current = true
     setWorkout(next)

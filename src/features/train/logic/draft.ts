@@ -361,6 +361,20 @@ export function finishTime(workout: Pick<Workout, 'startedAt' | 'updatedAt'>, no
   return Math.min(Math.max(end, start + MINUTE_MS), start + IN_PROGRESS_WINDOW_MS)
 }
 
+/**
+ * The workout after an edit made at `now`: what `fn` returns, stamped with the
+ * time of the edit (`updatedAt` only ever moves forward), or null when `fn`
+ * changed nothing. The logger keeps this copy on screen while the database
+ * stamps its own, so finishing reads the latest edit's time, not the save
+ * before it: one tick after a long pause must not end the workout back then.
+ */
+export function applyEdit(workout: Workout, fn: (workout: Workout) => Workout, now: number): Workout | null {
+  const next = fn(workout)
+  if (next === workout) return null
+  if (!finite(now) || (finite(next.updatedAt) && next.updatedAt >= now)) return next
+  return { ...next, updatedAt: now }
+}
+
 /** Minutes a workout took, to one decimal; null while it has no end. Never negative. */
 export function durationMin(workout: Pick<Workout, 'startedAt' | 'endedAt'>): number | null {
   if (!finite(workout.endedAt) || !finite(workout.startedAt)) return null

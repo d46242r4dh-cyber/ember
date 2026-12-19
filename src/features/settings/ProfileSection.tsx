@@ -5,7 +5,7 @@ import { updateProfile, useProfile } from '@/lib/settings'
 import type { Profile, Sex, UnitSystem } from '@/lib/types'
 import { round } from '@/lib/units'
 import { Banner, Button, Card, NumberField, Segmented, Skeleton, TextField, useToast } from '@/ui'
-import { SectionPage } from './parts'
+import { SectionPage, useSectionDraft } from './parts'
 
 const SEX_OPTIONS: readonly { value: Sex; label: string }[] = [
   { value: 'female', label: 'Female' },
@@ -25,10 +25,14 @@ interface ProfileDraft {
   units: UnitSystem
 }
 
+function draftOf(profile: Profile): ProfileDraft {
+  return { name: profile.name ?? '', sex: profile.sex, birthYear: profile.birthYear, heightCm: profile.heightCm, units: profile.units }
+}
+
 function ProfileForm({ profile }: { profile: Profile }) {
   const toast = useToast()
   const [now] = useState(() => Date.now())
-  const [draft, setDraft] = useState<ProfileDraft>({ name: profile.name ?? '', sex: profile.sex, birthYear: profile.birthYear, heightCm: profile.heightCm, units: profile.units })
+  const { draft, setDraft, restored, base: openedWith } = useSectionDraft<ProfileDraft>('profile', () => draftOf(profile))
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const set = (patch: Partial<ProfileDraft>) => setDraft((current) => ({ ...current, ...patch }))
@@ -57,8 +61,20 @@ function ProfileForm({ profile }: { profile: Profile }) {
     }
   }
 
+  const invalid = Boolean(yearError || tallError)
   return (
-    <SectionPage title="Profile" dirty={dirty}>
+    <SectionPage
+      title="Profile"
+      dirty={dirty}
+      draft={{
+        section: 'profile',
+        value: draft,
+        base: openedWith,
+        restored,
+        save: { label: 'Save changes', disabled: !dirty || invalid, saving, onSave: () => void save() },
+        onDiscard: () => setDraft(draftOf(profile)),
+      }}
+    >
       <Card>
         <div className="stack">
           <TextField label="Name" value={draft.name} onChange={(name) => set({ name })} placeholder="Optional" autoCapitalize="words" maxLength={40} enterKeyHint="done" />
@@ -80,7 +96,7 @@ function ProfileForm({ profile }: { profile: Profile }) {
       </Card>
       <p className="t-small t-muted">Your weight is not set here. Log a weigh-in and the plan follows it.</p>
       {failed ? <Banner kind="critical" title="The profile could not be saved">Storage on this phone may be full. Free some space, then save again.</Banner> : null}
-      <Button variant="primary" size="lg" block disabled={!dirty || Boolean(yearError || tallError)} loading={saving} onClick={() => void save()}>
+      <Button variant="primary" size="lg" block disabled={!dirty || invalid} loading={saving} onClick={() => void save()}>
         Save changes
       </Button>
     </SectionPage>

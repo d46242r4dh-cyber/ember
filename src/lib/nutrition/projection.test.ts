@@ -186,7 +186,9 @@ describe('projectGoal: maintenance', () => {
     ['at the starting weight', 80, null, 'on-track'],
     ['0.8 kg up, exactly 1%', 80.8, null, 'on-track'],
     ['0.8 kg down, exactly 1%', 79.2, null, 'on-track'],
-    ['0.9 kg up, no pace', 80.9, null, 'wrong-way'],
+    // Outside the band with no confident pace, the direction is not known yet: no "moving away".
+    ['0.9 kg up, no pace', 80.9, null, 'no-data'],
+    ['2 kg down, no pace', 78, null, 'no-data'],
     ['2 kg up and still rising', 82, 0.3, 'wrong-way'],
     ['2 kg up and flat', 82, 0, 'wrong-way'],
     ['2 kg up and coming back', 82, -0.2, 'behind'],

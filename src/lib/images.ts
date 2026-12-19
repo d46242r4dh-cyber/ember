@@ -63,8 +63,9 @@ export async function prepareImage(file: Blob, maxEdge = 1280, quality = 0.82): 
   }
 }
 
-export async function savePhoto(image: PreparedImage): Promise<string> {
-  const record: PhotoRecord = {
+/** A photo as the photo store keeps it, with a new id, ready to write (for writes that go with others in one transaction). */
+export async function photoRecord(image: PreparedImage): Promise<PhotoRecord> {
+  return {
     id: newId(),
     data: await image.blob.arrayBuffer(),
     mime: image.blob.type || 'image/jpeg',
@@ -72,8 +73,18 @@ export async function savePhoto(image: PreparedImage): Promise<string> {
     height: image.height,
     createdAt: Date.now(),
   }
+}
+
+export async function savePhoto(image: PreparedImage): Promise<string> {
+  const record = await photoRecord(image)
   await db.photos.put(record)
   return record.id
+}
+
+/** True while a photo is in the photo store. */
+export async function photoStored(photoId: string | undefined): Promise<boolean> {
+  if (!photoId) return false
+  return (await db.photos.where('id').equals(photoId).count()) > 0
 }
 
 export async function deletePhoto(photoId: string | undefined): Promise<void> {

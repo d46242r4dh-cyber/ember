@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertTriangle, CheckCircle2, Flame, Info, OctagonAlert } from 'lucide-react'
 import { Button } from './Button'
+import { DOCK_SELECTOR, dockClearance } from './dock'
+import { withToast } from './toasts'
 import { useFocusTrap, useScrollLock } from './Sheet'
 
 // ---------------------------------------------------------------- toast
@@ -11,6 +13,8 @@ export interface ToastOptions {
   /** Milliseconds on screen. */
   duration?: number
   action?: { label: string; onClick: () => void }
+  /** A toast with a key replaces any toast on screen with the same key, so one notice never shows twice. */
+  key?: string
 }
 
 interface ToastItem extends ToastOptions {
@@ -37,16 +41,39 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const toast = useCallback<ToastFn>((message, options = {}) => {
     const id = nextId.current++
-    setItems((list) => [...list.slice(-2), { id, message, ...options }])
+    setItems((list) => withToast(list, { id, message, ...options }))
     const duration = options.duration ?? (options.action ? 6000 : options.kind === 'error' ? 5500 : 3200)
     window.setTimeout(() => dismiss(id), duration)
   }, [dismiss])
+
+  // While a toast shows, keep it above every bar docked at the bottom (dock.ts): a sheet's Save, the tab bar,
+  // the Log button. Measured, not guessed, and followed while a sheet slides in or the keyboard opens.
+  const box = useRef<HTMLDivElement>(null)
+  const showing = items.length > 0
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!showing || !el) return
+    const place = () => {
+      const docks = Array.from(document.querySelectorAll(DOCK_SELECTOR), (node) => node.getBoundingClientRect())
+      el.style.setProperty('--toast-clear', `${dockClearance(docks, window.innerHeight)}px`)
+    }
+    place()
+    const timer = window.setInterval(place, 200)
+    const viewport = window.visualViewport
+    viewport?.addEventListener('resize', place)
+    window.addEventListener('resize', place)
+    return () => {
+      window.clearInterval(timer)
+      viewport?.removeEventListener('resize', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [showing])
 
   return (
     <ToastContext.Provider value={toast}>
       {children}
       {createPortal(
-        <div className="toasts" role="status" aria-live="polite">
+        <div ref={box} className="toasts" role="status" aria-live="polite">
           {items.map((t) => (
             <div key={t.id} className={`toast${t.kind === 'error' ? ' toast--error' : ''}`}>
               <span className="toast__msg">{t.message}</span>

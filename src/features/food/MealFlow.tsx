@@ -5,20 +5,21 @@ import { navigate, useRoute } from '@/app/router'
 import { isISODate, todayISO } from '@/lib/dates'
 import type { FoodHit } from '@/lib/food/search'
 import { newId } from '@/lib/id'
-import { savePhoto } from '@/lib/images'
+import { photoRecord, photoStored, savePhoto } from '@/lib/images'
 import { useTargets } from '@/lib/nutrition/useTargets'
 import { deleteMeal, MEAL_SLOT_LABEL, restoreMeal, saveAsSavedFood, saveMeal, slotForTime, touchSavedFood, useMeal, useMeals, useWorkoutsOn } from '@/lib/queries'
 import { useSettings } from '@/lib/settings'
 import type { FoodItem, SavedFood } from '@/lib/types'
 import { Banner, Button, Sheet, Skeleton, useConfirm, useToast } from '@/ui'
 import { EditorBody, EditorFooter, useRefine } from './flow/Editor'
-import { FlowTitle, NoKeyBody } from './flow/parts'
+import { FlowTitle, NoKeyBody, type Shot } from './flow/parts'
 import { AmountBody, AmountFooter, SavedBody, SearchBody, useAmountPicker, useFoodSearch } from './flow/pickers'
 import { BarcodeBody, DescribeBody, DescribeFooter, LabelBody, LabelFooter, PhotoBody, PhotoFooter, useBarcodeStart, useDescribeStart, useLabelStart, usePhotoStart } from './flow/starts'
 import { blankItem, copySavedItems } from './logic/amounts'
 import { dayBudgetKcal, timeForNewMeal } from './logic/day'
 import { draftFromMeal, draftReducer, isDirty, newDraft, toMealInput, type MealDraft } from './logic/draft'
-import { discardPhotoIfUnused, logSavedFood, undoNewMeal } from './store'
+import { keptChoice, keptStack, offerLine, type KeptMeal } from './logic/kept'
+import { claimKeptMeal, declineKeptMeal, discardPhotoIfUnused, dropKeptMeal, forgetKeptMeal, logSavedFood, putAwayMeal, readKeptMeal, storedImage, undoNewMeal } from './store'
 import './food.css'
 
 type StepKind = 'photo' | 'describe' | 'barcode' | 'label' | 'search' | 'saved' | 'amount' | 'editor'
@@ -200,6 +201,132 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
     refine.task.cancel()
   }
 
+  // ---------------------------------------------------------------- put away while the page is hidden (logic/kept.ts)
+
+  /** Every read and write of the kept meal, one after another: a put-away still running ends before the sheet forgets it. */
+  const keeping = useRef<Promise<void>>(Promise.resolve())
+  const queue = useCallback((job: () => Promise<void>) => {
+    keeping.current = keeping.current.then(job).catch(() => undefined)
+  }, [])
+  /**
+   * This sheet's mark on the meal it puts away. Closing forgets the kept meal only when it carries
+   * this mark (the sheet put it away, or took it up again), so with Ember open in two tabs one
+   * sheet never forgets the other's meal.
+   */
+  const [sheet] = useState(() => newId())
+  /** Set when the sheet closes for good: nothing is put away after that. */
+  const closed = useRef(false)
+  /** The picked photo as written for the kept meal: written once, and a meal saved from it uses the same copy while it is there. */
+  const keptShot = useRef<{ shot: Shot; id: string } | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  /** What the sheet holds right now, as it would be kept; null when there is nothing worth keeping. */
+  const holding = useRef<() => { kept: KeptMeal; shot: Shot | null } | null>(() => null)
+  holding.current = () => {
+    if (usingFixture || (editId && !initial.existing)) return null
+    const shot = photo.photo.shot
+    const steps = keptStack({ stack, editing: Boolean(editId), dirty: isDirty(draft, initial), shot: shot !== null, describe: describe.text, correction: refine.correction })
+    if (!steps) return null
+    const { existing, ...rest } = draft
+    const edit = existing ?? initial.existing
+    return {
+      kept: { v: 1, at: Date.now(), sheet, ...(edit ? { edit: { id: edit.id, updatedAt: edit.updatedAt } } : {}), stack: steps, draft: rest, describe: describe.text, note: photo.note, correction: refine.correction },
+      shot,
+    }
+  }
+
+  // An iPhone can close the app at any moment once it is in the background: write down what is here whenever the page is hidden.
+  useEffect(() => {
+    const putAway = () => {
+      if (closed.current) return
+      const now = holding.current()
+      queue(async () => {
+        if (!now) {
+          // Nothing left worth keeping: what this sheet put away before is out of date.
+          await forgetKeptMeal(sheet, keptShot.current?.id)
+          return
+        }
+        const { shot } = now
+        if (!shot) {
+          await putAwayMeal(now.kept)
+          return
+        }
+        // The copy stored before is used again while it is there; otherwise the picture is stored
+        // again with the meal, in the same write. Without room for it the meal is kept without it.
+        const held = keptShot.current
+        const record = await photoRecord(shot.image).catch(() => null)
+        const shotId = await putAwayMeal(now.kept, { reuse: held && held.shot === shot ? held.id : undefined, record })
+        if (shotId) keptShot.current = { shot, id: shotId }
+      })
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') putAway()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', putAway)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', putAway)
+    }
+  }, [queue, sheet])
+
+  /** The sheet is closing for good (saved, cancelled, deleted): forget the meal it put away, unless another sheet has put one away since. */
+  const finish = () => {
+    closed.current = true
+    const own = keptShot.current?.id
+    queue(() => forgetKeptMeal(sheet, own))
+  }
+
+  // When the sheet opens, look for a meal put away earlier and offer it back. Never restored without asking.
+  const [offer, setOffer] = useState<KeptMeal | null>(null)
+  const looked = useRef(false)
+  useEffect(() => {
+    if (looked.current || usingFixture || (editId && stored === undefined)) return
+    looked.current = true
+    queue(async () => {
+      const kept = await readKeptMeal()
+      if (!kept) return
+      const choice = keptChoice(kept, { editId, stored: editId ? (stored ?? null) : undefined }, Date.now())
+      if (choice === 'drop') await dropKeptMeal()
+      else if (choice === 'offer' && mounted.current) setOffer(kept)
+    })
+  }, [editId, stored, usingFixture, queue])
+
+  // Once the person starts on something else the offer has had its chance; the kept meal stays until it is replaced.
+  useEffect(() => {
+    if (offer && hasWork) setOffer(null)
+  }, [offer, hasWork])
+
+  const pickUp = async (kept: KeptMeal) => {
+    setOffer(null)
+    // From now on the kept meal is this sheet's to forget.
+    queue(() => claimKeptMeal(kept, sheet))
+    const image = kept.shotId ? await storedImage(kept.shotId).catch(() => null) : null
+    if (!mounted.current || closed.current) return
+    dispatch({ type: 'restore', draft: { ...kept.draft, ...(initial.existing ? { existing: initial.existing } : {}) } })
+    describe.setText(kept.describe)
+    photo.setNote(kept.note)
+    refine.setCorrection(kept.correction)
+    if (image && kept.shotId) {
+      const shot = photo.photo.set(image)
+      if (shot) keptShot.current = { shot, id: kept.shotId }
+    }
+    setOpenItem(null)
+    setStack(kept.stack)
+  }
+
+  const startOver = () => {
+    const declined = offer
+    setOffer(null)
+    if (declined) queue(() => declineKeptMeal(declined))
+  }
+
   const requestClose = async () => {
     if (saving) return
     if (hasWork && !noKeyShown) {
@@ -211,6 +338,7 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
       if (!ok) return
     }
     stop()
+    finish()
     onClose()
   }
 
@@ -220,6 +348,7 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
       if (!ok) return
     }
     stop()
+    finish()
     onClose()
     navigate('/settings/ai')
   }
@@ -231,11 +360,17 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
       const before = draft.existing
       let photoId = draft.photoId
       const shot = photo.photo.shot
-      if (!photoId && shot) photoId = await savePhoto(shot.image)
+      if (!photoId && shot) {
+        // The copy already written for the kept meal, when there is one and it is still there (a
+        // sheet in another tab may have dropped it): the photo is stored once.
+        const held = keptShot.current
+        photoId = held && held.shot === shot && (await photoStored(held.id)) ? held.id : await savePhoto(shot.image)
+      }
       const meal = await saveMeal(toMealInput({ ...draft, ...(photoId ? { photoId } : {}) }))
       if (draft.keepSaved) await saveAsSavedFood(meal.title, { items: meal.items, ...(photoId ? { photoId } : {}) })
       for (const id of draft.savedIds) await touchSavedFood(id)
       stop()
+      finish()
       onClose()
       toast(before ? 'Meal updated' : `Saved to ${MEAL_SLOT_LABEL[meal.slot].toLowerCase()}`, {
         action: { label: 'Undo', onClick: () => void (before ? restoreMeal(before) : undoNewMeal(meal)) },
@@ -252,6 +387,7 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
     try {
       const removed = await deleteMeal(editId)
       stop()
+      finish()
       onClose()
       if (!removed) return
       let undone = false
@@ -280,6 +416,7 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
     setSaving(true)
     try {
       const meal = await logSavedFood(saved, { date: draft.date, time: draft.time, slot: draft.slot })
+      finish()
       onClose()
       toast(`${saved.name} added to ${MEAL_SLOT_LABEL[meal.slot].toLowerCase()}`, { action: { label: 'Undo', onClick: () => void undoNewMeal(meal) } })
     } catch {
@@ -422,8 +559,26 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
       footer={footer || undefined}
     >
       <div ref={bodyRef} className="food-body" key={top}>
+        {offer && !hasWork ? <KeptOffer text={offerLine(offer, now)} onContinue={() => void pickUp(offer)} onStartOver={startOver} /> : null}
         {body}
       </div>
     </Sheet>
+  )
+}
+
+/** One line at the top of a new sheet: the meal put away earlier, offered back. Nothing comes back unless asked for. */
+function KeptOffer({ text, onContinue, onStartOver }: { text: string; onContinue: () => void; onStartOver: () => void }) {
+  return (
+    <div className="food-kept" role="status">
+      <span className="food-kept__text">{text}</span>
+      <span className="food-kept__actions">
+        <Button size="sm" variant="ghost" onClick={onStartOver}>
+          Start over
+        </Button>
+        <Button size="sm" variant="primary" onClick={onContinue}>
+          Continue
+        </Button>
+      </span>
+    </div>
   )
 }

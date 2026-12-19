@@ -10,7 +10,7 @@ import { updateProfile, updateSettings, useSettings } from '@/lib/settings'
 import type { ActivityLevel, GoalType, Profile, Settings } from '@/lib/types'
 import { formatKcal, formatWeight, round } from '@/lib/units'
 import { Banner, Button, Card, NumberField, Section, Segmented, SelectField, SettingRow, Skeleton, Toggle, useToast } from '@/ui'
-import { Disclosure, SectionPage } from './parts'
+import { Disclosure, SectionPage, useSectionDraft } from './parts'
 
 const GOAL_OPTIONS: readonly { value: GoalType; label: string }[] = [
   { value: 'lose', label: 'Lose' },
@@ -59,8 +59,9 @@ function GoalForm({ profile, weightKg, settings, measuredTdee }: { profile: Prof
   const [now] = useState(() => Date.now())
   const today = todayISO(now)
   const units = profile.units
-  const [draft, setDraft] = useState<GoalDraft>(() => draftOf(profile))
-  const [byHand, setByHand] = useState(profile.calorieTargetOverride !== undefined || profile.macroOverride !== undefined)
+  const { draft, setDraft, restored, base: openedWith } = useSectionDraft<GoalDraft>('goal', () => draftOf(profile))
+  // Open when targets are set by hand, also when that is among the changes kept from the last visit.
+  const [byHand, setByHand] = useState(profile.calorieTargetOverride !== undefined || profile.macroOverride !== undefined || draft.kcal !== null || draft.proteinG !== null || draft.carbsG !== null || draft.fatG !== null)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
   const set = (patch: Partial<GoalDraft>) => setDraft((current) => ({ ...current, ...patch }))
@@ -118,7 +119,18 @@ function GoalForm({ profile, weightKg, settings, measuredTdee }: { profile: Prof
 
   const floor = KCAL_FLOOR[profile.sex]
   return (
-    <SectionPage title="Goal and plan" dirty={dirty}>
+    <SectionPage
+      title="Goal and plan"
+      dirty={dirty}
+      draft={{
+        section: 'goal',
+        value: draft,
+        base: openedWith,
+        restored,
+        save: { label: 'Save plan', disabled: !dirty || Boolean(targetError), saving, onSave: () => void save() },
+        onDiscard: () => setDraft(draftOf(profile)),
+      }}
+    >
       <PlanCard preview={preview} note={dirty ? 'With the changes below, not saved yet' : preview.targets.customKcal ? 'Set by hand' : undefined} />
       {limit ? <Banner title="Plan adjusted">{limit}</Banner> : null}
       <div className="settings-prose t-small t-muted">

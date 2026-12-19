@@ -158,6 +158,23 @@ first history records of each connection with their readings.
   measures what you actually burn from your own data and adjusts in small steps.
 - **Trend.** The weight shown is a smoothed trend, because a single weigh-in moves with water
   and meals.
+- **Pace.** How fast your weight is changing is measured from the weigh-ins together with its
+  own margin of error, so it does not lag behind the scale. The margin widens when weigh-ins
+  swing together for days, as with water held over a monthly cycle. The status (on track,
+  ahead, behind) and the date at your pace appear only once that margin is small, usually
+  after three to five weeks of regular weigh-ins, and again for a while after a break from the
+  scale. Until then Progress counts down the weigh-ins it still needs, once it knows how often
+  you weigh in, and gives the date your plan would reach. The "too fast" warning can come
+  sooner, but only for a loss well over 1% of your weight a week, and Progress then shows that
+  rough pace too. Neither the status nor the warning shows while your last weigh-in is more
+  than a week old.
+- **Full days of logging.** Averages of what you eat count a day once it reaches about 60% of
+  your resting energy, or once breakfast, lunch and dinner each hold at least a tenth of it.
+  The coaching notes, the Eating averages on Progress and the measured burn all count the same
+  days. So someone who eats very little across three meals still gets the note about eating
+  too little, while a small snack the app happened to file as dinner does not make a
+  half-logged day count. Something logged as it is eaten between 15:00 and 17:00, which the app
+  files under snacks, counts as lunch; something typed in later does not.
 - **Sleep, recovery and strain** are Ember's own calculations from heart rate, heart-rate
   variability and movement. They are in the spirit of what fitness bands show, they are not the
   same formulas, and the numbers will differ from any official app.

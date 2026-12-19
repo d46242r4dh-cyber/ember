@@ -13,7 +13,7 @@ const MIN_SPAN_DAYS = 14
 export interface WeightChartProps {
   /** Daily trend from the first weigh-in to today. */
   trend: readonly TrendPoint[]
-  /** Measured pace, signed kg per week; null when not known yet. */
+  /** Measured pace, signed kg per week, once it is confident; null until then, and no dashed line is drawn. */
   weeklyRateKg: number | null
   /** Goal weight, or the weight being kept; undefined when none is set. */
   goalKg: number | undefined

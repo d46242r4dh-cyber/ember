@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { navigate } from '@/app/router'
 import { useCapture } from '@/app/capture'
 import { addDays, diffDays, formatMonthDay, fromISODate } from '@/lib/dates'
-import { completeDayMinKcal, MIN_COMPLETE_DAYS, MIN_TDEE_WEIGH_INS, type TdeeEstimate } from '@/lib/nutrition/adaptive'
+import { MIN_COMPLETE_DAYS, MIN_TDEE_WEIGH_INS, type TdeeEstimate } from '@/lib/nutrition/adaptive'
+import { completeDayMinKcal } from '@/lib/nutrition/fullDay'
 import type { Insight, InsightActionKind } from '@/lib/nutrition/insights'
 import type { Streak } from '@/lib/nutrition/streaks'
 import { KCAL_PER_KG, type Targets } from '@/lib/nutrition/targets'
@@ -79,7 +80,7 @@ export function CoachCards({ insights, onHide }: { insights: readonly Insight[];
 // ---------------------------------------------------------------- eating
 
 export interface EatingCardProps {
-  /** One entry per day for the last 28 days, today last (from totalsByDay). */
+  /** One entry per day for the last 28 days, today last, with its main meals (from loggedDays). */
   days: readonly DayIntake[]
   targets: Targets
   streak: Streak
@@ -205,11 +206,11 @@ export function EnergyCard({ estimate, formulaKcal, targets, adaptive, have, uni
         <Stat label="Formula" value={formatKcal(formulaKcal)} unit="kcal" />
       </Stats>
       <p className="progress-note">
-        Measured from your own numbers: what you ate, plus or minus the energy in the weight your trend lost or gained ({formatKcal(KCAL_PER_KG)} kcal per kg). {confidence.why}
+        Measured from your own numbers: what you ate, plus or minus the energy in the weight you lost or gained over the same days ({formatKcal(KCAL_PER_KG)} kcal per kg). {confidence.why}
       </p>
       <Rows>
         <Row label="Average eaten" value={`${formatKcal(estimate.meanIntakeKcal)} kcal a day`} />
-        <Row label="Trend change" value={`${formatSigned(change, 1)} ${unit} in ${daysWords(estimate.windowDays)}`} />
+        <Row label="Weight change" value={`${formatSigned(change, 1)} ${unit} in ${daysWords(estimate.windowDays)}`} />
         <Row label="Days of food used" value={`${formatNumber(estimate.completeDays)} of ${formatNumber(estimate.windowDays)}`} />
         <Row label="Weigh-ins used" value={formatNumber(estimate.weighIns)} />
       </Rows>

@@ -9,6 +9,7 @@ import { clearAllData, hasOwnData, OwnDataError, seedDemoData } from '@/lib/demo
 import { getSettings, updateSettings, useSettings } from '@/lib/settings'
 import { formatNumber } from '@/lib/units'
 import { Banner, Button, ListRow, Row, Rows, Section, Sheet, Skeleton, TextField, useConfirm, useToast } from '@/ui'
+import { forgetAllChanges } from './kept'
 import { formatBytes, SectionPage } from './parts'
 
 /** What a backup's tables are called when their counts are listed; kv (settings) is described in words instead. */
@@ -183,6 +184,8 @@ export function DataSection() {
   const undoWith = (snapshot: Blob, lastBackupAt: number) => async () => {
     try {
       await importBackup(snapshot, 'replace')
+      // Changes left unsaved in other sections belonged to the data that was just replaced.
+      forgetAllChanges()
       await updateSettings({ lastBackupAt })
       toast('Undone. Your data is as it was.')
     } catch {
@@ -206,6 +209,9 @@ export function DataSection() {
       const before = await getSettings()
       const snapshot = await exportBackup()
       const result = await importBackup(picked.file, mode)
+      // Changes left unsaved in Goal and plan or Profile were made to the profile that is now replaced.
+      const profile = result.tables.profile
+      if (mode === 'replace' || (profile && profile.added + profile.updated > 0)) forgetAllChanges()
       // After a replace the data here is the backup's data, so the backup is the latest copy of it.
       if (mode === 'replace' && picked.summary.exportedAt > 0 && picked.summary.exportedAt <= Date.now()) {
         await updateSettings({ lastBackupAt: Math.max(picked.summary.exportedAt, (await getSettings()).lastBackupAt) })
@@ -269,6 +275,7 @@ export function DataSection() {
       const before = await getSettings()
       const snapshot = await exportBackup()
       await seedDemoData()
+      forgetAllChanges()
       toast('Sample data loaded', { duration: 12_000, action: { label: 'Undo', onClick: () => void undoWith(snapshot, before.lastBackupAt)() } })
       void refreshStorage()
     } catch (error) {
@@ -285,6 +292,9 @@ export function DataSection() {
       // Without a profile the app shows first-run setup; make sure it starts from a clean address.
       navigate('/today', { replace: true })
       await clearAllData()
+      // Unsaved changes in other sections belonged to the data that is gone: they must not come back
+      // over the next setup, nor hold updates back.
+      forgetAllChanges()
     } catch {
       if (alive.current) {
         setBusy(null)

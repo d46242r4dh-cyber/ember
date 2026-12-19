@@ -3,13 +3,14 @@ import { Dumbbell, LineChart, Utensils } from 'lucide-react'
 import { navigate } from '@/app/router'
 import { useCapture } from '@/app/capture'
 import { addDays, diffDays, todayISO } from '@/lib/dates'
-import { completeDayMinKcal, MAX_PLAUSIBLE_DAY_KCAL, MAX_TDEE_WINDOW_DAYS } from '@/lib/nutrition/adaptive'
+import { MAX_TDEE_WINDOW_DAYS } from '@/lib/nutrition/adaptive'
 import { useCoach } from '@/lib/nutrition/coach'
+import { completeDayMinKcal, isCompleteDay, loggedDays } from '@/lib/nutrition/fullDay'
 import type { Insight } from '@/lib/nutrition/insights'
 import { keptWeightKg } from '@/lib/nutrition/projection'
 import { formulaTdee } from '@/lib/nutrition/targets'
 import { dailyWeights } from '@/lib/nutrition/trend'
-import { totalsByDay, useMealsBetween, useWeights, useWorkouts } from '@/lib/queries'
+import { useMealsBetween, useWeights, useWorkouts } from '@/lib/queries'
 import { setKv, useKv } from '@/lib/settings'
 import { weeklyTraining } from '@/lib/training/strength'
 import type { ISODate } from '@/lib/types'
@@ -42,7 +43,9 @@ export function ProgressScreen(_props: Record<string, never>) {
   const workouts = useWorkouts()
   const hidden = useKv<Record<string, ISODate>>(HIDDEN_KEY, NOTHING_HIDDEN)
 
-  const days = useMemo(() => (meals ? totalsByDay(meals, addDays(today, -EATING_LOOKBACK_DAYS), today) : []), [meals, today])
+  // With its main meals, so a full day is the same here as for the coach and the measured burn (fullDay.ts).
+  const bmr = coach ? coach.targets.bmr : null
+  const days = useMemo(() => (meals ? loggedDays(meals, addDays(today, -EATING_LOOKBACK_DAYS), today, bmr) : []), [meals, today, bmr])
   const weeks = useMemo(() => (workouts ? weeklyTraining(workouts, TRAINING_WEEKS, today) : []), [workouts, today])
   const weighIns = useMemo(() => (weights ? dailyWeights(weights).filter((d) => d.date <= today) : []), [weights, today])
 
@@ -70,11 +73,11 @@ export function ProgressScreen(_props: Record<string, never>) {
   const hasEating = days.some((d) => d.logged)
   const hasTraining = weeks.some((w) => w.sessions > 0)
 
-  // What the burn measurement has to work with: the same window and "complete day" rule adaptive.ts applies.
+  // What the burn measurement has to work with: the same window and full-day rule adaptive.ts applies.
   const windowStart = addDays(today, -MAX_TDEE_WINDOW_DAYS)
   const minKcal = completeDayMinKcal(targets.bmr)
   const have = {
-    completeDays: days.filter((d) => d.logged && d.date >= windowStart && d.date < today && d.totals.kcal >= minKcal && d.totals.kcal <= MAX_PLAUSIBLE_DAY_KCAL).length,
+    completeDays: days.filter((d) => d.date >= windowStart && d.date < today && isCompleteDay(d, minKcal)).length,
     weighInDays: weighIns.filter((d) => d.date >= windowStart).length,
   }
   // The same weight loadTargets sizes the plan for: the latest weigh-in, or the starting weight.
@@ -151,6 +154,8 @@ export function ProgressScreen(_props: Record<string, never>) {
         projection={coach.projection}
         trend={coach.trend}
         weeklyRateKg={coach.weeklyRateKg}
+        pace={coach.pace}
+        tooFast={coach.tooFast}
         weighInDays={weighIns.length}
         today={today}
         onLogWeight={logWeight}

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import type { ISODate, MealSlot } from '@/lib/types'
+import { useWork } from './work'
 
 /** Ways to start logging a meal. */
 export type MealMode = 'photo' | 'describe' | 'barcode' | 'label' | 'search' | 'saved' | 'manual'
@@ -36,6 +37,9 @@ export function CaptureProvider({ children }: { children: ReactNode }) {
   const open = useCallback((next: CaptureRequest) => setRequest(next), [])
   const close = useCallback(() => setRequest(null), [])
   const api = useMemo(() => ({ request, open, close }), [request, open, close])
+  // A flow that is open holds what is being logged in memory, so an update must not reload under it.
+  // The Log menu holds nothing yet.
+  useWork(request !== null && request.kind !== 'menu' ? { kind: 'logging' } : null)
   return <CaptureContext.Provider value={api}>{children}</CaptureContext.Provider>
 }
 

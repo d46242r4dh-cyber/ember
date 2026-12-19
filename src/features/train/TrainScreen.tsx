@@ -208,7 +208,7 @@ export function TrainScreen(_props: Record<string, never>) {
       {/* Rendered on the body: the screen's entrance animation would otherwise anchor a fixed element to the page, not the viewport. */}
       {workouts !== undefined && (total > 0 || stillLive)
         ? createPortal(
-            <div className="train-dock">
+            <div className="train-dock" data-dock>
               {stillLive ? (
                 <Button variant="primary" size="lg" block icon={<Play size={20} strokeWidth={2.4} aria-hidden="true" />} onClick={() => navigate(workoutPath(stillLive.id))}>
                   Resume workout

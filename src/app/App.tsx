@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, type ComponentType } from 'react'
 import { Activity, Camera, Dumbbell, HeartPulse, House, Keyboard, LineChart, Plus, ScanBarcode, ScanLine, Scale, Search, Star, Utensils, type LucideIcon } from 'lucide-react'
 import { requestPersistentStorage } from '@/lib/db'
 import { useProfile, useSettings } from '@/lib/settings'
@@ -7,8 +7,10 @@ import { FeedbackProviders, ListRow, Rows, Sheet, Spinner, useToast } from '@/ui
 import { ErrorBoundary } from './ErrorBoundary'
 import { CaptureProvider, useCapture, type CaptureRequest } from './capture'
 import { DevScreen } from './Dev'
-import { applyUpdate, startPwa, usePwaStatus } from './pwa'
+import { applyUpdate, startPwa, updateOfferedAgain, usePwaStatus } from './pwa'
 import { Link, navigate, useRoute, type Route } from './router'
+import { heldOffer, holdMessage, UPDATE_TOAST_KEY } from './updates'
+import { unfinishedWork, useUnfinishedWork } from './work'
 
 // ---------------------------------------------------------------- screens
 
@@ -127,7 +129,7 @@ const TABS: readonly { to: string; label: string; icon: LucideIcon }[] = [
 
 function TabBar({ current }: { current: string }) {
   return (
-    <nav className="tabbar" aria-label="Sections">
+    <nav className="tabbar" aria-label="Sections" data-dock>
       <div className="tabbar__list">
         {TABS.map(({ to, label, icon: Icon }) => {
           const active = current === to.slice(1)
@@ -248,7 +250,7 @@ function Shell() {
       {showChrome ? (
         <>
           {!request ? (
-            <button type="button" className="fab" aria-label="Log" title="Log" onClick={() => open({ kind: 'menu' })}>
+            <button type="button" className="fab" aria-label="Log" title="Log" data-dock onClick={() => open({ kind: 'menu' })}>
               <Plus size={30} strokeWidth={2.6} aria-hidden="true" />
             </button>
           ) : null}
@@ -264,35 +266,30 @@ function Shell() {
   )
 }
 
-/** Says when the app is stored for offline use, and when a new version is waiting. */
+/**
+ * Says when the app is stored for offline use, and when a new version is waiting. Updating
+ * reloads the page, so while anything is in progress (work.ts) Update says what to finish
+ * first, and the update is offered again once some of that work is finished.
+ */
 function PwaNotices() {
   const toast = useToast()
-  const { updateReady, offlineReady } = usePwaStatus()
-  // Updating reloads the page, which would throw away a meal or anything else being logged in a sheet.
-  const { request } = useCapture()
-  const logging = useRef(false)
-  const [heldBack, setHeldBack] = useState(false)
-
-  useEffect(() => {
-    logging.current = request !== null
-  }, [request])
+  const { updateReady, offlineReady, held } = usePwaStatus()
+  const work = useUnfinishedWork()
+  const open = work.length
 
   useEffect(() => {
     startPwa()
   }, [])
 
+  // The notice and the message a held tap gets share a key, so a new offer replaces both: never two at once.
   const offerUpdate = useCallback(() => {
     toast('A new version of Ember is ready', {
       duration: 45_000,
+      key: UPDATE_TOAST_KEY,
       action: {
         label: 'Update',
         onClick: () => {
-          if (!logging.current) {
-            void applyUpdate()
-            return
-          }
-          setHeldBack(true)
-          toast('Finish or close what you are logging, then update')
+          if (applyUpdate() === 'hold') toast(holdMessage(unfinishedWork()), { duration: 6000, key: UPDATE_TOAST_KEY })
         },
       },
     })
@@ -302,12 +299,24 @@ function PwaNotices() {
     if (updateReady) offerUpdate()
   }, [updateReady, offerUpdate])
 
-  // An update held back by a sheet is offered again once the sheet is closed.
+  // A held update comes back once nothing is open, and before that each time something is finished
+  // and a tap on Update would name something new to finish. It stays held until nothing is open
+  // (heldOffer), so an offer missed in the middle of a workout comes back once the workout is left too.
+  const wasOpen = useRef(open)
+  // What a tap on Update was told, or would have been, when the update was last held or offered.
+  const told = useRef<string | null>(null)
   useEffect(() => {
-    if (!heldBack || request !== null) return
-    setHeldBack(false)
-    offerUpdate()
-  }, [heldBack, request, offerUpdate])
+    if (!held) told.current = null
+    else if (told.current === null) told.current = holdMessage(work)
+  }, [held, work])
+  useEffect(() => {
+    const message = holdMessage(work)
+    const next = heldOffer(held, wasOpen.current, open, message === told.current)
+    wasOpen.current = open
+    if (next.offer) told.current = message
+    if (next.release) updateOfferedAgain()
+    if (next.offer) offerUpdate()
+  }, [open, held, offerUpdate, work])
 
   useEffect(() => {
     if (offlineReady) toast('Ember is stored on this device and works offline')
@@ -334,7 +343,13 @@ export function App() {
     if (profile) void requestPersistentStorage()
   }, [profile])
 
-  usePreloadScreens(Boolean(profile))
+  // A meal put away while logging (food/logic/kept.ts) that is too old to offer back goes, with its photo.
+  const ready = Boolean(profile)
+  useEffect(() => {
+    if (ready) void import('@/features/food/store').then((store) => store.dropStaleKeptMeal()).catch(() => undefined)
+  }, [ready])
+
+  usePreloadScreens(ready)
 
   const route = useRoute()
   const dev = import.meta.env.DEV && route.parts[0] === 'dev'

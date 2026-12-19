@@ -4,9 +4,9 @@ import { keptWeightKg, type Projection } from '@/lib/nutrition/projection'
 import type { Targets } from '@/lib/nutrition/targets'
 import { latestTrendKg, type TrendPoint } from '@/lib/nutrition/trend'
 import type { ISODate, Profile } from '@/lib/types'
-import { formatNumber, formatWeight, kgToLb, weightUnit, weightValue } from '@/lib/units'
+import { formatNumber, formatWeight, weightUnit, weightValue } from '@/lib/units'
 import { Button, Card, Ring, Stat, Tag } from '@/ui'
-import { formatSigned, goalOutlook, paceFigure, statusWords } from './logic'
+import { formatSigned, goalOutlook, goalPaceStat, paceFigure, statusWords, type PaceNote, type TooFastNote } from './logic'
 
 export interface GoalCardProps {
   profile: Profile
@@ -14,8 +14,12 @@ export interface GoalCardProps {
   projection: Projection
   /** Daily trend up to today; empty before the first weigh-in. */
   trend: readonly TrendPoint[]
-  /** Measured pace, signed kg per week; null when not known yet. */
+  /** Measured pace, signed kg per week, once it is confident; null until then (the planned pace, or the rough one of a "too fast" warning, is shown instead). */
   weeklyRateKg: number | null
+  /** Why the pace is not confident yet, for the words under the ring. */
+  pace: PaceNote
+  /** The coach's "too fast" warning when it applies (CoachState.tooFast): the card then says the same. */
+  tooFast: TooFastNote | null
   /** Days with a weigh-in so far. */
   weighInDays: number
   today: ISODate
@@ -23,7 +27,7 @@ export interface GoalCardProps {
 }
 
 /** Where the goal stands: a ring from the starting weight to the target, what is left, the pace and the projected date. */
-export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, weighInDays, today, onLogWeight }: GoalCardProps) {
+export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, pace, tooFast, weighInDays, today, onLogWeight }: GoalCardProps) {
   const units = profile.units
   const unit = weightUnit(units)
   const trendKg = latestTrendKg(trend)
@@ -32,8 +36,8 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
   // A maintenance goal is measured from the weight being kept; "so far" on a goal to lose or gain, from the start.
   const fromKg = maintain ? keptWeightKg(profile) : profile.startWeightKg
   const goalKg = maintain ? fromKg : profile.targetWeightKg
-  const status = statusWords(projection.status, profile.goal)
   const started = weighInDays > 0
+  const status = statusWords(projection.status, profile.goal, started && tooFast !== null)
   const outlook = goalOutlook({
     goal: profile.goal,
     projection,
@@ -42,6 +46,8 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
     units,
     today,
     weighInDays,
+    pace,
+    tooFast,
   })
 
   const percent = Math.round(projection.doneFraction * 100)
@@ -51,9 +57,8 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
       : maintain
         ? `${formatWeight(projection.remainingKg, units)} from ${formatWeight(goalKg, units)}`
         : `${percent}% of the way from ${formatWeight(profile.startWeightKg, units)} to ${formatWeight(goalKg, units)}`
-  // The plan's pace after the app's limits, signed like the measured one (negative means losing).
-  const plannedKg = Math.abs(targets.expectedWeeklyChangeKg)
-  const plannedSigned = (units === 'imperial' ? kgToLb(targets.expectedWeeklyChangeKg) : targets.expectedWeeklyChangeKg) || 0
+  // The measured pace, the rough one the "too fast" warning quotes, or the plan's after the app's limits (signed: negative means losing).
+  const paceStat = goalPaceStat(weeklyRateKg, tooFast, targets.expectedWeeklyChangeKg || 0)
   // Change of the trend since the starting weight (for a maintenance goal: from the weight being kept), in the person's unit.
   const soFar = weightValue(currentKg, units) - weightValue(fromKg, units)
 
@@ -81,11 +86,7 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
             ) : goalKg === undefined ? null : (
               <Stat label="To go" value={formatNumber(weightValue(projection.remainingKg, units), 1)} unit={unit} />
             )}
-            {weeklyRateKg === null && plannedKg > 0 ? (
-              <Stat label="Planned pace" value={formatSigned(plannedSigned, units === 'imperial' ? 1 : 2)} unit={`${unit} / week`} />
-            ) : (
-              <Stat label="Pace" value={paceFigure(weeklyRateKg, units)} unit={`${unit} / week`} />
-            )}
+            <Stat label={paceStat.label} value={paceFigure(paceStat.weeklyKg, units)} unit={`${unit} / week`} />
             {maintain || !started ? null : <Stat label="So far" value={formatSigned(soFar, 1)} unit={unit} />}
           </div>
         </div>

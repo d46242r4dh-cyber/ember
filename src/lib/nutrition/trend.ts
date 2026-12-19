@@ -100,7 +100,11 @@ export function weightTrend(entries: readonly WeightEntry[], options: TrendOptio
  * that is mostly noise.
  *
  * The trend lags a steady change by about (1 - alpha) / alpha = 9 days, so in
- * the first few weeks after the first weigh-in this understates the true rate.
+ * the first few weeks after the first weigh-in this understates the true rate,
+ * and for two weeks after a break from the scale it overstates it. That is why
+ * the app's pace, status, goal dates and warnings come from estimatePace
+ * (pace.ts) instead. This stays as the slope of the drawn line, which the
+ * tests compare the pace with.
  */
 export function weeklyRateKg(trend: readonly TrendPoint[], windowDays = 21, minDays = 10): number | null {
   const size = Number.isFinite(windowDays) ? Math.max(2, Math.floor(windowDays)) : 21

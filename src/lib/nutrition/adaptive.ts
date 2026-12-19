@@ -1,13 +1,21 @@
 import { db } from '../db'
 import { addDays, diffDays, isISODate, todayISO } from '../dates'
 import type { ISODate, WeightEntry } from '../types'
+import { completeDayMinKcal, loggedDays, MAX_PLAUSIBLE_DAY_KCAL } from './fullDay'
+import { weightLevels } from './pace'
 import { formulaBmr, formulaTdee, KCAL_PER_KG } from './targets'
-import { trendOn, weightTrend } from './trend'
+import { dailyWeights } from './trend'
 
 /** Logged energy of one calendar day. */
 export interface IntakeDay {
   date: ISODate
   kcal: number
+  /**
+   * Breakfast, lunch and dinner each hold a meal that day (loggedDays in
+   * fullDay.ts): the day then counts as complete whatever its total, as it does
+   * for the coach and the Eating card.
+   */
+  mainMeals?: boolean
 }
 
 export interface TdeeInput {
@@ -15,14 +23,12 @@ export interface TdeeInput {
   today: ISODate
   /** Logged energy per day, in any order. Days that are absent count as not logged. */
   intake: readonly IntakeDay[]
-  /** Weigh-ins; ideally a few weeks more than the window so the trend has settled. */
+  /** Weigh-ins; ideally a few weeks more than the window, so the weight at its start rests on weigh-ins on both sides. */
   weights: readonly WeightEntry[]
   /** Resting expenditure, used to tell a finished day from a half-logged one. */
   bmr?: number | null
-  /** A day counts as completely logged from this much energy. Default: 60% of `bmr`, or 800 kcal. */
+  /** A day counts as completely logged from this much energy, or with its main meals (see IntakeDay). Default: 60% of `bmr`, or 800 kcal. */
   minDayKcal?: number
-  /** Smoothing constant of the weight trend. Default 0.1. */
-  alpha?: number
 }
 
 export type TdeeConfidence = 'low' | 'medium' | 'high'
@@ -39,7 +45,7 @@ export interface TdeeEstimate {
   weighIns: number
   /** Mean intake of the complete days, whole kcal. */
   meanIntakeKcal: number
-  /** Change of the trend weight across the window, kg (negative means lost). */
+  /** Change of the filtered weight across the window (weightLevels in pace.ts), kg (negative means lost). */
   trendChangeKg: number
   from: ISODate
   to: ISODate
@@ -54,12 +60,12 @@ export const MIN_COMPLETE_FRACTION = 0.6
 /** Fewest weigh-in days, and the fewest days between the first and last of them. */
 export const MIN_TDEE_WEIGH_INS = 5
 export const MIN_WEIGH_IN_SPREAD_DAYS = 10
-/** A day logged above this is treated as a typing mistake rather than a meal plan. */
-export const MAX_PLAUSIBLE_DAY_KCAL = 10_000
+// The full-day rule is shared with the coach and the Eating card (fullDay.ts).
+export { completeDayMinKcal, MAX_PLAUSIBLE_DAY_KCAL }
 /** Results outside this range are discarded; computeTargets applies the same bounds. */
 const TDEE_RANGE = [800, 7000] as const
-/** The trend needs about this long after the first weigh-in before its lag is steady. */
-const TREND_WARM_UP_DAYS = 14
+/** Weigh-ins that start at least this long before the window read its starting weight from both sides. */
+const PACE_WARM_UP_DAYS = 14
 
 /** Weight given to the measured value when planning, by confidence. */
 export const BLEND_WEIGHT: Record<TdeeConfidence, number> = { low: 0.35, medium: 0.6, high: 0.85 }
@@ -67,22 +73,14 @@ export const BLEND_WEIGHT: Record<TdeeConfidence, number> = { low: 0.35, medium:
 export const MAX_BLEND_SHIFT = 0.25
 
 /**
- * Smallest logged energy for a day to count as completely logged: 60% of
- * resting expenditure, or 800 kcal when that is unknown. Days under it are far
- * more often a forgotten dinner than a real day of eating.
- */
-export function completeDayMinKcal(bmr?: number | null): number {
-  return typeof bmr === 'number' && Number.isFinite(bmr) && bmr > 0 ? 0.6 * bmr : 800
-}
-
-/**
  * Confidence in an estimate, from window length and logging completeness:
  * - high: a 28-day window, at least 85% of its days logged completely and at least 8 weigh-in days;
  * - medium: at least 21 days and at least 70% logged completely;
  * - low: anything else that passes the minimum requirements.
- * One level is taken off while the trend is young (first weigh-in less than
- * 14 days before the window): the trend then still lags the scale by a growing
- * amount, which understates the weight change.
+ * One level is taken off while the weigh-ins are young (the first one less
+ * than 14 days before the window): the weight at its start then rests on the
+ * weigh-ins after it alone and is still uncertain, so the plan should lean
+ * less on it.
  */
 export function tdeeConfidence(windowDays: number, completeDays: number, weighIns: number, trendSettled: boolean): TdeeConfidence {
   const completeness = windowDays > 0 ? completeDays / windowDays : 0
@@ -96,69 +94,80 @@ export function tdeeConfidence(windowDays: number, completeDays: number, weighIn
 
 /**
  * Energy expenditure measured from the person's own data, by energy balance:
- * over a window, TDEE = mean intake - (change in trend weight x 7700 kcal/kg) / days.
+ * over a window, TDEE = mean intake - (weight change x 7700 kcal/kg) / days.
  *
- * Only completely logged days go into the mean intake (see completeDayMinKcal);
- * the other days of the window are assumed to have been like them. The window
+ * Only completely logged days go into the mean intake: 60% of resting
+ * expenditure, or the three main meals (the rule of isCompleteDay in
+ * fullDay.ts); the other days of the window are assumed to have been like
+ * them. The window
  * is the longest of 28 down to 14 days, ending yesterday, that has: logging
- * and trend data from its first day, at least 10 complete days covering at
+ * and weigh-ins from its first day, at least 10 complete days covering at
  * least 60% of it, and at least 5 weigh-in days spread over at least 10 days.
- * The weight change runs from the trend on the first day to today's trend, so
- * it spans the same number of days as the intake. Null when no window qualifies
- * or the result is not a plausible expenditure.
+ * The weight change is the filter's weight today less its weight on the
+ * window's first day (weightLevels, from every weigh-in up to today), so it
+ * spans the same days as the intake. Unlike the drawn trend it does not lag a
+ * steady change, so the burn is not understated in the first weeks nor
+ * overstated after a break from the scale; unlike today's pace times the days,
+ * it follows a change of pace inside the window, such as a holiday week. Null
+ * when no window qualifies or the result is not a plausible expenditure.
  */
 export function estimateTdee(input: TdeeInput): TdeeEstimate | null {
   const { today } = input
   if (!isISODate(today)) return null
-  const trend = weightTrend(input.weights, { until: today, ...(input.alpha !== undefined ? { alpha: input.alpha } : {}) })
-  const firstPoint = trend[0]
-  if (!firstPoint) return null
-  const trendEnd = trendOn(trend, today)
-  if (trendEnd === null) return null
+  const weighIns = dailyWeights(input.weights).filter((d) => d.date <= today)
+  const firstWeighInDay = weighIns[0]
+  if (!firstWeighInDay) return null
+  const levelOn = weightLevels(input.weights, today)
+  const levelToday = levelOn(today)
+  if (levelToday === null) return null
 
   const earliest = addDays(today, -MAX_TDEE_WINDOW_DAYS)
   const to = addDays(today, -1)
   const kcalByDay = new Map<ISODate, number>()
+  const mainMealDays = new Set<ISODate>()
   for (const day of input.intake) {
     if (!Number.isFinite(day.kcal) || day.kcal <= 0 || day.date < earliest || day.date > to || !isISODate(day.date)) continue
     kcalByDay.set(day.date, (kcalByDay.get(day.date) ?? 0) + day.kcal)
+    if (day.mainMeals === true) mainMealDays.add(day.date)
   }
   if (kcalByDay.size === 0) return null
   const firstLogged = [...kcalByDay.keys()].reduce((a, b) => (a < b ? a : b))
 
   const explicitMin = input.minDayKcal
   const minDayKcal = typeof explicitMin === 'number' && Number.isFinite(explicitMin) ? Math.max(0, explicitMin) : completeDayMinKcal(input.bmr)
-  const isComplete = (kcal: number | undefined) => kcal !== undefined && kcal >= minDayKcal && kcal <= MAX_PLAUSIBLE_DAY_KCAL
+  const isComplete = (date: ISODate, kcal: number | undefined) =>
+    kcal !== undefined && kcal <= MAX_PLAUSIBLE_DAY_KCAL && (kcal >= minDayKcal || mainMealDays.has(date))
 
-  const longest = Math.min(MAX_TDEE_WINDOW_DAYS, diffDays(firstPoint.date, today), diffDays(firstLogged, today))
+  const longest = Math.min(MAX_TDEE_WINDOW_DAYS, diffDays(firstWeighInDay.date, today), diffDays(firstLogged, today))
   for (let windowDays = longest; windowDays >= MIN_TDEE_WINDOW_DAYS; windowDays--) {
     const from = addDays(today, -windowDays)
 
     let completeDays = 0
     let intakeSum = 0
     for (let i = 0; i < windowDays; i++) {
-      const kcal = kcalByDay.get(addDays(from, i))
-      if (isComplete(kcal)) {
+      const date = addDays(from, i)
+      const kcal = kcalByDay.get(date)
+      if (isComplete(date, kcal)) {
         completeDays += 1
         intakeSum += kcal ?? 0
       }
     }
     if (completeDays < MIN_COMPLETE_DAYS || completeDays / windowDays < MIN_COMPLETE_FRACTION) continue
 
-    const weighInDays = trend.filter((p) => p.kg !== null && p.date >= from).map((p) => p.date)
+    const weighInDays = weighIns.filter((d) => d.date >= from).map((d) => d.date)
     const firstWeighIn = weighInDays[0]
     const lastWeighIn = weighInDays[weighInDays.length - 1]
     if (!firstWeighIn || !lastWeighIn || weighInDays.length < MIN_TDEE_WEIGH_INS) continue
     if (diffDays(firstWeighIn, lastWeighIn) < MIN_WEIGH_IN_SPREAD_DAYS) continue
+    const levelFrom = levelOn(from)
+    if (levelFrom === null) continue
 
-    const trendStart = trendOn(trend, from)
-    if (trendStart === null) continue
     const meanIntake = intakeSum / completeDays
-    const trendChangeKg = trendEnd - trendStart
+    const trendChangeKg = levelToday - levelFrom
     const tdee = meanIntake - (trendChangeKg * KCAL_PER_KG) / windowDays
     if (!Number.isFinite(tdee) || tdee <= TDEE_RANGE[0] || tdee >= TDEE_RANGE[1]) return null
 
-    const trendSettled = diffDays(firstPoint.date, from) >= TREND_WARM_UP_DAYS
+    const trendSettled = diffDays(firstWeighInDay.date, from) >= PACE_WARM_UP_DAYS
     return {
       tdee: Math.round(tdee),
       confidence: tdeeConfidence(windowDays, completeDays, weighInDays.length, trendSettled),
@@ -206,8 +215,13 @@ async function loadAdaptive(now: number): Promise<{ estimate: TdeeEstimate | nul
   const meals = await db.meals.where('date').between(windowStart, addDays(today, -1), true, true).toArray()
   // Same weight as loadTargets sizes the plan for, so both use the same formula value.
   const weightKg = latest?.kg ?? profile.startWeightKg
-  const intake = meals.map((m) => ({ date: m.date, kcal: m.totals.kcal }))
-  const estimate = estimateTdee({ today, intake, weights, bmr: formulaBmr(profile, weightKg, now) })
+  // Rounded as the plan's `bmr` is, so the coach, the Progress screen and this count the same full days.
+  const bmr = Math.round(formulaBmr(profile, weightKg, now))
+  // One row per logged day, with its main meals, so a full day here is a full day for the coach and the Eating card.
+  const intake = loggedDays(meals, windowStart, addDays(today, -1), bmr)
+    .filter((d) => d.logged)
+    .map((d) => ({ date: d.date, kcal: d.totals.kcal, mainMeals: d.mainMeals === true }))
+  const estimate = estimateTdee({ today, intake, weights, bmr })
   return { estimate, formula: formulaTdee(profile, weightKg, now) }
 }
 

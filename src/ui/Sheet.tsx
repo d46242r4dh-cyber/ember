@@ -102,7 +102,11 @@ export function Sheet({ open, onClose, title, children, footer, headerActions, f
           </IconButton>
         </div>
         <div className="sheet__body">{children}</div>
-        {footer ? <div className="sheet__foot">{footer}</div> : null}
+        {footer ? (
+          <div className="sheet__foot" data-dock>
+            {footer}
+          </div>
+        ) : null}
       </div>
     </div>,
     document.body,

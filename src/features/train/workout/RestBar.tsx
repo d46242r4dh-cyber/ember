@@ -48,7 +48,7 @@ export function RestBar({ timer, onAdjust, onDismiss }: RestBarProps) {
 
   // Rendered on the body, so that it is pinned to the viewport and not to the animated page.
   return createPortal(
-    <div className={`train-rest${over ? ' train-rest--over' : ''}`}>
+    <div className={`train-rest${over ? ' train-rest--over' : ''}`} data-dock>
       <div className="train-rest__bar" role="timer" aria-label={over ? 'Rest over' : `Rest, ${remaining} seconds left`}>
         <div className="train-rest__text">
           {over ? (

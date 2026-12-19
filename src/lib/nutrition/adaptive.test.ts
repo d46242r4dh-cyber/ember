@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { addDays } from '../dates'
 import type { ISODate, WeightEntry } from '../types'
 import { blendTdee, completeDayMinKcal, estimateTdee, tdeeConfidence, type IntakeDay, type TdeeEstimate } from './adaptive'
+import { estimatePace } from './pace'
 
 const TODAY: ISODate = '2026-06-15'
 const ago = (n: number): ISODate => addDays(TODAY, -n)
@@ -21,6 +22,28 @@ function scenario(options: { tdee?: number; intakeKcal?: number; historyDays?: n
   const intake: IntakeDay[] = Array.from({ length: loggedDays }, (_, i) => ({ date: ago(i + 1), kcal: intakeKcal }))
   return { today: TODAY, weights, intake }
 }
+
+/**
+ * A person whose eating changes from day to day (`intakeOf(days ago)`), weighed
+ * every morning with no scatter: each day's energy balance moves the next
+ * morning's weight. Logs the last 28 days. `real` is the weight change across
+ * those 28 days.
+ */
+function changing(intakeOf: (daysAgo: number) => number, tdee = 2500, historyDays = 70) {
+  const weights: WeightEntry[] = []
+  let kg = 90
+  for (let n = historyDays; n >= 0; n--) {
+    weights.push({ id: `w${n}`, date: ago(n), time: 0, kg })
+    kg += (intakeOf(n) - tdee) / 7700
+  }
+  const intake: IntakeDay[] = Array.from({ length: 28 }, (_, i) => ({ date: ago(i + 1), kcal: intakeOf(i + 1) }))
+  const first = weights.find((w) => w.date === ago(28))?.kg ?? 0
+  const last = weights[weights.length - 1]?.kg ?? 0
+  return { input: { today: TODAY, weights, intake }, real: last - first }
+}
+
+/** The change across the 28 days that today's pace alone would give (what the burn used before). */
+const paceTimesDays = (weights: readonly WeightEntry[]) => ((estimatePace(weights, TODAY).weeklyKg ?? 0) / 7) * 28
 
 /** Replace the logged energy of some days (given as days ago); null removes the day. */
 function withDays(intake: readonly IntakeDay[], changes: Record<number, number | null>): IntakeDay[] {
@@ -68,13 +91,49 @@ describe('estimateTdee: the energy balance', () => {
     expect(estimateTdee({ ...s, intake: split })).toEqual(estimateTdee(s))
   })
 
-  it('understates a loss while the trend is young, and says so with lower confidence', () => {
-    // Weigh-ins start with the window, so the trend is still catching up with the scale.
+  it('reads the loss in full while the weigh-ins are young, and still says so with lower confidence', () => {
+    // Weigh-ins start with the window. The smoothed trend would still be catching up with the scale
+    // here (it understated this burn by about 140 kcal); the measured pace does not lag.
     const e = estimateTdee(scenario({ historyDays: 28 }))
     expect(e).not.toBeNull()
-    expect(e?.tdee).toBeLessThan(2500)
-    expect(e?.tdee).toBeGreaterThan(2250)
+    expect(Math.abs((e?.tdee ?? 0) - 2500)).toBeLessThanOrEqual(25)
     expect(e?.confidence).toBe('medium')
+  })
+
+  it('does not overstate the burn after a break from the scale', () => {
+    // Three weeks without weighing in, ending ten days ago; the loss went on at the same pace throughout.
+    // The smoothed trend would jump at the first weigh-in back and read about 90 kcal too much burn.
+    const s = scenario({ tdee: 2500, intakeKcal: 2000, historyDays: 70 })
+    const weights = s.weights.filter((w) => !(w.date >= ago(31) && w.date < ago(10)))
+    const e = estimateTdee({ ...s, weights })
+    expect(e).not.toBeNull()
+    expect(Math.abs((e?.tdee ?? 0) - 2500)).toBeLessThanOrEqual(25)
+  })
+})
+
+describe('estimateTdee: eating that changes inside the window', () => {
+  // The review's cases: today's pace times the days pairs the window's mean intake with the pace at its end.
+  it.each([
+    ['a holiday week at +1,000 kcal in the middle of the window', (n: number) => (n >= 14 && n <= 20 ? 2950 : 1950), 40],
+    ['a plan made stricter two weeks ago', (n: number) => (n <= 14 ? 1400 : 1950), 70],
+    ['a deficit started three weeks ago after a week at maintenance', (n: number) => (n <= 21 ? 1950 : 2500), 60],
+  ])('takes the weight change across the window itself: %s', (_label, intakeOf, within) => {
+    const { input, real } = changing(intakeOf)
+    const e = estimateTdee(input)
+    expect(e).not.toBeNull()
+    if (!e) return
+    expect(e.windowDays).toBe(28)
+    expect(Math.abs(e.tdee - 2500)).toBeLessThanOrEqual(within)
+    // Closer to the real change than today's pace times the days, which read 140 to 175 kcal off here.
+    expect(Math.abs(e.trendChangeKg - real)).toBeLessThan(Math.abs(paceTimesDays(input.weights) - real))
+    expect(Math.abs(e.trendChangeKg - real)).toBeLessThanOrEqual(0.25)
+  })
+
+  it('reads a steady loss exactly, as before', () => {
+    const { input, real } = changing(() => 1950)
+    const e = estimateTdee(input)
+    expect(e?.tdee).toBe(2500)
+    expect(e?.trendChangeKg).toBeCloseTo(real, 2)
   })
 })
 
@@ -107,6 +166,21 @@ describe('estimateTdee: complete days', () => {
     const e = estimateTdee({ ...s, intake: withDays(s.intake, { 5: 25_000 }) })
     expect(e?.completeDays).toBe(27)
     expect(e?.meanIntakeKcal).toBe(2000)
+  })
+
+  it('counts a day with its three main meals as complete whatever its total, as the coach does', () => {
+    // Someone who eats 750 kcal a day across three meals, under 60% of a 1,364 kcal resting energy.
+    const s = scenario({ tdee: 1300, intakeKcal: 750 })
+    const flagged = s.intake.map((d) => ({ ...d, mainMeals: true }))
+    const e = estimateTdee({ ...s, bmr: 1364, intake: flagged })
+    expect(e?.completeDays).toBe(28)
+    expect(e?.meanIntakeKcal).toBe(750)
+    expect(Math.abs((e?.tdee ?? 0) - 1300)).toBeLessThanOrEqual(15)
+    // Without the main meals the same days read as half-logged, and there is nothing to measure.
+    expect(estimateTdee({ ...s, bmr: 1364 })).toBeNull()
+    // A day over 10,000 kcal is a typing mistake even with its main meals.
+    const typo = estimateTdee({ ...s, bmr: 1364, intake: flagged.map((d) => (d.date === ago(5) ? { ...d, kcal: 25_000 } : d)) })
+    expect(typo?.completeDays).toBe(27)
   })
 
   it('completeDayMinKcal documents the default', () => {

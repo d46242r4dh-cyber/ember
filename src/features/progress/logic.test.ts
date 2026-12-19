@@ -18,6 +18,7 @@ import {
   filterRange,
   formatSigned,
   goalOutlook,
+  goalPaceStat,
   mean,
   paceFigure,
   partlyLoggedDays,
@@ -152,6 +153,20 @@ describe('statusWords', () => {
     expect(statusWords('wrong-way', 'maintain')).toEqual({ label: 'Moving away', tone: 'warn' })
     expect(statusWords('no-data', 'maintain').label).toBe('Too early to tell')
   })
+
+  it('says "Too fast" while the coach warns that weight is coming off too fast, whatever the status', () => {
+    for (const status of ['no-data', 'on-track', 'ahead', 'behind'] as const) expect(statusWords(status, 'lose', true)).toEqual({ label: 'Too fast', tone: 'warn' })
+    // A goal already reached stays reached.
+    expect(statusWords('reached', 'lose', true).label).toBe('Reached')
+    expect(statusWords('no-data', 'lose', false).label).toBe('Too early to tell')
+  })
+
+  it('says "Moving away", not "Too fast", for a goal to gain or to keep a weight while weight falls fast', () => {
+    // "Too fast" would read as gaining too fast.
+    for (const status of ['no-data', 'wrong-way'] as const) expect(statusWords(status, 'gain', true)).toEqual({ label: 'Moving away', tone: 'warn' })
+    for (const status of ['no-data', 'on-track', 'behind', 'wrong-way'] as const) expect(statusWords(status, 'maintain', true)).toEqual({ label: 'Moving away', tone: 'warn' })
+    expect(statusWords('reached', 'gain', true).label).toBe('Reached')
+  })
 })
 
 describe('aroundDate', () => {
@@ -189,6 +204,16 @@ describe('signed figures and paces', () => {
     expect(paceFigure(null, 'metric')).toBe('–')
   })
 
+  it('shows the rough pace of a "too fast" warning before the measured pace is confident, and names it so', () => {
+    const fast = { lossKg: 1.05, limitKg: 0.79 }
+    expect(goalPaceStat(-0.46, null, -0.5)).toEqual({ label: 'Pace', weeklyKg: -0.46 })
+    expect(goalPaceStat(-1.02, fast, -0.5)).toEqual({ label: 'Pace', weeklyKg: -1.02 })
+    expect(goalPaceStat(null, fast, -0.5)).toEqual({ label: 'Rough pace', weeklyKg: -1.05 })
+    expect(paceFigure(goalPaceStat(null, fast, -0.5).weeklyKg, 'metric')).toBe(`${MINUS}1.05`)
+    expect(goalPaceStat(null, null, -0.5)).toEqual({ label: 'Planned pace', weeklyKg: -0.5 })
+    expect(goalPaceStat(null, null, 0)).toEqual({ label: 'Pace', weeklyKg: null })
+  })
+
   it('words a planned pace without a sign', () => {
     expect(plannedPaceWords(0.5, 'metric')).toBe('0.5 kg a week')
     expect(plannedPaceWords(-0.5, 'imperial')).toBe('1.1 lb a week')
@@ -211,12 +236,65 @@ describe('goalOutlook', () => {
   })
 
   it('tells a new person the first step, and counts down the weigh-ins still needed', () => {
-    const none = goalOutlook({ ...base, weighInDays: 0, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })
-    expect(none.headline).toMatch(/^Log your weight to start the trend/)
+    const none = goalOutlook({ ...base, weighInDays: 0, pace: { reason: 'no-weigh-ins', weighInsNeeded: null, daysSinceWeighIn: null }, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })
+    expect(none.headline).toBe('Log your weight to start the trend. With regular weigh-ins your pace shows within about a month.')
     expect(none.detail).toBe('Your plan of 0.5 kg a week gets there around 27 March.')
-    expect(goalOutlook({ ...base, weighInDays: 3, projection: projection({ status: 'no-data' }) }).headline).toMatch(/^Weigh in on 1 more day /)
-    expect(goalOutlook({ ...base, weighInDays: 1, projection: projection({ status: 'no-data' }) }).headline).toMatch(/^Weigh in on 3 more days /)
-    expect(goalOutlook({ ...base, weighInDays: 6, projection: projection({ status: 'no-data' }) }).headline).toMatch(/^A few more days/)
+    const early = (weighInsNeeded: number | null) =>
+      goalOutlook({ ...base, weighInDays: 3, pace: { reason: 'too-early', weighInsNeeded, daysSinceWeighIn: 1 }, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })
+    expect(early(9)).toEqual({ headline: 'Too early to tell your pace: about 9 more weigh-ins.', detail: 'Your plan of 0.5 kg a week gets there around 27 March.' })
+    expect(early(1).headline).toBe('Too early to tell your pace: one more weigh-in.')
+    expect(early(null).headline).toBe('Too early to tell your pace: keep weighing in for a few more weeks.')
+    // Without a pace to go by, the words still never promise a pace after ten days.
+    expect(goalOutlook({ ...base, weighInDays: 6, projection: projection({ status: 'no-data' }) }).headline).toBe('Too early to tell your pace: keep weighing in for a few more weeks.')
+    expect(goalOutlook({ ...base, weighInDays: 0, projection: projection({ status: 'no-data' }) }).headline).toMatch(/^Log your weight to start the trend/)
+  })
+
+  it('says when the pace is settling after a break, or on hold since the last weigh-in', () => {
+    const after = goalOutlook({ ...base, pace: { reason: 'after-break', weighInsNeeded: 4, daysSinceWeighIn: 0 }, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })
+    expect(after).toEqual({ headline: 'Settling after a break from the scale: about 4 more weigh-ins until your pace shows again.', detail: 'Your plan of 0.5 kg a week gets there around 27 March.' })
+    expect(goalOutlook({ ...base, pace: { reason: 'after-break', weighInsNeeded: null, daysSinceWeighIn: 0 }, projection: projection({ status: 'no-data' }) }).headline)
+      .toBe('Settling after a break from the scale: a few more weeks of weigh-ins and your pace shows again.')
+    expect(goalOutlook({ ...base, pace: { reason: 'stale', weighInsNeeded: 3, daysSinceWeighIn: 12 }, projection: projection({ status: 'no-data' }) }).headline)
+      .toBe('Your last weigh-in was 12 days ago, so your pace is on hold until you weigh in again.')
+  })
+
+  it('counts no further once the count has run out, and says it is taking longer', () => {
+    const ranOut = goalOutlook({ ...base, pace: { reason: 'too-early', weighInsNeeded: 0, daysSinceWeighIn: 0 }, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })
+    expect(ranOut).toEqual({ headline: 'Too early to tell your pace: it is taking more weigh-ins than expected, so keep weighing in.', detail: 'Your plan of 0.5 kg a week gets there around 27 March.' })
+    expect(goalOutlook({ ...base, pace: { reason: 'after-break', weighInsNeeded: 0, daysSinceWeighIn: 0 }, projection: projection({ status: 'no-data' }) }).headline)
+      .toBe('Settling after a break from the scale: it is taking more weigh-ins than expected, so keep weighing in.')
+  })
+
+  it('agrees with the coach\'s "too fast" warning instead of saying it is too early to tell', () => {
+    const fast = { lossKg: 1.05, limitKg: 0.79 }
+    const early = { reason: 'too-early' as const, weighInsNeeded: 4, daysSinceWeighIn: 0 }
+    expect(goalOutlook({ ...base, pace: early, tooFast: fast, projection: projection({ status: 'no-data', plannedDate: '2027-03-27' }) })).toEqual({
+      headline: 'Losing faster than 1% of your weight a week.',
+      detail: 'An exact pace and a goal date need about 4 more weigh-ins.',
+    })
+    expect(goalOutlook({ ...base, pace: { ...early, weighInsNeeded: null }, tooFast: fast, projection: projection({ status: 'no-data' }) }).detail).toBe('An exact pace and a goal date need a few more weigh-ins.')
+    expect(goalOutlook({ ...base, pace: { ...early, weighInsNeeded: 0 }, tooFast: fast, projection: projection({ status: 'no-data' }) }).detail).toBe('An exact pace and a goal date need more weigh-ins.')
+    expect(goalOutlook({ ...base, goal: 'maintain', startKg: 82, pace: early, tooFast: fast, projection: projection({ status: 'no-data', remainingKg: 1.2 }) }).detail).toBe('An exact pace needs about 4 more weigh-ins.')
+    // While weight falls, a goal to gain has no date to come.
+    expect(goalOutlook({ ...base, goal: 'gain', pace: early, tooFast: fast, projection: projection({ status: 'no-data' }) }).detail).toBe('An exact pace needs about 4 more weigh-ins.')
+    // With a confident pace, a goal to gain or to keep a weight is told what the pace is, not "that is".
+    expect(goalOutlook({ ...base, goal: 'gain', tooFast: fast, projection: projection({ status: 'wrong-way', plannedDate: '2027-03-27' }) })).toEqual({
+      headline: 'The trend is moving away from the goal, so there is no date yet.',
+      detail: 'You are losing more than 1% of your weight a week, which is hard on muscle and energy.',
+    })
+    expect(goalOutlook({ ...base, goal: 'maintain', startKg: 82, tooFast: fast, projection: projection({ status: 'on-track', remainingKg: 0.5 }) })).toEqual({
+      headline: 'Within 1% of 82 kg, the weight you are keeping.',
+      detail: 'You are losing more than 1% of your weight a week, which is hard on muscle and energy.',
+    })
+    // With a confident pace the date stays, and the second line says why it is a concern.
+    expect(goalOutlook({ ...base, tooFast: fast, projection: projection({ status: 'ahead', projectedDate: '2027-02-18', plannedDate: '2027-03-27' }) })).toEqual({
+      headline: 'On this pace: around 18 February',
+      detail: 'That is more than 1% of your weight a week, which is hard on muscle and energy.',
+    })
+    // Nothing changes without a warning, before any weigh-in, or at the goal.
+    expect(goalOutlook({ ...base, pace: early, tooFast: null, projection: projection({ status: 'no-data' }) }).headline).toBe('Too early to tell your pace: about 4 more weigh-ins.')
+    expect(goalOutlook({ ...base, weighInDays: 0, tooFast: fast, projection: projection({ status: 'no-data' }) }).headline).toMatch(/^Log your weight/)
+    expect(goalOutlook({ ...base, tooFast: fast, projection: projection({ status: 'reached', remainingKg: 0, doneFraction: 1 }) }).headline).toBe('You are at your goal weight.')
   })
 
   it('marks a reached goal and points to the next decision', () => {
@@ -231,6 +309,10 @@ describe('goalOutlook', () => {
     expect(goalOutlook({ ...keep, projection: projection({ status: 'behind' }) }).headline).toMatch(/heading back/)
     expect(goalOutlook({ ...keep, projection: projection({ status: 'wrong-way' }) }).detail).toMatch(/goal settings/)
     expect(goalOutlook({ ...keep, weighInDays: 0, projection: projection({ status: 'on-track' }) }).headline).toMatch(/^Weigh in/)
+    // Outside the band before the pace can tell the direction: the distance, and how long until the direction is known.
+    const unsure = goalOutlook({ ...keep, pace: { reason: 'too-early', weighInsNeeded: 5, daysSinceWeighIn: 0 }, projection: projection({ status: 'no-data', remainingKg: 1.2 }) })
+    expect(unsure).toEqual({ headline: 'Outside the 1% band around 82 kg.', detail: 'Too early to tell your pace: about 5 more weigh-ins.' })
+    expect(goalOutlook({ ...keep, projection: projection({ status: 'no-data', remainingKg: 0 }) }).headline).toMatch(/^Weigh in/)
   })
 
   it('leaves the plan out when there is no planned pace', () => {

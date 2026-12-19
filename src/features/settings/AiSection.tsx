@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
-import { clearAiLog, configuredProviders, formatAiLog, PROVIDER_INFO, recentAiRequests, restoreAiLog, testProvider, useAiLog, useAiWait, type ProviderTest } from '@/ai'
+import { clearAiLog, configuredProviders, formatAiLog, PROVIDER_INFO, recentAiRequests, restoreAiLog, testProvider, useAiLog, useAiWait } from '@/ai'
 import { AiWaitLines } from '@/features/food/flow/parts'
 import { ExternalButton, KeyField, NumberedSteps } from '@/features/onboarding/parts'
 import { formatDay, formatTime, toISODate } from '@/lib/dates'
@@ -8,6 +8,7 @@ import { setKv, updateAiProvider, updateSettings, useKv, useSettings } from '@/l
 import type { AiProviderId, AiProviderSettings, Settings } from '@/lib/types'
 import { Banner, Button, Card, IconButton, Section, SelectField, Skeleton, Spinner, Tag, TextField, useToast } from '@/ui'
 import { APP_VERSION } from './AboutSection'
+import { checkAndSave, SHARE_UNAVAILABLE, shareText } from './actions'
 import { Disclosure, SectionPage } from './parts'
 
 /**
@@ -73,6 +74,8 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
   const [baseUrl, setBaseUrl] = useState(config.baseUrl ?? '')
   const [model, setModel] = useState(config.model)
   const [checking, setChecking] = useState(false)
+  /** The key the phone last refused to store, until it is stored after all or the field changes. */
+  const [unstored, setUnstored] = useState<string | null>(null)
   const wait = useAiWait()
   const alive = useRef(true)
   const custom = info.needsBaseUrl
@@ -88,9 +91,15 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
     const next = typed()
     return next.apiKey !== config.apiKey || next.model !== config.model || (custom && next.baseUrl !== (config.baseUrl ?? ''))
   }
-  /** Store what is in the fields. Called when a field is left, so nothing typed is lost. */
+  /** Store what is in the fields. Called when a field is left, so nothing typed is lost; says so when the phone refuses. */
   const commit = async () => {
-    if (unsaved()) await updateAiProvider(id, typed())
+    if (!unsaved()) return
+    const next = typed()
+    try {
+      await updateAiProvider(id, next)
+    } catch {
+      if (alive.current) setUnstored(next.apiKey)
+    }
   }
   const latest = useRef(commit)
   latest.current = commit
@@ -112,23 +121,24 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
     const config = typed()
     const waiting = wait.begin()
     setChecking(true)
-    // The check sends what is typed, so saving it runs alongside: a slow store never holds the check up.
-    void updateAiProvider(id, config).catch(() => undefined)
-    let result: ProviderTest
-    try {
-      result = await testProvider(id, config, { onProgress: waiting.onProgress })
-    } catch {
-      result = { ok: false, message: 'The check could not run. Make sure you are online, then try again.' }
-    } finally {
-      waiting.end()
-    }
+    setUnstored(null)
+    // The check sends what is typed and the key is saved alongside it: the check never waits on the save, but its outcome does.
+    const { result, saved } = await checkAndSave(
+      () => testProvider(id, config, { onProgress: waiting.onProgress }),
+      () => updateAiProvider(id, config),
+    )
+    waiting.end()
     const next: CheckRecord = { ok: result.ok, message: result.message, ...(result.models ? { models: result.models } : {}), at: Date.now(), keyTag: keyTag(config), forModel: config.model }
     void setKv(checkRecordKey(id), next).catch(() => undefined)
     if (alive.current) {
       setFresh(next)
+      if (!saved) setUnstored(config.apiKey)
       setChecking(false)
     }
   }
+
+  // Said until the key is stored after all (a slow save that finished late) or the field holds another key.
+  const notStored = unstored !== null && unstored === key.trim() && unstored !== config.apiKey
 
   const remove = async () => {
     const previous = config.apiKey
@@ -194,6 +204,10 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
                 <AiWaitLines status={wait.status} seconds={wait.seconds} />
               </div>
             </div>
+          ) : notStored ? (
+            <Banner kind="critical" title="The key was not saved">
+              The phone refused to store it, so photo estimates cannot use it yet. This happens when storage is full or the browser is in private mode. Free some space or leave private browsing, then check the key again.
+            </Banner>
           ) : current ? (
             <Banner kind={record.ok ? 'good' : 'critical'} title={record.ok ? 'The key works' : 'The check did not pass'}>
               {record.message}
@@ -276,7 +290,11 @@ function RecentRequests({ settings }: { settings: Settings | undefined }) {
   const text = () =>
     formatAiLog(entries ?? [], { version: APP_VERSION, secrets: settings ? Object.values(settings.ai.providers).map((provider) => provider.apiKey) : [] })
 
+  /** Set when the share sheet refused: said under the buttons, where a toast would cover Copy log. */
+  const [shareFailed, setShareFailed] = useState(false)
+
   const copy = async (body: string) => {
+    setShareFailed(false)
     if (await copyText(body)) toast(COPIED)
     else toast(NOT_COPIED, { kind: 'error' })
   }
@@ -287,11 +305,11 @@ function RecentRequests({ settings }: { settings: Settings | undefined }) {
       void copy(body)
       return
     }
-    // Called straight from the tap: Safari opens the share sheet only for a tap it can see.
-    navigator.share({ title: 'Ember AI requests', text: body }).catch((error: unknown) => {
-      // Closing the share sheet is not a failure; anything else falls back to the clipboard.
-      if (error instanceof DOMException && error.name === 'AbortError') return
-      void copy(body)
+    setShareFailed(false)
+    // Called straight from the tap: Safari opens the share sheet only for a tap it can see. If sharing fails,
+    // nothing is copied instead: the tap is over by then, so the person is pointed to Copy log.
+    void shareText({ title: 'Ember AI requests', text: body }, (data) => navigator.share(data)).then((result) => {
+      if (result === 'unavailable') setShareFailed(true)
     })
   }
 
@@ -332,6 +350,11 @@ function RecentRequests({ settings }: { settings: Settings | undefined }) {
               Clear log
             </Button>
           </div>
+          {shareFailed ? (
+            <p className="t-small" role="status">
+              {SHARE_UNAVAILABLE}
+            </p>
+          ) : null}
           <p className="t-small t-faint">The log keeps the last 50 requests on this device. It holds no keys, descriptions, photos or answers.</p>
         </div>
       )}

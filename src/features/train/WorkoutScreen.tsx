@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Flag, MoreHorizontal, Pencil, Plus } from 'lucide-react'
 import { useCapture } from '@/app/capture'
 import { goBack, navigate, useRoute } from '@/app/router'
+import { useWork } from '@/app/work'
 import { formatClock, formatDay, formatDuration, formatTime, todayISO } from '@/lib/dates'
 import { useWorkouts } from '@/lib/queries'
 import { useProfile, useSettings } from '@/lib/settings'
@@ -124,6 +125,8 @@ export function WorkoutScreen({ workoutId }: { workoutId: string }) {
   const profile = useProfile()
   const settings = useSettings()
   const { workout, change, flush, discard } = useWorkoutDraft(workoutId)
+  // A new version of the app waits while the logger is open (app/updates.ts): typing and the rest timer live here.
+  useWork(workout ? { kind: 'workout' } : null)
   const history = useHistory(useWorkouts(), workoutId)
   const { exercises: catalog } = useExerciseCatalog()
   const tips = useTips()

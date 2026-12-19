@@ -1,7 +1,9 @@
 import { addDays, diffDays, formatDuration, formatMonthDay, isISODate, toISODate } from '../dates'
 import type { ISODate, Nutrients, Profile, UnitSystem } from '../types'
 import { formatKcal, formatNumber, formatWeight } from '../units'
-import { completeDayMinKcal, MAX_PLAUSIBLE_DAY_KCAL, type TdeeEstimate } from './adaptive'
+import type { TdeeEstimate } from './adaptive'
+import { completeDayMinKcal, isCompleteDay, type LoggedDay } from './fullDay'
+import { isPaceOverLossLimit, type Pace } from './pace'
 import { keptWeightKg, STALL_RATE_KG_PER_WEEK, type Projection } from './projection'
 import type { Streak } from './streaks'
 import { ACTIVITY_FACTOR, KCAL_FLOOR, KCAL_PER_KG, MAX_GAIN_FRACTION_PER_WEEK, MAX_LOSS_FRACTION_PER_WEEK, type Targets } from './targets'
@@ -21,12 +23,11 @@ export interface Insight {
   action?: { label: string; kind: InsightActionKind }
 }
 
-/** One day of logged food, as produced by totalsByDay. */
-export interface InsightDay {
-  date: ISODate
-  totals: Nutrients
-  logged: boolean
-}
+/** One day of logged food, as produced by insightDays (or totalsByDay, without mainMeals). */
+export type InsightDay = LoggedDay
+
+// The full-day rule lives in fullDay.ts, shared with the Eating card and the measured burn.
+export { isCompleteDay, LATE_LUNCH_HOURS, loggedDays as insightDays, MAIN_MEALS, MEAL_MIN_BMR_FRACTION } from './fullDay'
 
 export interface InsightInput {
   today: ISODate
@@ -35,11 +36,16 @@ export interface InsightInput {
   profile: Profile
   targets: Targets
   todayTotals: Nutrients
-  /** The last 14 days, from totalsByDay. Today may be included; it is never used for averages. */
+  /** The last 14 days, from insightDays. Today may be included; it is never used for averages. */
   recentDays: readonly InsightDay[]
   trend: readonly TrendPoint[]
-  /** Measured pace of the trend, signed (negative means losing); null when not known yet. */
+  /** Measured pace, signed (negative means losing), once it is confident; null until then. */
   weeklyRateKg: number | null
+  /**
+   * The pace with its uncertainty (estimatePace). The "too fast" warning uses
+   * it when given; without it weeklyRateKg is taken as exact.
+   */
+  pace?: Pace | null
   /** The result of projectGoal. */
   projection: Projection
   tdeeEstimate: TdeeEstimate | null
@@ -139,26 +145,57 @@ function hasLoggedToday(input: InsightInput): boolean {
 
 /**
  * Mean logged energy of the completely logged days among the `span` days
- * before today. Today is left out because it is not finished, and half-logged
- * days are left out because they would read as under-eating.
+ * before today (see isCompleteDay). Today is left out because it is not
+ * finished, and half-logged days are left out because they would read as
+ * under-eating. The same days count for the safe minimum, for intake over
+ * target and for a flat trend.
  */
 export function recentIntake(input: InsightInput, span: number): { days: number; meanKcal: number } | null {
   if (!isISODate(input.today)) return null
   const from = addDays(input.today, -span)
   const minKcal = completeDayMinKcal(input.targets.bmr)
   const kcals = input.recentDays
-    .filter((d) => d.logged && d.date >= from && d.date < input.today)
+    .filter((d) => d.date >= from && d.date < input.today && isCompleteDay(d, minKcal))
     .map((d) => d.totals.kcal)
-    .filter((kcal) => fin(kcal) && kcal >= minKcal && kcal <= MAX_PLAUSIBLE_DAY_KCAL)
   if (kcals.length === 0) return null
   return { days: kcals.length, meanKcal: kcals.reduce((a, b) => a + b, 0) / kcals.length }
 }
 
-/** True when the trend is falling faster than the app's limit of 1% of body weight per week. */
+/**
+ * True when weight is coming off faster than the app's limit of 1% of body
+ * weight per week. With the pace's uncertainty at hand (input.pace) only when
+ * that is very likely (see isPaceOverLossLimit); otherwise weeklyRateKg is
+ * taken as exact.
+ */
 function isLosingTooFast(input: InsightInput): boolean {
   const weight = currentWeightKg(input)
-  if (!fin(input.weeklyRateKg) || weight === null) return false
-  return -input.weeklyRateKg > weight * MAX_LOSS_FRACTION_PER_WEEK + 1e-9
+  if (weight === null) return false
+  const limit = weight * MAX_LOSS_FRACTION_PER_WEEK
+  if (input.pace !== undefined) return isPaceOverLossLimit(input.pace, limit)
+  return fin(input.weeklyRateKg) && -input.weeklyRateKg > limit + 1e-9
+}
+
+/** The loss per week the "too fast" warning speaks of: the pace estimate when there is one. */
+function measuredLossKg(input: InsightInput): number | null {
+  const weekly = input.pace !== undefined ? input.pace?.weeklyKg : input.weeklyRateKg
+  return fin(weekly) ? -weekly : null
+}
+
+/** The figures of the "too fast" warning: the loss it measured and the limit of 1% of body weight, kg a week. */
+export interface LossOverLimit {
+  lossKg: number
+  limitKg: number
+}
+
+/**
+ * The figures of the "too fast" warning when it applies (see isLosingTooFast),
+ * else null. The goal card on Progress shows the same, so the two agree.
+ */
+export function lossOverLimit(input: InsightInput): LossOverLimit | null {
+  const weight = currentWeightKg(input)
+  const loss = measuredLossKg(input)
+  if (weight === null || loss === null || !isLosingTooFast(input)) return null
+  return { lossKg: loss, limitKg: weight * MAX_LOSS_FRACTION_PER_WEEK }
 }
 
 // ---------------------------------------------------------------- a. first meal
@@ -267,22 +304,37 @@ export const overTarget: InsightRule = (input) => {
 // ---------------------------------------------------------------- d. losing too fast
 
 /**
- * Rule d: the measured pace is a loss of more than 1% of body weight per week.
- * Suggests eating more, by roughly the energy of the excess (7700 kcal per kg),
- * rounded up to 50 and kept between 100 and 500 kcal a day.
+ * Rule d: the measured pace is a loss of more than 1% of body weight per week
+ * (with the pace's uncertainty: very likely more, see isLosingTooFast).
+ * For a goal to lose, suggests eating more, by roughly the energy of the excess
+ * (7700 kcal per kg), rounded up to 50 and kept between 100 and 500 kcal a day.
+ * For a goal to gain or to keep a weight, a slower loss is not the aim, so it
+ * names the goal and points at the targets instead. The figure is the pace
+ * measured from the weigh-ins, not the slope of the trend line the chart
+ * draws, so the card says so.
  */
 export const losingTooFast: InsightRule = (input) => {
-  const weight = currentWeightKg(input)
-  if (!isLosingTooFast(input) || weight === null || !fin(input.weeklyRateKg)) return null
+  const over = lossOverLimit(input)
+  if (!over) return null
   const units = unitsOf(input.profile)
-  const loss = -input.weeklyRateKg
-  const limit = weight * MAX_LOSS_FRACTION_PER_WEEK
-  const extra = Math.min(500, Math.max(100, Math.ceil(((loss - limit) * KCAL_PER_KG) / 7 / 50) * 50))
+  const losing = `Your weigh-ins show you losing about ${paceText(over.lossKg, units)} a week`
+  const limit = `more than 1% of your body weight (${paceText(over.limitKg, units)})`
+  const goal = input.profile.goal
+  if (goal === 'gain' || goal === 'maintain') {
+    return {
+      id: 'losing-too-fast',
+      tone: 'warn',
+      title: 'Weight is coming off too fast',
+      body: `${losing} while your goal is to ${goal === 'gain' ? 'gain' : 'keep your weight'}, ${limit}. Eating more would protect your muscle and energy; your targets show how much.`,
+      action: { label: 'Review targets', kind: 'open-targets' },
+    }
+  }
+  const extra = Math.min(500, Math.max(100, Math.ceil(((over.lossKg - over.limitKg) * KCAL_PER_KG) / 7 / 50) * 50))
   return {
     id: 'losing-too-fast',
     tone: 'warn',
     title: 'Weight is coming off too fast',
-    body: `Your trend is falling ${paceText(loss, units)} a week, more than 1% of your body weight (${paceText(limit, units)}). Eating about ${kcalText(extra)} more a day would bring it back to a pace that is easier on your muscle and energy.`,
+    body: `${losing}, ${limit}. Eating about ${kcalText(extra)} more a day would bring it back to a pace that is easier on your muscle and energy.`,
     action: { label: 'Review targets', kind: 'open-targets' },
   }
 }
@@ -294,20 +346,42 @@ export const losingTooFast: InsightRule = (input) => {
  * averages under the calorie floor for the person's sex. Suggests raising it.
  * When the app's own plan is under the floor (the person's maintenance is),
  * eating that plan is not under-eating, so the rule only speaks below the
- * plan. A target set by hand is held to the floor.
+ * plan, and then names the plan as the amount to eat up to: never more than
+ * the plan the app itself made. A target set by hand is held to the floor, and
+ * when it is under the floor the card says so and points at the target.
  */
 export const belowFloor: InsightRule = (input) => {
   const floor = KCAL_FLOOR[input.profile.sex]
   const target = input.targets.kcal
-  const limit = pos(target) && !input.targets.customKcal ? Math.min(floor, target) : floor
+  const custom = input.targets.customKcal === true
+  const limit = pos(target) && !custom ? Math.min(floor, target) : floor
   const intake = recentIntake(input, 7)
   if (!pos(floor) || !intake || intake.days < MIN_DAYS_FOR_AVERAGE || !(intake.meanKcal < limit)) return null
+  const logged = `Your logged intake averaged ${kcalText(intake.meanKcal)} over the last ${daysText(intake.days)} of full logging`
+  if (pos(target) && target < floor && !custom) {
+    return {
+      id: 'below-floor',
+      tone: 'warn',
+      title: 'Intake is below your plan',
+      body: `${logged}, under your plan of ${kcalText(target)}, which is already below the ${kcalText(floor)} this app usually treats as a minimum. If those logs are complete, eating up to your plan will protect your energy and muscle.`,
+      action: { label: 'Log a meal', kind: 'log-meal' },
+    }
+  }
+  if (pos(target) && target < floor) {
+    return {
+      id: 'below-floor',
+      tone: 'warn',
+      title: 'Intake is below a safe minimum',
+      body: `${logged}, and your target is set at ${kcalText(target)}, both under the ${kcalText(floor)} this app treats as a minimum. If those logs are complete, raising both to at least ${kcalText(floor)} will protect your energy and muscle.`,
+      action: { label: 'Review targets', kind: 'open-targets' },
+    }
+  }
   const aim = pos(target) && target > floor ? `toward your ${kcalText(target)} target` : `to at least ${kcalText(floor)}`
   return {
     id: 'below-floor',
     tone: 'warn',
     title: 'Intake is below a safe minimum',
-    body: `Your logged intake averaged ${kcalText(intake.meanKcal)} over the last ${daysText(intake.days)} of full logging, under the ${kcalText(floor)} this app treats as a minimum. If those logs are complete, raising your intake ${aim} will protect your energy and muscle.`,
+    body: `${logged}, under the ${kcalText(floor)} this app treats as a minimum. If those logs are complete, raising your intake ${aim} will protect your energy and muscle.`,
     action: { label: 'Log a meal', kind: 'log-meal' },
   }
 }

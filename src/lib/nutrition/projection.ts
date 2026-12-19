@@ -12,7 +12,7 @@ export interface ProjectionInput {
   targetKg?: number
   /** Planned pace in kg per week, 0 or more, after the app's safety limits. */
   plannedWeeklyKg: number
-  /** Measured pace in kg per week, signed (negative means losing); null when not known yet. */
+  /** Measured pace in kg per week, signed (negative means losing); null until it is known well enough to compare with the plan. */
   actualWeeklyKg: number | null
   today: ISODate
 }
@@ -83,7 +83,8 @@ const NOTHING = { plannedDate: null, projectedDate: null, weeksLeftPlanned: null
  *
  * For a maintenance goal the status comes from the distance to the starting
  * weight: on-track within 1% of it; beyond that, behind when the trend is
- * heading back toward it at 0.1 kg per week or more, otherwise wrong-way.
+ * heading back toward it at 0.1 kg per week or more, no-data while there is no
+ * measured pace to tell the direction, otherwise wrong-way.
  *
  * Dates are rounded up to whole days and left null beyond five years.
  * Without usable weights everything is empty and the status is no-data.
@@ -100,7 +101,7 @@ export function projectGoal(input: ProjectionInput): Projection {
     const onTrack = Math.abs(drift) <= startKg * MAINTAIN_BAND_FRACTION + EPS
     // Heading back means moving against the drift.
     const returning = actual !== null && -Math.sign(drift) * actual >= STALL_RATE_KG_PER_WEEK - EPS
-    const status: GoalStatus = onTrack ? 'on-track' : returning ? 'behind' : 'wrong-way'
+    const status: GoalStatus = onTrack ? 'on-track' : returning ? 'behind' : actual === null ? 'no-data' : 'wrong-way'
     return { remainingKg: Math.abs(drift), doneFraction: onTrack ? 1 : 0, status, ...NOTHING }
   }
 

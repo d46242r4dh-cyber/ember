@@ -1,15 +1,16 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db'
 import { addDays, diffDays, todayISO } from '../dates'
-import { dayTotals, totalsByDay } from '../queries'
+import { dayTotals } from '../queries'
 import { getSettings } from '../settings'
 import type { ISODate } from '../types'
 import { loadTdeeEstimate, type TdeeEstimate } from './adaptive'
-import { buildInsights, type Insight, type InsightInput } from './insights'
+import { buildInsights, insightDays, lossOverLimit, type Insight, type InsightInput, type LossOverLimit } from './insights'
+import { confidentPaceKg, estimatePace, type Pace } from './pace'
 import { keptWeightKg, projectGoal, type Projection } from './projection'
 import { loggingStreak, weighInStreak, type Streak } from './streaks'
 import type { Targets } from './targets'
-import { dailyWeights, latestTrendKg, weeklyRateKg, weightTrend, type TrendPoint } from './trend'
+import { dailyWeights, latestTrendKg, weightTrend, type TrendPoint } from './trend'
 import { loadTargets } from './useTargets'
 
 /** Everything the coach worked out, for the screens that show it. */
@@ -18,7 +19,16 @@ export interface CoachState {
   targets: Targets
   /** Daily weight trend from the first weigh-in to today. */
   trend: TrendPoint[]
+  /** The measured pace, kg per week, once it is confident enough to compare with the plan; null until then. */
   weeklyRateKg: number | null
+  /** The pace with its uncertainty, and why it is not confident yet when it is not. */
+  pace: Pace
+  /**
+   * The figures of the "too fast" warning when it applies, else null. Set
+   * whether or not the warning is among the insights shown, so the goal card
+   * can say the same.
+   */
+  tooFast: LossOverLimit | null
   projection: Projection
   tdeeEstimate: TdeeEstimate | null
   loggingStreak: Streak
@@ -31,6 +41,10 @@ export interface CoachState {
  * Reads the person's data and runs the whole coach: trend, pace, projection,
  * measured expenditure, streaks and the insights to show. Null when there is
  * no profile yet. "Last 7 days" of workouts means today and the six days before.
+ * The projection's status and measured date use the pace only once it is
+ * confident; before that the status is no-data and the plan's date stands.
+ * The "too fast" warning may come before that, for a loss well over the limit
+ * (see isPaceOverLossLimit); tooFast carries its figures to the goal card.
  */
 export async function loadCoach(now: number = Date.now(), limit = 3): Promise<CoachState | null> {
   const state = await loadTargets(now)
@@ -41,7 +55,9 @@ export async function loadCoach(now: number = Date.now(), limit = 3): Promise<Co
 
   const weights = await db.weights.toArray()
   const trend = weightTrend(weights, { until: today })
-  const rate = weeklyRateKg(trend)
+  // Status and goal date use the pace only once it is confident; the "too fast" warning may use it earlier (see pace.ts).
+  const pace = estimatePace(weights, today)
+  const rate = confidentPaceKg(pace)
   const weighInDays = dailyWeights(weights).map((d) => d.date).filter((d) => d <= today)
   const lastWeighIn = weighInDays[weighInDays.length - 1]
 
@@ -73,9 +89,10 @@ export async function loadCoach(now: number = Date.now(), limit = 3): Promise<Co
     profile,
     targets,
     todayTotals: dayTotals(meals.filter((m) => m.date === today)),
-    recentDays: totalsByDay(meals, addDays(today, -14), addDays(today, -1)),
+    recentDays: insightDays(meals, addDays(today, -14), addDays(today, -1), targets.bmr),
     trend,
     weeklyRateKg: rate,
+    pace,
     projection,
     tdeeEstimate,
     adaptiveTargets: settings.adaptiveTargets,
@@ -92,6 +109,8 @@ export async function loadCoach(now: number = Date.now(), limit = 3): Promise<Co
     targets,
     trend,
     weeklyRateKg: rate,
+    pace,
+    tooFast: lossOverLimit(input),
     projection,
     tdeeEstimate,
     loggingStreak: streak,
