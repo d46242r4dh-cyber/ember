@@ -328,9 +328,11 @@ async function band(browser) {
   await page.getByRole('button', { name: 'Look around with sample data' }).click()
   await page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
   await go(page, '/recover/band')
-  check('band: the band screen offers a simulated band', await seen(page, /Try with a simulated band/))
+  // The sample data comes with a sample band, so the screen offers to reconnect it; a new profile gets "Try with".
+  const simulated = /Try with a simulated band|Reconnect the simulated band/
+  check('band: the band screen offers a simulated band', await seen(page, simulated))
   await checkFits(page, 'band: before connecting')
-  await page.getByRole('button', { name: 'Try with a simulated band' }).click()
+  await page.getByRole('button', { name: simulated }).click()
   check('band: the simulated band connects', (await seen(page, /Connected/, 30000)) && /Simulated band/.test(await bodyText(page)))
   check('band: live heart rate is shown', await seen(page, /HEART RATE, LIVE[\s\S]*\d+\s*bpm/i, 15000))
   await checkFits(page, 'band: connected')
