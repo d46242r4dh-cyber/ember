@@ -16,10 +16,11 @@
  * - "Use the band here" takes the lock at once, even from a tab that is downloading.
  * - A tab that loses the lock stops at once: the client asks isOwner() immediately before every
  *   write, acknowledgements included, and again as the write leaves the transport's queue. A page
- *   that was hidden asks the lock manager (confirm()) at both points, because a page resumed by
- *   iOS can run an old timer, or finish a write queued before it was suspended, before it hears
- *   that the lock is gone. The lock manager listing another tab, or no tab at all, as the holder
- *   then counts as lost.
+ *   that was hidden also asks the lock manager (confirm()) as the write leaves the queue (just
+ *   before the write, for a transport without a queue), because a page resumed by iOS can run an
+ *   old timer, or finish a write queued before it was suspended, before it hears that the lock is
+ *   gone. Writes waiting together share one question. The lock manager listing another tab, or no
+ *   tab at all, as the holder then counts as lost.
  * - A tab that hands the band over says "released" only once its lock is free; the asking tab
  *   still looks for the free lock for about a second before it gives up.
  *
@@ -227,6 +228,8 @@ export class BandOwnership {
   private acquiredAt = 0
   /** The page was hidden since ownership was last confirmed with the lock manager. */
   private hiddenSinceCheck = false
+  /** The question to the lock manager under way for confirm(), shared by every write that asks meanwhile. */
+  private checking: Promise<boolean> | null = null
   private other: OtherTab | null = null
   private channel: ChannelLike | null = null
   private readonly waiting = new Map<string, (answer: Answer) => void>()
@@ -275,7 +278,14 @@ export class BandOwnership {
     if (!this.isOwner()) return false
     if (this.mode !== 'locks' || !this.env.locks?.query) return true
     if (!this.hiddenSinceCheck && this.env.visible()) return true
-    return this.check()
+    // Writes queued together share one question, so a lock manager that answers slowly delays
+    // each of them once, not once per caller.
+    if (this.checking) return this.checking
+    const checking = this.check().finally(() => {
+      if (this.checking === checking) this.checking = null
+    })
+    this.checking = checking
+    return checking
   }
 
   /**

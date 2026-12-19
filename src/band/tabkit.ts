@@ -98,6 +98,9 @@ export class LockHub {
     this.releaseDelayMs = options.releaseDelayMs ?? 0
   }
 
+  /** How many times each tab (by client id) asked who holds the lock. */
+  readonly queries = new Map<string, number>()
+
   /** The client id of the tab holding the lock, or null. */
   get holderId(): string | null {
     return this.holder?.tab.clientId ?? null
@@ -106,7 +109,10 @@ export class LockHub {
   manager(tab: FakeTab): LockManagerLike {
     return {
       request: (name, options, callback) => this.request(tab, name, options, callback),
-      query: () => Promise.resolve({ held: this.holder ? [{ name: OWNER_LOCK, clientId: this.holder.tab.clientId }] : [] }),
+      query: () => {
+        this.queries.set(tab.clientId, (this.queries.get(tab.clientId) ?? 0) + 1)
+        return Promise.resolve({ held: this.holder ? [{ name: OWNER_LOCK, clientId: this.holder.tab.clientId }] : [] })
+      },
     }
   }
 

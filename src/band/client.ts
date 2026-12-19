@@ -43,7 +43,7 @@ import { MinuteBatcher, cleanSample, decodeHistoryFrames } from './store'
 import type { IngestFn, RecomputeFn } from './store'
 import { patientTimeout } from './timers'
 import type { PatientTimer } from './timers'
-import { TransportError, mapGattError, notOwnerError, refusedWithoutTap } from './transport'
+import { SIM_DEVICE_ID, TransportError, mapGattError, notOwnerError, refusedWithoutTap } from './transport'
 import type { OverflowInfo, Transport, TransportErrorCode, TransportRole } from './transport'
 
 export { SUSPEND_SLACK_MS, patientTimeout } from './timers'
@@ -195,15 +195,86 @@ export interface BandEvents {
 /**
  * Who may use the band from this page (owner.ts). `owns` is asked immediately before every
  * write, acknowledgements included, and for every notification; `confirm` may first ask the
- * lock manager, when the page could have been suspended. The default lets every page use it.
+ * lock manager, when the page could have been suspended: as the write leaves the transport's
+ * queue (its write guard), or just before the write for a transport without one. The default
+ * lets every page use it.
  */
 export interface BandOwnerGuard {
   owns(transport: Transport): boolean
   confirm(transport: Transport): boolean | Promise<boolean>
 }
 
+/**
+ * Until when the band may still be in a history transfer, as every Ember page of this browser
+ * last wrote it. On an iPhone all tabs share one link to the band (PROTOCOL.md 6.1), so a page
+ * that takes the band from another tab, or opens right after one closed in the middle of a
+ * download, waits this out before its first command. Kept per band; in a browser it is
+ * localStorage, and in tests a fake that two pages share (none by default outside a browser).
+ */
+export interface BandBusyBoard {
+  /** Milliseconds the band may still be in a transfer, as any page last wrote it; 0 when none. */
+  left(bandId: string): number
+  /** The band may be in a transfer for `ms` more. A later time already written (by any page) is kept. */
+  extend(bandId: string, ms: number): void
+  /** The band said its transfer was complete: it is in none now. */
+  clear(bandId: string): void
+}
+
+const BUSY_KEY_PREFIX = 'ember-band:busy-until:'
+
+/** The board kept in `storage` (localStorage in a browser), in wall-clock milliseconds. Never throws. */
+export function storageBusyBoard(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, now: () => number = () => Date.now()): BandBusyBoard {
+  const read = (bandId: string): number => {
+    try {
+      const value = Number(storage.getItem(BUSY_KEY_PREFIX + bandId))
+      return Number.isFinite(value) ? value : 0
+    } catch {
+      return 0
+    }
+  }
+  return {
+    left: (bandId) => Math.max(0, read(bandId) - now()),
+    extend: (bandId, ms) => {
+      const until = Math.round(now() + Math.max(0, ms))
+      if (until <= read(bandId)) return
+      try {
+        storage.setItem(BUSY_KEY_PREFIX + bandId, String(until))
+      } catch {
+        // Private browsing or a full store: this page still waits by itself.
+      }
+    },
+    clear: (bandId) => {
+      try {
+        storage.removeItem(BUSY_KEY_PREFIX + bandId)
+      } catch {
+        // Nothing to clear.
+      }
+    },
+  }
+}
+
+/** The band's key on the board. None for the built-in simulator: each page has its own, and a new one is never in a transfer. */
+function boardKey(transport: Transport | null): string | null {
+  return transport && transport.id !== SIM_DEVICE_ID ? transport.id : null
+}
+
+/** The browser's board (localStorage), or null where there is none. */
+export function browserBusyBoard(): BandBusyBoard | null {
+  try {
+    return typeof localStorage === 'undefined' || localStorage === null ? null : storageBusyBoard(localStorage)
+  } catch {
+    return null
+  }
+}
+
 /** Shown when an automatic reconnect could not reach the band before the handshake. */
 export const AUTO_FAILED = 'Ember could not reach the band by itself. Hold it close and tap Reconnect.'
+
+/**
+ * Shown when the band was still in a history transfer for twice as long as one lasts after its
+ * last batch, so Ember closed the link without sending it anything (PROTOCOL.md 5.3, 5.5).
+ */
+export const BAND_STILL_BUSY = 'The band is still busy with an earlier transfer, so Ember has not greeted it yet. Wait a minute, then tap Reconnect.'
 
 /**
  * Shown when the browser refused an automatic reconnect because it did not come from a tap
@@ -300,6 +371,8 @@ export interface BandClientDeps {
   timings: BandTimings
   /** Who may use the band from this page; every page by default. */
   owner: BandOwnerGuard
+  /** Until when the band may be in a transfer, shared with the other pages; localStorage in a browser, none elsewhere. */
+  busyBoard: BandBusyBoard | null
 }
 
 const EVERY_PAGE: BandOwnerGuard = { owns: () => true, confirm: () => true }
@@ -556,6 +629,10 @@ export class BandClient {
    * ignores a new request (PROTOCOL.md 5.5). Kept across reconnects of this page.
    */
   private busyUntil = 0
+  /** Set while the handshake waits for the band to leave a transfer, for the screen; null otherwise. */
+  private handshakeWaiting: SyncWait | null = null
+  /** How long (ms) this connection's handshake has waited for the band so far, all its waits together. */
+  private handshakeWaitedMs = 0
   private unhookOverflow: (() => void) | null = null
   /** True while this page is visible and something on it shows live heart rate (setLiveWanted). */
   private liveWanted = true
@@ -584,6 +661,7 @@ export class BandClient {
       },
       timings: { ...DEFAULT_TIMINGS, ...deps.timings },
       owner: deps.owner ?? EVERY_PAGE,
+      busyBoard: deps.busyBoard === undefined ? browserBusyBoard() : deps.busyBoard,
     }
     this.liveBatcher = new MinuteBatcher('live', this.deps.ingest)
   }
@@ -627,6 +705,15 @@ export class BandClient {
 
   get sync(): SyncProgress {
     return this.progress
+  }
+
+  /**
+   * Set while the handshake waits, before its next command, for the band to leave a history
+   * transfer (one this page or another Ember tab left open): about how many seconds are left.
+   * Null otherwise. A change is announced with a 'state' event.
+   */
+  get handshakeWait(): SyncWait | null {
+    return this.handshakeWaiting
   }
 
   /** True while a link to a band is open, whatever the state says (it stays open after a failed handshake). */
@@ -773,6 +860,8 @@ export class BandClient {
     this.keepAliveChoice = null
     this.helloHrBroadcast = null
     this.lastStandardBeatAt = -Infinity
+    this.handshakeWaitedMs = 0
+    this.handshakeWaiting = null
     const via = options.via ?? 'same-page'
     // After a quiet reconnect the screen still shows how the last download ended (it may not have finished).
     if (via !== 'automatic') this.progress = IDLE_PROGRESS
@@ -833,6 +922,20 @@ export class BandClient {
       else await this.handshakeStrap(transport)
     } catch (error) {
       if (epoch !== this.epoch) return this.currentState
+      if (error instanceof TransportError && error.code === 'busy') {
+        // The band stayed in a transfer far longer than one lasts: nothing more is written to it.
+        // The link closes without a write, and a tap on Reconnect tries again later.
+        this.note(`handshake stopped without writing anything more: ${detailOf(error)}`)
+        this.failure = { code: 'busy', stage: 'handshake', message: error.message }
+        this.epoch += 1
+        this.transport = null
+        this.awaitingHello = false
+        transport.setWriteGuard?.(() => false)
+        await this.endSession()
+        await transport.disconnect().catch((closeError: unknown) => this.note(`disconnect: ${detailOf(closeError)}`))
+        this.setState('disconnected', error.message)
+        return this.currentState
+      }
       await this.handshakeFailed(transport, error)
       return this.currentState
     }
@@ -1010,8 +1113,13 @@ export class BandClient {
     if (!transport || !transport.wire) throw new LinkLost()
     assertSafeFrame(transport.wire, built.bytes)
     const owner = this.deps.owner
-    const confirmed = owner.confirm(transport)
-    if (confirmed !== true && !(await confirmed)) throw notOwnerError('writing to the band')
+    // A transport with a write guard asks the lock manager itself, as the write leaves its queue
+    // (connect() installs the guard): asking here as well would only double the wait of a page
+    // that was hidden. Without a guard the question is asked here.
+    if (!transport.setWriteGuard) {
+      const confirmed = owner.confirm(transport)
+      if (confirmed !== true && !(await confirmed)) throw notOwnerError('writing to the band')
+    }
     // Nothing is awaited between this check and the write.
     if (transport !== this.transport || !owner.owns(transport)) throw notOwnerError('writing to the band')
     const epoch = this.epoch
@@ -1020,6 +1128,8 @@ export class BandClient {
       // With response, as every working client writes (PROTOCOL.md 1.1).
       await transport.write('commandWrite', built.bytes, true)
     } catch (error) {
+      // The line above shows a write that was asked for; say when it never reached the band.
+      if (error instanceof TransportError && error.code === 'not-owner') this.note(`the ${commandName(built.cmd)} write above was refused as it left the queue: this tab no longer has the band`)
       if (error instanceof TransportError && error.code === 'disconnected' && transport === this.transport) {
         this.onLinkLost(epoch, `a write failed, so the link or its handles are gone (${detailOf(error)}); closing it`, true)
       }
@@ -1080,6 +1190,9 @@ export class BandClient {
    */
   private async step(label: string, build: (seq: number) => BuiltCommand, timeoutMs: number = this.deps.timings.replyMs): Promise<ParsedResponse | null> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      // Only acknowledgements and ABORT may reach a band in a transfer (PROTOCOL.md 5.3): an end
+      // of batch heard since the last command (another tab's transfer, still running) means wait.
+      await this.waitWhileBandBusy(this.epoch, 'next')
       try {
         return await this.request(build(this.takeSeq()), timeoutMs)
       } catch (error) {
@@ -1198,14 +1311,14 @@ export class BandClient {
     const t = this.deps.timings
     // Before the first write a WHOOP 5.0 may refuse these, or accept them and never use them (PROTOCOL.md 5.1 step 4).
     await this.subscribeAll(transport, wire, false)
-    // The band-busy time is kept across a reconnect (PROTOCOL.md 5.5): a band that may still be in
-    // the transfer the last link left open gets nothing, not even the hello, until it has passed.
-    await this.waitWhileBandBusy(epoch)
 
     // The first write with response is what makes the phone and the band encrypt the link.
     let helloReply: ParsedResponse | null = null
     let failedRoles: string[] = []
     for (let attempt = 0; attempt < 2 && !helloReply; attempt++) {
+      // The band-busy time is kept across a reconnect, and another Ember tab may have left the band
+      // in a transfer (PROTOCOL.md 5.5, 6.1): until it has passed the band gets nothing, not even the hello.
+      await this.waitWhileBandBusy(epoch, attempt === 0 ? 'first' : 'next')
       const built = wire === 'whoop5' ? hello(wire) : hello(wire, this.takeSeq())
       if (wire === 'whoop5') this.seq = GEN5_HELLO_SEQ
       this.awaitingHello = true
@@ -1466,31 +1579,105 @@ export class BandClient {
 
   /** The band is in a transfer this page did not ask for (or no longer listens to): it ignores a request until it leaves it. */
   private strayFrame(): void {
-    const until = this.deps.monotonic() + this.deps.timings.strayFrameBusyMs
-    if (until > this.busyUntil) this.busyUntil = until
+    this.raiseBusy(this.deps.monotonic() + this.deps.timings.strayFrameBusyMs)
   }
 
   private bandBusy(): boolean {
     return this.deps.monotonic() < this.busyUntil
   }
 
+  /** Raises the band-busy time to `until` (monotonic ms), and tells the other pages (the board). */
+  private raiseBusy(until: number): void {
+    if (until > this.busyUntil) this.busyUntil = until
+    this.shareBusy(until - this.deps.monotonic())
+  }
+
+  /** Tells the other pages that the band may be in a transfer for `ms` more. */
+  private shareBusy(ms: number): void {
+    const id = boardKey(this.transport ?? this.lastTransport)
+    if (id && ms > 0) this.deps.busyBoard?.extend(id, ms)
+  }
+
+  /** The longest the band stays in a transfer after the last thing Ember heard of it (PROTOCOL.md 5.5). */
+  private busyLimitMs(): number {
+    const t = this.deps.timings
+    return Math.max(t.busyAfterEndMs, t.busyAfterStartMs, t.busyAfterRequestMs)
+  }
+
   /**
-   * Resolves once the band-busy time has passed (a stray frame heard meanwhile extends it);
-   * throws LinkLost when this connection ends first. Looks again at least once a second, so a
-   * timer an iPhone held back while the page was suspended only makes the wait longer.
+   * Takes in what the other pages wrote on the board: the band may be in a transfer one of them
+   * left open. Never more than one transfer's worth (a clock that jumped cannot hold the band up).
+   * True when that made the band-busy time later.
    */
-  private async waitWhileBandBusy(epoch: number): Promise<void> {
+  private readBoard(): boolean {
+    const board = this.deps.busyBoard
+    const id = boardKey(this.transport)
+    if (!board || !id) return false
+    const left = Math.min(board.left(id), this.busyLimitMs())
+    const until = this.deps.monotonic() + left
+    if (left <= 0 || until <= this.busyUntil) return false
+    this.busyUntil = until
+    return true
+  }
+
+  /**
+   * Another Ember tab had the band and may have left it in a transfer (it was downloading when
+   * this page took the band): the band counts as busy for busyAfterStartMs from now, as after a
+   * transfer whose end this page did not see (PROTOCOL.md 5.5). The handshake waits it out.
+   */
+  assumeBandBusy(why: string): void {
+    const ms = this.deps.timings.busyAfterStartMs
+    this.note(`the band counts as busy for ${(ms / 1000).toFixed(1)} s: ${why}`)
+    this.raiseBusy(this.deps.monotonic() + ms)
+  }
+
+  /**
+   * Resolves once the band-busy time has passed (a stray frame heard meanwhile extends it, and so
+   * does what another page wrote on the board); throws LinkLost when this connection ends first.
+   * Looks again at least once a second, so a timer an iPhone held back while the page was
+   * suspended only makes the wait longer. A band that stays busy for twice the longest band-busy
+   * time is not leaving its transfer (another app may be downloading over the same link): the
+   * handshake then ends with BAND_STILL_BUSY and writes nothing.
+   */
+  private async waitWhileBandBusy(epoch: number, which: 'first' | 'next'): Promise<void> {
     let noted = false
-    for (;;) {
-      if (epoch !== this.epoch) throw new LinkLost()
-      const left = this.busyUntil - this.deps.monotonic()
-      if (left <= 0) return
-      if (!noted) {
-        noted = true
-        this.note(`waiting ${(left / 1000).toFixed(1)} s before the first command: the band may still be in the transfer the last connection left open`)
+    let from: number | null = null
+    try {
+      for (;;) {
+        if (epoch !== this.epoch) throw new LinkLost()
+        const fromBoard = this.readBoard()
+        const mono = this.deps.monotonic()
+        const left = this.busyUntil - mono
+        if (left <= 0) return
+        from ??= mono
+        const waited = this.handshakeWaitedMs + (mono - from)
+        if (waited >= 2 * this.busyLimitMs()) {
+          throw new TransportError('busy', 'greeting the band', BAND_STILL_BUSY, `the band was still in a history transfer after ${(waited / 1000).toFixed(1)} s of waiting`)
+        }
+        if (!noted) {
+          noted = true
+          const why = fromBoard
+            ? 'this tab or another Ember tab may have left the band in a history transfer'
+            : which === 'first'
+              ? 'the band may still be in the transfer the last connection left open'
+              : 'the band is still in a history transfer'
+          this.note(`waiting ${(left / 1000).toFixed(1)} s before the ${which} command: ${why}`)
+        }
+        this.setHandshakeWait(left)
+        await sleep(Math.min(left, 1000))
       }
-      await sleep(Math.min(left, 1000))
+    } finally {
+      if (from !== null) this.handshakeWaitedMs += this.deps.monotonic() - from
+      this.setHandshakeWait(0)
     }
+  }
+
+  /** Tells the screen how long the handshake still waits for the band (0: it does not). */
+  private setHandshakeWait(leftMs: number): void {
+    const seconds = leftMs > 0 ? Math.ceil(leftMs / 1000) : 0
+    if ((this.handshakeWaiting?.seconds ?? 0) === seconds) return
+    this.handshakeWaiting = seconds > 0 ? { reason: 'band-busy', seconds, until: this.deps.now() + leftMs } : null
+    this.emitState()
   }
 
   private onFrame(role: TransportRole, frame: Frame): void {
@@ -1598,6 +1785,9 @@ export class BandClient {
     } else if (parsed.meta === 'complete') {
       if (session.batch && session.batch.frames.length > 0) this.storeUnacknowledged(session, session.batch, 'the band said it was done in the middle of a batch')
       session.batch = null
+      // The band ends the transfer at once (PROTOCOL.md 5.4): no other page needs to wait for it.
+      const id = boardKey(this.transport)
+      if (id) this.deps.busyBoard?.clear(id)
       this.finishRound(session, 'complete')
     } else {
       this.armIdle(session)
@@ -1622,6 +1812,8 @@ export class BandClient {
       session.strayEndSinceAsk = false
     }
     session.startSeenAt = mono
+    // Should this page stop here (suspended, closed or taken), another page knows the band may still be in this transfer.
+    this.shareBusy(this.deps.timings.busyAfterStartMs)
     this.armIdle(session)
   }
 
@@ -1824,7 +2016,7 @@ export class BandClient {
           : session.askedAt !== null
             ? session.askedAt + t.busyAfterRequestMs
             : null
-    if (until !== null && until > this.busyUntil) this.busyUntil = until
+    if (until !== null) this.raiseBusy(until)
   }
 
   /**
@@ -1909,6 +2101,9 @@ export class BandClient {
     }
     session.handled.add(token)
     session.unackedEndAt = mono
+    // The band stays in this transfer until it has the acknowledgement, or 12.5 s after this end;
+    // after an acknowledgement it goes on with the next batch. Another page that takes over meanwhile waits.
+    this.shareBusy(this.deps.timings.busyAfterStartMs)
     this.armIdle(session)
     const epoch = session.epoch
     const received = batch.frames.length
@@ -1965,7 +2160,11 @@ export class BandClient {
       const delays = this.deps.timings.ackRetryMs
       for (let attempt = 0; ; attempt++) {
         try {
+          // Once the band has this it goes on with the next batch (or says it is complete): should
+          // this page stop around now, another page knows the band may be in a transfer for one more batch.
+          this.shareBusy(this.deps.timings.busyAfterStartMs)
           await this.writeCommand(ackHistory(transport.wire, this.takeSeq(), end))
+          this.shareBusy(this.deps.timings.busyAfterStartMs)
           session.ackedInRound += 1
           session.damageRetries = 0
           session.unackedEndAt = null
@@ -2110,6 +2309,8 @@ export class BandClient {
     session.strays.clear()
     if (request > 1) this.note(`asking for history again (${request} of ${t.maxRequests})`)
     this.setProgress({ requests: request, message: request === 1 ? 'Asking the band for its history…' : `Asking the band again (${request} of ${t.maxRequests})…` })
+    // From here the band may be in a transfer, even if this page hears nothing more of it.
+    this.shareBusy(t.busyAfterRequestMs)
     // The stream itself is the confirmation; the reply to this command is not waited for (PROTOCOL.md 5.3 step 1).
     this.writeCommand(startHistory(wire, this.takeSeq())).then(
       () => {
@@ -2211,6 +2412,12 @@ export class BandClient {
         await session.saveChain
         if (session.failure) {
           outcome = session.failure.outcome
+          break
+        }
+        if (outcome === 'damaged' && session.dryRun) {
+          // A trial download asks once and keeps one batch, whole or not; the band keeps everything.
+          await this.abortTransfer('dry run: one batch received and stored (it arrived incomplete), nothing acknowledged')
+          outcome = 'dry-run'
           break
         }
         if (outcome === 'damaged' && session.damageRetries < 2 && epoch === this.epoch && !session.cancelled) {

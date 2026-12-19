@@ -177,6 +177,87 @@ describe('one tab owns the band', () => {
     expect(a.band.commands.length).toBe(written)
   })
 
+  it('"Use the band here" from a tab that is downloading waits for the transfer that tab left open before its first write (IPH-2)', async () => {
+    const w = world()
+    const a = w.open('aaaa', { historySeconds: 600, timings: { historyIdleMs: 5000 } })
+    await a.c.actions.connect()
+    // A batch has arrived and its acknowledgement has not gone out: the band is in the transfer.
+    a.band.holdWhen = isAck
+    const sync = a.c.actions.syncNow()
+    await until(() => a.band.heldCmds.length > 0)
+
+    const b = w.open('bbbb', { visible: false })
+    await b.c.start()
+    b.page.visible = true
+    await until(() => b.c.getSnapshot().otherTabDownloading)
+    let firstWriteAt: number | null = null
+    const write = b.band.write.bind(b.band)
+    b.band.write = (role, bytes, withResponse) => {
+      firstWriteAt ??= performance.now()
+      return write(role, bytes, withResponse)
+    }
+    // What the screen is told while it waits.
+    const waits: number[] = []
+    b.c.subscribe(() => {
+      const wait = b.c.getSnapshot().handshakeWait
+      if (wait) waits.push(wait.seconds)
+    })
+    const tapped = performance.now()
+    await b.c.actions.useBandHere()
+    expect(b.c.getSnapshot()).toMatchObject({ state: 'ready', owner: 'this-tab', error: null, handshakeWait: null })
+    // On an iPhone both tabs share one link: the hello waits out the band-busy time after a start (PROTOCOL.md 5.5).
+    expect((firstWriteAt ?? 0) - tapped).toBeGreaterThanOrEqual(TIMINGS.busyAfterStartMs - 5)
+    expect(noted(b, 'the band counts as busy for 0.3 s: this tab took the band from another Ember tab that was downloading')).toBe(true)
+    expect(noted(b, 'before the first command')).toBe(true)
+    expect(waits.length).toBeGreaterThan(0)
+    a.band.open()
+    await sync
+    expect(a.band.commands.filter(isAck)).toHaveLength(0)
+  })
+
+  it('a tab that takes the band from an idle tab does not wait', async () => {
+    const w = world()
+    const a = w.open('aaaa')
+    await a.c.actions.connect()
+    const b = w.open('bbbb', { visible: false })
+    await b.c.start()
+    b.page.visible = true
+    const tapped = performance.now()
+    await b.c.actions.useBandHere()
+    expect(b.c.getSnapshot()).toMatchObject({ state: 'ready', owner: 'this-tab' })
+    expect(performance.now() - tapped).toBeLessThan(TIMINGS.busyAfterStartMs)
+    expect(noted(b, 'the band counts as busy')).toBe(false)
+  })
+
+  it('asks the lock manager once per write from a page that was hidden, and says in the log when a write was refused as it left the queue (D4)', async () => {
+    const w = world()
+    const a = w.open('aaaa')
+    await a.c.actions.connect()
+    const asked = () => w.locks.queries.get('aaaa') ?? 0
+    // Hidden but still running: each write asks the lock manager, once, as it leaves the queue.
+    a.page.hide()
+    let before = asked()
+    let written = a.band.commands.length
+    await a.c.client.sendCommand(Cmd.GET_BATTERY_LEVEL)
+    expect(a.band.commands.length).toBe(written + 1)
+    expect(asked() - before).toBe(1)
+    // iOS suspends the page, and another tab takes the band; then an old timer of the first tab writes.
+    a.page.suspend()
+    const b = w.open('bbbb', { visible: false })
+    await b.c.start()
+    b.page.visible = true
+    await b.c.actions.reconnect()
+    expect(b.c.getSnapshot()).toMatchObject({ state: 'ready', owner: 'this-tab' })
+    before = asked()
+    written = a.band.commands.length
+    await expect(a.c.client.sendCommand(Cmd.GET_BATTERY_LEVEL)).rejects.toMatchObject({ code: 'not-owner' })
+    expect(a.band.commands.length).toBe(written)
+    expect(asked() - before).toBe(1)
+    expect(a.band.refusedCmds).toEqual([Cmd.GET_BATTERY_LEVEL])
+    expect(noted(a, 'the GET_BATTERY_LEVEL write above was refused as it left the queue: this tab no longer has the band')).toBe(true)
+    a.page.resume()
+  })
+
   it('takes the band from a tab that cannot answer, and that tab writes nothing when it runs again', async () => {
     const w = world()
     const a = w.open('aaaa')

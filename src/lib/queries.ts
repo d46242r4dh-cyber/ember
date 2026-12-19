@@ -199,6 +199,16 @@ export function useSleepsBetween(from: ISODate, to: ISODate): SleepSession[] | u
   return useLiveQuery(() => db.sleeps.where('date').between(from, to, true, true).sortBy('start'), [from, to])
 }
 
+/**
+ * True once the band has left anything on this device: a day summary, a sleep, or minute rows.
+ * A first download that ends before 04:00 makes no day summary yet, and the day still shows its
+ * heart rate, so minute rows count too.
+ */
+export async function hasBandData(): Promise<boolean> {
+  if ((await db.dailyHealth.count()) + (await db.sleeps.count()) > 0) return true
+  return (await db.hrMinutes.limit(1).count()) > 0
+}
+
 /** Bands this app has connected to, most recently seen first. */
 export function useDevices(): BandDevice[] | undefined {
   return useLiveQuery(async () => (await db.devices.toArray()).sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0)), [])

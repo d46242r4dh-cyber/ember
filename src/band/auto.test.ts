@@ -14,7 +14,7 @@ import { SAMPLE_DEVICE_ID, saveDevice } from './store'
 import { ChannelHub, FakeRealBand, FakeTab, LockHub, tabEnv } from './tabkit'
 import { SIM_DEVICE_ID } from './transport'
 import type { RememberResult } from './transport'
-import { BandController } from './useBand'
+import { BandController, DEFAULT_AUTO_TIMINGS } from './useBand'
 import type { AutoTimings, BandSnapshot } from './useBand'
 
 const TIMINGS: BandTimings = { replyMs: 200, dataRangeMs: 300, historyIdleMs: 300, liveFlushMs: 1000, keepAliveMs: 60_000, preHistoryMs: 0, ackRetryMs: [5], partialFrameMs: 100, probeFlushMs: 20, busyAfterEndMs: 250, busyAfterStartMs: 300, busyAfterRequestMs: 300, strayFrameBusyMs: 80, startWatchdogMs: 200, quietRetryMs: 20, maxRequests: 3, lastRequestAfterMs: 300 }
@@ -420,6 +420,59 @@ describe('a quiet reconnect after the link or its handles go stale', () => {
     expect(t.c.getSnapshot().state).toBe('disconnected')
     expect(t.c.getSnapshot().error).toMatch(/^The connection to the band was lost\. Hold the band close to this device and tap Reconnect\.$/)
     expect(t.seen.filter((s) => s.auto.running).every((s) => s.error === null)).toBe(true)
+    // A tap works.
+    await t.c.actions.reconnect()
+    expect(t.c.getSnapshot()).toMatchObject({ state: 'ready', error: null })
+    expect(t.picks).toBe(0)
+  })
+
+  it('reconnects quietly when the link goes stale soon after the page-open reconnect, with the real waits between attempts (IPH-1)', async () => {
+    await storeBand()
+    const t = open('aaaa', { auto: { ...DEFAULT_AUTO_TIMINGS, linkLostWaitMs: 10 } })
+    await t.c.start()
+    expect(t.c.getSnapshot().state).toBe('ready')
+    const before = t.seen.length
+    // A second later the extension is still settling: the next command meets "Extension reconnecting".
+    t.band.failNextWrite = domError('NetworkError', 'Extension reconnecting - please retry')
+    await expect(t.c.client.sendCommand(Cmd.GET_BATTERY_LEVEL)).rejects.toMatchObject({ code: 'disconnected' })
+    await until(() => t.band.connects === 2 && t.c.getSnapshot().state === 'ready')
+    // The connection worked since the last attempt, so the 20 s gap after a first attempt does not apply.
+    expect(noted(t, 'auto-reconnect (link-lost): attempt 2 of 3 in 10 minutes')).toBe(true)
+    expect(noted(t, 'not trying, the last attempt was')).toBe(false)
+    expect(t.seen.slice(before).every((s) => s.error === null)).toBe(true)
+    expect(t.picks).toBe(0)
+  })
+
+  it('still spaces out attempts that keep failing', async () => {
+    await storeBand()
+    const t = open('aaaa', { auto: { ...DEFAULT_AUTO_TIMINGS, linkLostWaitMs: 10 } })
+    t.band.failConnect = domError('NetworkError', 'Connection failed for unknown reason.')
+    await t.c.start()
+    expect(t.c.getSnapshot()).toMatchObject({ state: 'disconnected', error: AUTO_FAILED })
+    t.page.hide()
+    t.page.show()
+    await autoDone(t)
+    expect(t.band.connects).toBe(1)
+    expect(noted(t, 'auto-reconnect (visible): not trying, the last attempt was 0 s ago')).toBe(true)
+  })
+
+  it('after 3 attempts in 10 minutes says the connection was lost and that the attempts are used up, so the screen keeps it calm (IPH-1)', async () => {
+    await storeBand()
+    const t = open('aaaa', { auto: { ...DEFAULT_AUTO_TIMINGS, linkLostWaitMs: 10 } })
+    await t.c.start()
+    for (const connects of [2, 3]) {
+      t.band.sim.dropLink()
+      await until(() => t.band.connects === connects && t.c.getSnapshot().state === 'ready')
+    }
+    t.band.sim.dropLink()
+    await settle(100)
+    expect(t.band.connects).toBe(3)
+    expect(noted(t, 'auto-reconnect (link-lost): not trying (attempts-used)')).toBe(true)
+    // What the screen reads: the lost connection, and why Ember did not try (logic.test.ts shows it calmly, with Reconnect).
+    const s = t.c.getSnapshot()
+    expect(s.state).toBe('disconnected')
+    expect(s.error).toMatch(/^The connection to the band was lost\. Hold the band close to this device and tap Reconnect\.$/)
+    expect(s.auto).toMatchObject({ running: false, reason: 'attempts-used' })
     // A tap works.
     await t.c.actions.reconnect()
     expect(t.c.getSnapshot()).toMatchObject({ state: 'ready', error: null })

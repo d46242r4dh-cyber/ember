@@ -522,6 +522,30 @@ describe('a batch that arrived incomplete', () => {
     expect(t.sim.backlogSeconds).toBe(0)
   })
 
+  it('ends a Trial download after one request, as the Trial download row promises, and acknowledges nothing (D3)', async () => {
+    const r = 100
+    const t = rig(r, { faults: { loseRecord: 5 } })
+    await t.client.connect(t.band)
+    const started = performance.now()
+    const result = await t.client.syncNow({ dryRun: true })
+    const took = performance.now() - started
+
+    expect(result.outcome).toBe('dry-run')
+    expect(result.message).toMatch(/^Trial download: /)
+    // One request, one batch kept (incomplete), nothing confirmed: the band still holds everything.
+    expect(t.sim.historyRequests).toHaveLength(1)
+    expect(t.band.count('send')).toBe(1)
+    expect(t.band.count('ack')).toBe(0)
+    expect(t.band.count('abort')).toBe(1)
+    expect(notes(t.log)).toMatch(/end of batch not acknowledged: 1 of the 56 frames the band counted did not arrive/)
+    expect(notes(t.log)).toMatch(/dry run: one batch received and stored \(it arrived incomplete\), nothing acknowledged/)
+    expect((await historyChunks()).length).toBeGreaterThan(0)
+    // No waiting for the band to leave the transfer and no second request: done within a few R.
+    expect(took).toBeLessThan(5 * r)
+    expect(t.client.state).toBe('ready')
+    expect(t.sim.backlogSeconds).toBe(HISTORY_SECONDS)
+  })
+
   it('is not acknowledged when the phone reports lost notifications during it', async () => {
     const r = 100
     const t = rig(r)

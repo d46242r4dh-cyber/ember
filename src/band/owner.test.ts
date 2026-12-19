@@ -306,6 +306,43 @@ describe('BandOwnership', () => {
     }
   })
 
+  it('asks the lock manager once for writes that wait for its answer together (D4)', async () => {
+    vi.useFakeTimers()
+    try {
+      let queries = 0
+      let visible = true
+      const locks: LockManagerLike = {
+        request: async (_name, _options, callback) => callback({}),
+        query: () => {
+          queries += 1
+          return new Promise(() => undefined)
+        },
+      }
+      const owner = new BandOwnership({ locks, openChannel: null, visible: () => visible, tabId: 'aaaa' }, hooks().hooks)
+      owner.hello()
+      expect(await owner.acquire()).toEqual({ ok: true, how: 'free' })
+      const before = queries
+      visible = false
+      owner.pageHidden()
+      const first = owner.confirm()
+      const second = owner.confirm()
+      expect(first).toBeInstanceOf(Promise)
+      expect(second).toBe(first)
+      expect(queries - before).toBe(1)
+      // A lock manager that does not answer delays both writes once, by at most a second.
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await first).toBe(true)
+      // The next write of a page that is still hidden asks again.
+      const third = owner.confirm()
+      expect(third).not.toBe(first)
+      expect(queries - before).toBe(2)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await third).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores messages that are not its own kind', async () => {
     const w = world()
     const a = w.tab('aaaa')

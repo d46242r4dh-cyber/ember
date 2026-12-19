@@ -17,11 +17,11 @@ import { ingestSamples, recomputeHealth } from '@/lib/health/store'
 import { getKv, setKv } from '@/lib/settings'
 import type { BandDevice } from '@/lib/types'
 import { AUTO_NEEDS_TAP, BandClient } from './client'
-import type { BandClientDeps, BandEvents, BandMode, BandState, ConnectVia, LiveReading, SyncOptions, SyncProgress } from './client'
+import type { BandClientDeps, BandEvents, BandMode, BandState, ConnectVia, LiveReading, SyncOptions, SyncProgress, SyncWait } from './client'
 import { bandLog } from './log'
 import type { BandLog } from './log'
 import { BandOwnership, browserOwnershipEnv } from './owner'
-import type { BandOwner, OwnershipEnv } from './owner'
+import type { AcquireResult, BandOwner, OwnershipEnv } from './owner'
 import { SimTransport } from './sim'
 import type { SimOptions } from './sim'
 import { forgetDevice, hasRealDevice, isRealDevice, listDevices, noteSimulatedRange, preferredDevice, purgeSimulatedData, reprocessRawChunks } from './store'
@@ -76,6 +76,11 @@ export interface BandSnapshot {
   /** 0..100, or null when not known yet. */
   battery: number | null
   sync: SyncProgress
+  /**
+   * Set while a connection being made waits, before its next command, for the band to finish a
+   * history transfer (one this page or another Ember tab left open): about how many seconds are left.
+   */
+  handshakeWait: SyncWait | null
   /** What the open connection can do; null when there is none. */
   mode: BandMode | null
   /** Something worth telling the person that is not a failure, or null. */
@@ -304,6 +309,8 @@ export class BandController {
   private autoRunToken = -1
   /** When this page's automatic attempts started, for the budget. */
   private autoAttempts: number[] = []
+  /** When (Date.now()) a connection on this page last reached 'ready', by a tap or by itself. */
+  private readyAt = 0
   /** Set for the rest of the page's life when an automatic attempt met something only the person can fix. */
   private autoBlocked: { reason: AutoBlock; message: string } | null = null
   /** The band went to another tab: this page waits for a tap instead of taking it back by itself. */
@@ -370,6 +377,7 @@ export class BandController {
       liveSeries: this.client.liveSeries,
       battery: this.client.battery,
       sync: this.client.sync,
+      handshakeWait: this.client.handshakeWait,
       mode: this.client.mode,
       notice: this.client.notice,
       owner: 'none',
@@ -378,7 +386,8 @@ export class BandController {
       detailedLog: this.log.detailed,
     }
     const refresh = () => this.refresh()
-    this.client.on('state', () => {
+    this.client.on('state', ({ state }) => {
+      if (state === 'ready') this.readyAt = Date.now()
       this.holdScreen()
       this.syncOwnership()
     })
@@ -582,6 +591,7 @@ export class BandController {
       s.liveSeries === c.liveSeries &&
       s.battery === c.battery &&
       s.sync === c.sync &&
+      s.handshakeWait === c.handshakeWait &&
       s.mode === c.mode &&
       s.notice === notice &&
       s.owner === owner &&
@@ -591,7 +601,7 @@ export class BandController {
     ) {
       return
     }
-    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, mode: c.mode, notice, owner, otherTabDownloading, auto, detailedLog }
+    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, handshakeWait: c.handshakeWait, mode: c.mode, notice, owner, otherTabDownloading, auto, detailedLog }
     for (const listener of [...this.listeners]) listener()
   }
 
@@ -622,9 +632,25 @@ export class BandController {
     }
   }
 
+  /**
+   * Asks for the band (owner.ts). A tab that takes it from one that was downloading (Use the band
+   * here, or a tab that did not answer) finds the band still in that tab's transfer, and the tab
+   * that lost it writes nothing more, not even ABORT: the client then counts the band as busy, so
+   * the handshake writes nothing into that transfer (PROTOCOL.md 5.3, 6.1). Any other transfer a
+   * tab left open is on the board the client reads before its first command.
+   */
+  private async acquire(take = false): Promise<AcquireResult> {
+    const wasDownloading = this.ownership.otherTab()?.downloading === true
+    const result = await this.ownership.acquire({ take })
+    if (result.ok && result.how === 'taken' && wasDownloading) {
+      this.client.assumeBandBusy('this tab took the band from another Ember tab that was downloading, so the band may still be in that transfer')
+    }
+    return result
+  }
+
   /** Gets the band for this page, or puts the reason in front of the person and resolves false. */
   private async claim(take = false): Promise<boolean> {
-    const result = await this.ownership.acquire({ take })
+    const result = await this.acquire(take)
     if (result.ok) {
       this.noteClaim(result.how)
       return true
@@ -656,7 +682,7 @@ export class BandController {
         async () => {
           const transport = await this.pick()
           // Only one Ember tab talks to the band: the chooser comes first (it needs the tap), the claim right after.
-          const owned = await this.ownership.acquire()
+          const owned = await this.acquire()
           if (!owned.ok) throw refusal(owned, 'connecting to the band')
           this.noteClaim(owned.how)
           // A real band is about to deliver real data: simulated minutes must be gone before it does.
@@ -898,7 +924,10 @@ export class BandController {
     const recent = this.attemptsInWindow(now)
     const last = recent[recent.length - 1]
     const gap = this.autoTimings.gapsMs[recent.length] ?? 0
-    if (last !== undefined && now - last < gap) {
+    // The gaps space out attempts that keep failing. A connection that worked since the last
+    // attempt (the morning's reconnect, or a tap) leaves no gap to wait for: a link that then
+    // drops is reconnected quietly at once, within the budget of attempts.
+    if (last !== undefined && now - last < gap && this.readyAt < last) {
       this.note(`auto-reconnect (${trigger}): not trying, the last attempt was ${Math.round((now - last) / 1000)} s ago`)
       return false
     }
@@ -1013,7 +1042,7 @@ export class BandController {
     if (!live() || !this.page.visible() || !this.clientIdle() || !device || this.autoBlock(now)) return
     this.autoAttempts.push(now)
     this.note(`auto-reconnect (${trigger}): attempt ${this.attemptsInWindow(now).length} of ${t.maxAttempts} in ${Math.round(t.windowMs / 60_000)} minutes`)
-    const owned = await this.ownership.acquire()
+    const owned = await this.acquire()
     if (!owned.ok) {
       this.note(`auto-reconnect (${trigger}): ${owned.why === 'busy' ? 'another Ember tab is downloading from the band' : 'another Ember tab has the band'}; not taking it`)
       return

@@ -94,11 +94,15 @@ about 15 seconds before the next download.
   tab has it, the band screen says **Another Ember tab has the band**: switch to that tab, or tap
   **Use the band here** to move the band to this one. If that tab is downloading, taking over
   stops its download; everything it received so far is kept, and the band keeps the rest for the
-  next sync.
+  next sync. This tab then waits about 15 seconds, until the band has left that transfer, before
+  it greets the band.
 - **Waiting for the band to finish an earlier transfer, about 12 s**: after a trial download or
   a stopped download the band keeps that transfer open a little longer and ignores a new request
   until it ends. Ember counts down and then asks; **Cancel** stops waiting. If the band answers
-  but never starts sending, Ember asks again, up to three times, and then says so.
+  but never starts sending, Ember asks again, up to three times, and then says so. The same wait
+  can show while Ember connects, when another tab or the last connection left the band in a
+  transfer; if the band is still busy after 30 seconds, Ember stops and asks you to tap
+  **Reconnect** a minute later.
 - **Ember reconnects by itself** where the browser allows it: when the band screen opens, when
   Safari shows the page again, and once after the link drops. Meanwhile the screen says
   **Reconnecting to your band**. After a reload this needs a browser or extension that can list

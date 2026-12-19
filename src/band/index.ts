@@ -15,8 +15,9 @@ export type {
   PageEnv,
   PageEvent,
 } from './useBand'
-export { AUTO_FAILED, AUTO_NEEDS_TAP, BandClient, DEFAULT_TIMINGS, HANDED_OVER, TRIAL_DOWNLOAD_HINT, assertSafeFrame } from './client'
+export { AUTO_FAILED, AUTO_NEEDS_TAP, BAND_STILL_BUSY, BandClient, DEFAULT_TIMINGS, HANDED_OVER, TRIAL_DOWNLOAD_HINT, assertSafeFrame, browserBusyBoard, storageBusyBoard } from './client'
 export type {
+  BandBusyBoard,
   BandEvents,
   BandMode,
   BandOwnerGuard,

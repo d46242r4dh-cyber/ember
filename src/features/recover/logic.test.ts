@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AUTO_FAILED, AUTO_NEEDS_TAP, HANDED_OVER } from '@/band/client'
+import { AUTO_FAILED, AUTO_NEEDS_TAP, BAND_STILL_BUSY, HANDED_OVER } from '@/band/client'
 import { NOT_ENABLED_HERE } from '@/band/transport'
 import { MINUTE_MS, addDays, startOfDayMs } from '@/lib/dates'
 import { heartZones, timeInZones } from '@/lib/health/zones'
@@ -20,6 +20,7 @@ import {
   liveLine,
   logPrivacyLine,
   lowestSustainedHr,
+  noHistoryText,
   mainSleep,
   nightTimeline,
   planBandScreen,
@@ -125,7 +126,9 @@ describe('the band in words', () => {
     const to = T0 + (3 * 24 + 2) * 60 * MINUTE_MS
     const done = syncSummary({ running: false, records: 266_400, from, to, message: 'Up to date: 266,400 records downloaded.' })
     expect(done?.tone).toBe('good')
-    expect(done?.title).toBe('Downloaded 3 days, 2 hours. Sleep and recovery are updated.')
+    // No claim about sleep: a download can end before there is a finished night to show (IPH-6).
+    expect(done?.title).toBe('Downloaded 3 days, 2 hours.')
+    expect(syncSummary({ running: false, records: 120, from, to: from + 2 * 60 * MINUTE_MS, message: 'x', outcome: 'complete' })?.title).toBe('Downloaded 2 hours.')
     expect(done?.detail).toMatch(/^266,400 records, /)
 
     const nothing = syncSummary({ running: false, records: 0, from: null, to: null, message: 'Up to date: the band had nothing new. If you expected history, wear it for a while.' })
@@ -149,7 +152,7 @@ describe('the band in words', () => {
     expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'link-lost' })?.tone).toBe('warn')
     expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'damaged' })?.title).toBe('The download did not finish.')
     expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'cancelled' })).toEqual({ tone: 'info', title: 'Reworded entirely.' })
-    expect(syncSummary({ running: false, records: 266_400, from, to, message: 'Reworded entirely.', outcome: 'complete' })?.title).toBe('Downloaded 3 days, 2 hours. Sleep and recovery are updated.')
+    expect(syncSummary({ running: false, records: 266_400, from, to, message: 'Reworded entirely.', outcome: 'complete' })?.title).toBe('Downloaded 3 days, 2 hours.')
     expect(syncSummary({ running: false, records: 12, from, to: from + 12_000, message: 'Reworded entirely.', outcome: 'dry-run' })?.title).toBe('The trial download worked.')
 
     // The band answered but never started (three requests): what was seen, and no claim about why.
@@ -232,7 +235,7 @@ describe('the band in words', () => {
 })
 
 describe('the band screen', () => {
-  const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE }
+  const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE, bandBusy: BAND_STILL_BUSY }
   const IDLE: BandScreenFacts = {
     supported: true,
     state: 'disconnected',
@@ -280,6 +283,12 @@ describe('the band screen', () => {
     expect(connectingText('disconnected', true)).toEqual({ title: 'Reconnecting to your band', detail: 'Looking for your band. Keep it close to this device.' })
     expect(connectingText('connecting', true)?.title).toBe('Reconnecting to your band')
     expect(connectingText('handshaking', true)?.detail).toBe('Greeting the band. A few seconds.')
+    // While the greeting waits for the band to finish an earlier transfer, the screen says so, with the seconds left (D2, IPH-3).
+    expect(connectingText('handshaking', true, 14)?.detail).toBe('Waiting for the band to finish an earlier transfer, about 14\u00a0s.')
+    expect(connectingText('handshaking', false, 9)).toEqual({ title: 'Greeting the band', detail: 'Waiting for the band to finish an earlier transfer, about 9\u00a0s.' })
+    expect(connectingText('handshaking', true, 0)?.detail).toBe('Greeting the band. A few seconds.')
+    expect(connectingText('handshaking', false, null)?.detail).toBe('A few seconds, sometimes up to 20 when the band is slow to answer.')
+    expect(connectingText('connecting', true, 14)?.detail).toBe('Opening the connection. This can take up to 20 seconds.')
     expect(connectingText('requesting', false)?.title).toBe('Choose your band in the list')
     expect(connectingText('idle', false)).toBeNull()
     expect(plan({ state: 'connecting' }).view).toBe('connecting')
@@ -312,6 +321,14 @@ describe('the band screen', () => {
     expect(plan({ owner: 'other-tab', state: 'error', error: 'The band did not answer.' }).problem).toBeNull()
   })
 
+  it('keeps a band still busy with an earlier transfer calm: Reconnect, without the list of things to try', () => {
+    // The handshake waited twice as long as a transfer lasts and wrote nothing (D2).
+    const p = plan({ state: 'disconnected', error: BAND_STILL_BUSY })
+    expect(p.problem).toEqual({ tone: 'info', title: 'Not connected', text: BAND_STILL_BUSY, steps: false })
+    expect(main(p)).toEqual(['Reconnect'])
+    expect(tappedButtons(BAND_STILL_BUSY)).toEqual(['Reconnect'])
+  })
+
   it('keeps a failed automatic reconnect calm: Reconnect, without the list of things to try', () => {
     const p = plan({ error: AUTO_FAILED })
     expect(p.view).toBe('not-connected')
@@ -333,6 +350,13 @@ describe('the band screen', () => {
     expect(lost.problem).toMatchObject({ tone: 'warn', title: 'The connection was lost', steps: true })
     expect(main(lost)).toEqual(['Reconnect'])
     expect(lost.checklist).toBe(false)
+
+    // Ember did not reconnect by itself only because its attempts for these 10 minutes are used up:
+    // nothing points at a fault, so the sentence is calm and Reconnect is all there is to do (IPH-1).
+    const used = plan({ state: 'disconnected', error: LOST, auto: { running: false, reason: 'attempts-used', message: ATTEMPTS } })
+    expect(used.problem).toEqual({ tone: 'info', title: 'The connection was lost', text: LOST, steps: false })
+    expect(main(used)).toEqual(['Reconnect'])
+    expect(used.note).toBeNull()
 
     const failed = plan({ state: 'error', error: 'The band did not answer the handshake.' })
     expect(failed.problem).toMatchObject({ tone: 'critical', title: 'The band did not finish connecting', steps: true })
@@ -377,6 +401,17 @@ describe('the band screen', () => {
     expect(plan({ device: null, auto: { running: false, reason: 'no-band', message: 'x' } }).note).toBeNull()
   })
 
+  it('tells a listen-only connection how to sync, with buttons the screen has (IPH-4)', () => {
+    const text = noHistoryText('listen')
+    expect(text).toBe('Listen-only mode asks the band for nothing, so history is not downloaded. To sync, open Advanced, tap Disconnect, then tap Reconnect.')
+    expect(text).not.toMatch(/Reconnect normally/)
+    expect(tappedButtons(text)).toEqual(['Reconnect'])
+    // Disconnect turns automatic reconnect off for the band, and the screen then offers Reconnect as its main button.
+    const after = plan({ state: 'disconnected', auto: { running: false, reason: 'off', message: 'Automatic reconnect is off until you connect again.' } })
+    expect(main(after)).toEqual(['Reconnect'])
+    expect(noHistoryText('heart-rate')).toBe('This device sends live heart rate only. It has no stored history to download.')
+  })
+
   it('never reconnects the sample band of the demo data', () => {
     const p = plan({ device: 'sample', auto: { running: false, reason: 'no-band', message: 'x' } })
     expect(labels(p)).toEqual(['Connect', 'Try with a simulated band'])
@@ -395,7 +430,7 @@ describe('the band screen', () => {
   })
 
   it('shows every button a sentence on the screen names, and one main action', () => {
-    const errors = [null, LOST, AUTO_FAILED, AUTO_NEEDS_TAP, HANDED_OVER, BUSY_REFUSAL, CHOOSER_ONLY, NOT_ENABLED_HERE, 'There is no band to reconnect to yet. Tap Connect and choose your band.', 'No band was chosen. Hold the band close and tap Connect again.']
+    const errors = [null, LOST, AUTO_FAILED, AUTO_NEEDS_TAP, BAND_STILL_BUSY, HANDED_OVER, BUSY_REFUSAL, CHOOSER_ONLY, NOT_ENABLED_HERE, 'There is no band to reconnect to yet. Tap Connect and choose your band.', 'No band was chosen. Hold the band close and tap Connect again.']
     const reasons = [null, 'no-band', 'off', 'no-getDevices', 'not-granted', 'needs-tap', 'other-tab', 'attempts-used'] as const
     const messages: Record<string, string> = { 'needs-tap': NEEDS_TAP, 'attempts-used': ATTEMPTS }
     let checked = 0

@@ -9,7 +9,7 @@ import { restingHrForLoad } from '@/lib/health/baselines'
 import type { HealthMetric } from '@/lib/health/explain'
 import { heartZones } from '@/lib/health/zones'
 import { maxHeartRate } from '@/lib/nutrition/targets'
-import { useDailyHealth, useDailyHealthBetween, useDevices, useSleepsBetween } from '@/lib/queries'
+import { hasBandData, useDailyHealth, useDailyHealthBetween, useDevices, useSleepsBetween } from '@/lib/queries'
 import { useProfile } from '@/lib/settings'
 import type { ISODate } from '@/lib/types'
 import { Button, Card, DaySwitcher, Dial, EmptyState, IconButton, Screen, Skeleton, useToast } from '@/ui'
@@ -24,9 +24,9 @@ const HISTORY_DAYS = 120
 /** Simulated history to load for "See it with a simulated band": enough nights for a first recovery score. */
 const DEMO_HISTORY_SECONDS = 5 * 86_400
 
-/** True once the band has left anything on this device; undefined while that is being read. */
+/** True once the band has left anything on this device, minute rows included (hasBandData); undefined while that is being read. */
 function useHasBandData(): boolean | undefined {
-  return useLiveQuery(async () => (await db.dailyHealth.count()) + (await db.sleeps.count()) > 0, [])
+  return useLiveQuery(hasBandData, [])
 }
 
 function Loading() {

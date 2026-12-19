@@ -170,9 +170,11 @@ export function syncSummary(sync: SyncView, options: { connected?: boolean } = {
     case 'caught-up': {
       if (records > 0 && isNum(sync.from) && isNum(sync.to)) {
         const range = formatRange(sync.from, sync.to)
+        // No word on sleep here: a night shows on the Recover tab only once about half an hour from
+        // after waking has synced, so a download can end before there is a new night to show.
         return {
           tone: 'good',
-          title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}. Sleep and recovery are updated.`,
+          title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}.`,
           detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.${waitedLine(sync.waitedMs)}`,
         }
       }
@@ -239,6 +241,16 @@ export function trialDownload(facts: { state: BandState; mode: string | null; ru
   return { enabled: true, reason: null }
 }
 
+/**
+ * Why the History card has no Sync button: this connection cannot download history. The buttons
+ * it names are on the band screen: Disconnect under Advanced while connected, then Reconnect.
+ */
+export function noHistoryText(mode: string | null): string {
+  return mode === 'heart-rate'
+    ? 'This device sends live heart rate only. It has no stored history to download.'
+    : 'Listen-only mode asks the band for nothing, so history is not downloaded. To sync, open Advanced, tap Disconnect, then tap Reconnect.'
+}
+
 /** What the shared or copied diagnostics log holds, in one or two sentences under its buttons. */
 export function logPrivacyLine(detailed: boolean): string {
   const lead = "The log holds what the band sent and what Ember did, and the band's name, which contains its serial number."
@@ -275,6 +287,8 @@ export interface BandTexts {
   handedOver: string
   /** NOT_ENABLED_HERE: the iPhone extension is there, but Bluetooth is not switched on for this site. */
   notEnabled: string
+  /** BAND_STILL_BUSY: the band stayed in a transfer so long that Ember closed the link without greeting it. */
+  bandBusy: string
 }
 
 /** The band screen's buttons. The band module's sentences name some of them ("tap Reconnect"), so these labels are fixed. */
@@ -340,15 +354,20 @@ const OTHER_TAB_TITLE = 'Another Ember tab has the band'
 
 /** What the person reads in place of the band module's sentence, and how loud it is. */
 function bandProblem(facts: BandScreenFacts, error: string, texts: BandTexts, canReconnect: boolean): BandProblem {
-  // Nothing failed but an attempt nobody asked for: a tap on Reconnect is all it takes.
-  if (error === texts.autoFailed || error === texts.autoNeedsTap) return { tone: 'info', title: 'Not connected', text: error, steps: false }
+  // Nothing failed but an attempt nobody asked for, or a band still busy with a transfer: a tap on Reconnect is all it takes.
+  if (error === texts.autoFailed || error === texts.autoNeedsTap || error === texts.bandBusy) return { tone: 'info', title: 'Not connected', text: error, steps: false }
   // Here no other tab has the band any more (that is the 'other-tab' view): the sentence is out of date.
   if (fromOtherTab(error, texts)) {
     return { tone: 'info', title: 'Not connected', text: `Another Ember tab had the band. Tap ${canReconnect ? BAND_BUTTONS.reconnect : BAND_BUTTONS.connect} to use it here.`, steps: false }
   }
   if (error === texts.notEnabled) return { tone: 'warn', title: 'Bluetooth is not switched on for this site', text: error, steps: false }
   if (facts.state === 'error') return { tone: 'critical', title: 'The band did not finish connecting', text: error, steps: true }
-  if (error.startsWith('The connection to the band was lost')) return { tone: 'warn', title: 'The connection was lost', text: error, steps: true }
+  if (error.startsWith('The connection to the band was lost')) {
+    // Ember did not try to reconnect by itself because its attempts for these 10 minutes are used
+    // up: nothing points at a fault yet, and a tap on Reconnect is all it takes.
+    if (facts.auto.reason === 'attempts-used') return { tone: 'info', title: 'The connection was lost', text: error, steps: false }
+    return { tone: 'warn', title: 'The connection was lost', text: error, steps: true }
+  }
   return { tone: 'warn', title: 'Not connected', text: error, steps: true }
 }
 
@@ -433,14 +452,19 @@ export function planBandScreen(facts: BandScreenFacts, texts: BandTexts): BandSc
   return { ...plan, problem, note, buttons, checklist: facts.supported && !problem?.steps }
 }
 
-/** The card shown while a connection is being opened: by hand (the chooser, then the link) or by Ember itself. */
-export function connectingText(state: BandState, automatic: boolean): { title: string; detail: string } | null {
+/**
+ * The card shown while a connection is being opened: by hand (the chooser, then the link) or by
+ * Ember itself. `waitSeconds`: while the greeting waits for the band to finish an earlier
+ * transfer, about how many seconds are left (the band client's handshakeWait).
+ */
+export function connectingText(state: BandState, automatic: boolean, waitSeconds?: number | null): { title: string; detail: string } | null {
+  const waiting = state === 'handshaking' && isNum(waitSeconds) && waitSeconds > 0 ? `Waiting for the band to finish an earlier transfer, about ${Math.round(waitSeconds)}\u00a0s.` : null
   if (automatic) {
     const detail =
       state === 'connecting'
         ? 'Opening the connection. This can take up to 20 seconds.'
         : state === 'handshaking'
-          ? 'Greeting the band. A few seconds.'
+          ? (waiting ?? 'Greeting the band. A few seconds.')
           : 'Looking for your band. Keep it close to this device.'
     return { title: 'Reconnecting to your band', detail }
   }
@@ -450,7 +474,7 @@ export function connectingText(state: BandState, automatic: boolean): { title: s
     case 'connecting':
       return { title: 'Opening the connection', detail: 'This can take up to 20 seconds. Keep the band close.' }
     case 'handshaking':
-      return { title: 'Greeting the band', detail: 'A few seconds, sometimes up to 20 when the band is slow to answer.' }
+      return { title: 'Greeting the band', detail: waiting ?? 'A few seconds, sometimes up to 20 when the band is slow to answer.' }
     default:
       return null
   }

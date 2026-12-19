@@ -484,7 +484,7 @@ async function band(browser) {
   await checkFits(page, 'band: waiting for the band')
   await shot(page, 'band-waiting')
   check('band: a download shows progress', await seen(page, /Downloading/, 45000))
-  check('band: the download finishes', await seen(page, /Downloaded .+ Sleep and recovery are updated\.|Already up to date\./, 240000))
+  check('band: the download finishes', await seen(page, /Downloaded (\d|less than a minute)[^.]*\.|Already up to date\./, 240000))
   check('band: the wait ended without an error', !/did not finish|did not start/.test(await bodyText(page)))
   await checkFits(page, 'band: synced')
   await shot(page, 'band-synced')

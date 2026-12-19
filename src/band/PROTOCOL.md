@@ -758,7 +758,10 @@ Things to do while downloading:
   sends only acknowledgements and ABORT; while the band is busy after one (5.5) it sends
   nothing at all, the next request included. Disconnect then closes the link without switching
   live heart rate off (the next handshake sets it again), and a reconnect within the busy time
-  writes nothing, not even the hello, until it has passed [C: Ember].
+  writes nothing, not even the hello, until it has passed. The handshake checks again before
+  each of its commands, so an END it hears after the hello holds the next command back too.
+  Another page that takes the band, or opens while the band may still be in a transfer a page
+  left open, waits the same way: the pages share the band-busy time (5.5, 6.1) [C: Ember].
 
 ### 5.4 How a transfer ends
 
@@ -770,7 +773,7 @@ Things to do while downloading:
 | Nothing for 60 s after the transfer started | The band went quiet. Common on a deep backlog: a WHOOP 5.0 often ends a session this way instead of sending COMPLETE [A: NOOP]. | End the session without acknowledging the open batch; it will be sent again. |
 | No HISTORY_START within 6 s of a request | The band is still in an earlier transfer, or ignored the request [A: owner log for the first]. | Ask again (5.5), at most 3 requests per round. |
 | A reboot | The band keeps its flash pointers: the next download started at the trim page and served everything never acknowledged; the only gap was the time it was off the wrist [A: owner log, one reboot]. At boot its console printed "BLE: Disabled, Abort Historical." [A: owner log], so a reboot presumably ends a transfer too [C]. | Reconnect and sync again. |
-| Link lost | | Same; `Deframer.reset()`; reconnect and start again from 5.1. The band-busy time still applies after the reconnect: the handshake waits for it before its first write [C: Ember; whether the band leaves a transfer when the link drops is not known]. |
+| Link lost | | Same; `Deframer.reset()`; reconnect and start again from 5.1. The band-busy time still applies after the reconnect: the handshake waits for it before each of its writes, the first included [C: Ember; whether the band leaves a transfer when the link drops is not known]. |
 
 Source disagreement on the `0xFFFFFFFF` row: NOOP acknowledges an END with trim `0xFFFFFFFF` like any
 other. This module refuses to build that acknowledgement (`ackHistory` throws,
@@ -790,7 +793,8 @@ Whenever Ember asks again, it first waits out the band-busy time (5.5).
 |---|---|---|
 | Idle watchdog during a transfer, re-armed by every frame of type 47, 48, 49, 50, 56 | 60 s, counted only once the HISTORY_START has arrived (20 s cut sessions short) | A: NOOP |
 | Band re-sends an unacknowledged HISTORY_END | every 2.5 s (2.47 to 2.52 s), four times, each a new frame with the same token and count; then it leaves the transfer 12.5 s after the first END. Ignore repeats of a token already handled in this transfer. A copy of an earlier transfer's END that arrives late, after the request but before this transfer's HISTORY_START, does not count: notifications on `data` arrive in order, so everything after the START is this transfer's, and the band serves an unacknowledged batch again with the same token | A: owner log, firmware 50.41.1.0, three transfers; B: OpenStrap/edge; C: Ember for the late copy |
-| **Band busy** after a transfer that left an END unacknowledged (dry run, damaged, saving failed, cancelled, caught up, link lost, handed to another page) | until the first unacknowledged END + 14 s; if no END arrived, the START + 15 s; if no START arrived, the request + 15 s. No request, keep-alive or other command before then, not even live heart rate off on Disconnect; kept across a reconnect, whose handshake waits for it before the hello | C: Ember, with 1.5 to 2 s of margin over A: owner log (exit 12.50 to 12.52 s after the first END; START to END at most 0.51 s) |
+| **Band busy** after a transfer that left an END unacknowledged (dry run, damaged, saving failed, cancelled, caught up, link lost, handed to another page) | until the first unacknowledged END + 14 s; if no END arrived, the START + 15 s; if no START arrived, the request + 15 s. No request, keep-alive or other command before then, not even live heart rate off on Disconnect; kept across a reconnect, whose handshake waits for it before the hello and again before each later command. Shared with the other pages of the browser (6.1): a page writes the time when it asks, when a START or END arrives, after each acknowledgement and when a transfer ends without one, and clears it at HISTORY_COMPLETE; another page reads at most 15 s of it. A page that takes the band from a tab that was downloading counts it as busy for 15 s | C: Ember, with 1.5 to 2 s of margin over A: owner log (exit 12.50 to 12.52 s after the first END; START to END at most 0.51 s) |
+| Handshake still waiting for the band | after 30 s of waiting (twice the longest band-busy time) the handshake stops without a write and closes the link; the screen says the band is still busy with an earlier transfer and to tap Reconnect a minute later. While it waits, the screen shows the seconds left | C: Ember |
 | A stray history frame (a repeated END, an END without its START, a record or metadata outside a download) | busy until at least its arrival + 4 s (the band leaves 2.5 s after its last repeat) | C: Ember, from A: owner log |
 | **Start watchdog**: no HISTORY_START after a request | 6 s (observed: request to START 0.05 to 0.12 s, acknowledgement to next START at most 0.84 s) | C: Ember, from A: owner log |
 | Asking again after the start watchdog | if a stray END arrived since the request, after the band-busy time; if nothing arrived, after 1.5 s. At most 3 requests per round, the third no earlier than 15 s after the first, so a whole exit window has passed even if its repeats were not seen | C: Ember |
@@ -807,13 +811,18 @@ A command that comes back FAILURE or UNSUPPORTED is not retried with the same by
 All of Ember's values are in `DEFAULT_TIMINGS` (`client.ts`): `busyAfterEndMs` 14 000,
 `busyAfterStartMs` 15 000, `busyAfterRequestMs` 15 000, `strayFrameBusyMs` 4000,
 `startWatchdogMs` 6000, `quietRetryMs` 1500, `maxRequests` 3, `lastRequestAfterMs` 15 000,
-`historyIdleMs` 60 000, `keepAliveMs` 60 000. The band-busy times run on the monotonic clock.
+`historyIdleMs` 60 000, `keepAliveMs` 60 000. The band-busy times run on the monotonic clock;
+the time shared with other pages is wall-clock milliseconds in localStorage
+(`ember-band:busy-until:<band id>`; never for the built-in simulator, which each page has its own of).
 `dump.test.ts` replays the owner log's timing with synthetic frames and the simulator's model
 of the transfer (a trial download then a sync 2 s and 12.4 s later, a late copy of the trial's
 END between the next request and its START, a stale END during a new request, a request
-ignored three times, a missing frame, a dropped notification, repeated frames, another page
-taking the band mid-download, Disconnect during or right after a transfer, a reconnect within
-the band-busy time).
+ignored three times, a missing frame, a trial download whose batch arrives incomplete, a
+dropped notification, repeated frames, another page taking the band mid-download, Disconnect
+during or right after a transfer, a reconnect within the band-busy time). `sharedlink.test.ts`
+runs two pages over one link: a page that takes the band from a page suspended mid-download,
+a page that opens during another page's trial transfer, an END heard after the hello, and a
+band that stays busy.
 
 ### 5.6 Live heart rate
 
@@ -882,13 +891,20 @@ and in an earlier download the band logged two acknowledgements for several batc
 So exactly one page uses the band at a time (`owner.ts`: a Web Lock plus a BroadcastChannel);
 the others neither write nor decode what they overhear, and a page that loses the band stops
 writing at once, acknowledgements included. Ownership is checked immediately before every
-write and again as the write leaves the transport's queue; a page that was hidden asks the lock
-manager at both points, so a write queued before iOS suspended the page cannot go out after
-another tab took the band. The lock manager listing another tab, or no tab at all, as the holder
-of the lock this page was granted counts as lost. A tab that hands the band over says
-"released" only once its lock is free, and the asking tab looks for the free lock for about a
-second more, because a lock manager in another process can still list the lock for a moment
-[C: Ember; Ember tests in `owner.test.ts`, `tabs.test.ts`, `dump.test.ts`].
+write and again as the write leaves the transport's queue; a page that was hidden also asks the
+lock manager as the write leaves the queue (once per write; writes waiting together share one
+question), so a write queued before iOS suspended the page cannot go out after another tab took
+the band. A write refused there is noted in the log below its TX line. The lock manager listing
+another tab, or no tab at all, as the holder of the lock this page was granted counts as lost.
+A tab that hands the band over says "released" only once its lock is free, and the asking tab
+looks for the free lock for about a second more, because a lock manager in another process can
+still list the lock for a moment.
+
+The tab that lets go writes nothing more, not even ABORT, so the band can still be in that tab's
+transfer when the next tab greets it. The pages therefore share the band-busy time (5.5)
+through localStorage, and a tab that takes the band from a tab that was downloading counts the
+band as busy for 15 s; its handshake writes nothing until then [C: Ember; Ember tests in
+`owner.test.ts`, `tabs.test.ts`, `dump.test.ts`, `sharedlink.test.ts`].
 
 ### 6.2 Bonding and the encrypted link
 

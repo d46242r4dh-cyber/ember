@@ -4,6 +4,7 @@ import { goBack, navigate, useRoute } from '@/app/router'
 import {
   AUTO_FAILED,
   AUTO_NEEDS_TAP,
+  BAND_STILL_BUSY,
   HANDED_OVER,
   NOT_ENABLED_HERE,
   SIM_DEVICE_ID,
@@ -34,6 +35,7 @@ import {
   liveLine,
   logPrivacyLine,
   nightOf,
+  noHistoryText,
   planBandScreen,
   supportOverride,
   syncHeadline,
@@ -53,7 +55,7 @@ import './recover.css'
 const actions = band.actions
 
 /** The band module's sentences the screen recognises, to say them calmly or to replace them when they are out of date. */
-const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE }
+const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE, bandBusy: BAND_STILL_BUSY }
 
 /** The slow-changing parts of the band's state; live heart rate is read where it is drawn. */
 function useBandSlow() {
@@ -259,7 +261,9 @@ function Checklist() {
  */
 function Busy({ state, automatic }: { state: BandState; automatic: boolean }) {
   const [stopping, setStopping] = useState(false)
-  const text = connectingText(state, automatic)
+  // While the greeting waits for the band to finish an earlier transfer, the seconds left.
+  const waitSeconds = useBandValue((s) => s.handshakeWait?.seconds ?? null)
+  const text = connectingText(state, automatic, waitSeconds)
   if (!text) return null
   return (
     <Card>
@@ -402,11 +406,7 @@ function SyncCard({ mode, state, sync }: { mode: string | null; state: BandState
   if (mode !== 'full') {
     return (
       <Section title="History">
-        <p className="t-muted">
-          {mode === 'heart-rate'
-            ? 'This device sends live heart rate only. It has no stored history to download.'
-            : 'Listen-only mode asks the band for nothing, so history is not downloaded. Reconnect normally to sync.'}
-        </p>
+        <p className="t-muted">{noHistoryText(mode)}</p>
       </Section>
     )
   }
