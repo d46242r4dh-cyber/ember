@@ -2,7 +2,7 @@ import { addDays, diffDays, formatDuration, formatMonthDay, isISODate, toISODate
 import type { ISODate, Nutrients, Profile, UnitSystem } from '../types'
 import { formatKcal, formatNumber, formatWeight } from '../units'
 import { completeDayMinKcal, MAX_PLAUSIBLE_DAY_KCAL, type TdeeEstimate } from './adaptive'
-import { STALL_RATE_KG_PER_WEEK, type Projection } from './projection'
+import { keptWeightKg, STALL_RATE_KG_PER_WEEK, type Projection } from './projection'
 import type { Streak } from './streaks'
 import { ACTIVITY_FACTOR, KCAL_FLOOR, KCAL_PER_KG, MAX_GAIN_FRACTION_PER_WEEK, MAX_LOSS_FRACTION_PER_WEEK, type Targets } from './targets'
 import { latestTrendKg, MIN_WEIGH_INS_FOR_RATE, type TrendPoint } from './trend'
@@ -292,12 +292,16 @@ export const losingTooFast: InsightRule = (input) => {
 /**
  * Rule e: logged intake over the last 7 days (at least 4 complete days)
  * averages under the calorie floor for the person's sex. Suggests raising it.
+ * When the app's own plan is under the floor (the person's maintenance is),
+ * eating that plan is not under-eating, so the rule only speaks below the
+ * plan. A target set by hand is held to the floor.
  */
 export const belowFloor: InsightRule = (input) => {
   const floor = KCAL_FLOOR[input.profile.sex]
-  const intake = recentIntake(input, 7)
-  if (!pos(floor) || !intake || intake.days < MIN_DAYS_FOR_AVERAGE || !(intake.meanKcal < floor)) return null
   const target = input.targets.kcal
+  const limit = pos(target) && !input.targets.customKcal ? Math.min(floor, target) : floor
+  const intake = recentIntake(input, 7)
+  if (!pos(floor) || !intake || intake.days < MIN_DAYS_FOR_AVERAGE || !(intake.meanKcal < limit)) return null
   const aim = pos(target) && target > floor ? `toward your ${kcalText(target)} target` : `to at least ${kcalText(floor)}`
   return {
     id: 'below-floor',
@@ -429,14 +433,15 @@ export const goalProgress: InsightRule = (input) => {
   const action = { label: 'See progress', kind: 'open-progress' } as const
 
   if (profile.goal === 'maintain') {
-    if (!pos(profile.startWeightKg)) return null
-    const drift = Math.abs(weight - profile.startWeightKg)
+    const kept = keptWeightKg(profile)
+    if (!pos(kept)) return null
+    const drift = Math.abs(weight - kept)
     const where = weightText(drift, units) === weightText(0, units) ? 'right at' : `${weightText(drift, units)} from`
     return {
       id: 'goal-progress',
       tone: 'good',
       title: 'Holding steady',
-      body: `Your trend is at ${weightText(weight, units)}, ${where} the ${weightText(profile.startWeightKg, units)} you set out to hold.`,
+      body: `Your trend is at ${weightText(weight, units)}, ${where} the ${weightText(kept, units)} you set out to hold.`,
       action,
     }
   }

@@ -1,5 +1,5 @@
 import { addDays, isISODate } from '../dates'
-import type { GoalType, ISODate } from '../types'
+import type { GoalType, ISODate, Profile } from '../types'
 
 export type GoalStatus = 'reached' | 'ahead' | 'on-track' | 'behind' | 'stalled' | 'wrong-way' | 'no-data'
 
@@ -45,6 +45,16 @@ export const MAX_PROJECTION_WEEKS = 260
 const EPS = 1e-9
 
 const usableWeight = (kg: number | undefined): kg is number => typeof kg === 'number' && Number.isFinite(kg) && kg > 0
+
+/**
+ * The weight a maintenance goal holds: the target stored with the goal (setup
+ * and goal settings store the weight of the day the goal became "maintain"),
+ * else the starting weight. Someone who switches to maintain after reaching a
+ * goal keeps their new weight, not the one they started from.
+ */
+export function keptWeightKg(profile: Pick<Profile, 'startWeightKg' | 'targetWeightKg'>): number {
+  return usableWeight(profile.targetWeightKg) ? profile.targetWeightKg : profile.startWeightKg
+}
 
 function eta(remainingKg: number, rateKgPerWeek: number, today: ISODate): { weeks: number; date: ISODate } | null {
   if (!(rateKgPerWeek > 0) || !isISODate(today)) return null

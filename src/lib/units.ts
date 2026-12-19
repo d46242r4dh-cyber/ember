@@ -81,11 +81,28 @@ export function formatGrams(g: number): string {
   return formatNumber(g, g > 0 && g < 10 ? 1 : 0)
 }
 
+let shownMark: ',' | '.' | undefined
+
+/** The decimal mark numbers are shown with on this device (formatNumber's locale): "," where they read "4,3". */
+function shownDecimalMark(): ',' | '.' {
+  if (shownMark === undefined) {
+    try {
+      shownMark = new Intl.NumberFormat().formatToParts(1.5).find((part) => part.type === 'decimal')?.value === ',' ? ',' : '.'
+    } catch {
+      shownMark = '.'
+    }
+  }
+  return shownMark
+}
+
 /**
  * Parse what a person typed into a number field. Accepts "1,5" and "1.5",
  * ignores spaces and a trailing unit. Returns null when it isn't a number.
+ * Where `decimalMark` (by default the one this device shows) is a comma, a lone
+ * comma is always the decimal mark: it is the only separator on an iPhone's
+ * decimal keypad there, so "0,250" kg is a quarter kilo.
  */
-export function parseNumber(text: string): number | null {
+export function parseNumber(text: string, decimalMark: ',' | '.' = shownDecimalMark()): number | null {
   const cleaned = text.trim().replace(/\s/g, '').replace(/[^0-9.,-]+$/, '')
   if (cleaned === '' || cleaned === '-') return null
   let normalized = cleaned
@@ -95,9 +112,9 @@ export function parseNumber(text: string): number | null {
     // Both present: the later one is the decimal separator.
     normalized = lastComma > lastDot ? cleaned.replace(/\./g, '').replace(',', '.') : cleaned.replace(/,/g, '')
   } else if (lastComma > -1) {
-    // Only commas: "1,5" is a decimal; "1,240" is a thousands group.
-    const decimals = cleaned.length - lastComma - 1
-    normalized = decimals === 3 && cleaned.indexOf(',') === lastComma && cleaned.length > 4
+    // Only commas: "1,5" is a decimal. "1,240" is a thousands group where decimals are written
+    // with a dot; "0,250" never is one.
+    normalized = decimalMark === '.' && /^-?[1-9]\d{0,2},\d{3}$/.test(cleaned)
       ? cleaned.replace(',', '')
       : cleaned.replace(/,/g, '.')
   }

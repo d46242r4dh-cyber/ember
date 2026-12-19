@@ -314,6 +314,17 @@ describe('in progress', () => {
     expect(isInProgress({ startedAt: NaN }, NOW)).toBe(false)
   })
 
+  it('stops counting a workout left untouched for more than 90 minutes, as finishTime does', () => {
+    expect(isInProgress({ startedAt: NOW - 3 * HOUR_MS, updatedAt: NOW - 89 * MINUTE_MS }, NOW)).toBe(true)
+    expect(isInProgress({ startedAt: NOW - 3 * HOUR_MS, updatedAt: NOW - 91 * MINUTE_MS }, NOW)).toBe(false)
+    expect(isInProgress({ startedAt: NOW - 2 * HOUR_MS }, NOW)).toBe(false)
+    // Last night's workout, forgotten after its last change at 20:40, the next morning at 07:00.
+    const evening = NOW - 22.5 * HOUR_MS
+    const forgotten = workout(evening, [], { id: 'night', updatedAt: evening + 70 * MINUTE_MS })
+    delete forgotten.endedAt
+    expect(findInProgress([forgotten], evening + 11.5 * HOUR_MS)).toBeUndefined()
+  })
+
   it('finds the most recent one', () => {
     const old = workout(NOW - 3 * HOUR_MS, [], { id: 'a', endedAt: undefined })
     const recent = workout(NOW - HOUR_MS, [], { id: 'b', endedAt: undefined })
@@ -595,6 +606,19 @@ describe('exercise history', () => {
     expect(bests.volume).toEqual({ valueKg: 1200, date: '2026-12-05' })
     expect(bests.reps).toEqual({ reps: 12, date: '2026-12-18' })
     expect(exerciseBests([])).toEqual({ heaviest: null, e1rm: null, volume: null, reps: null })
+  })
+
+  it('gives assisted machines no load bests and no strength trend: less help is the stronger set', () => {
+    const ASSIST: ExerciseDef = { id: 'ember_assisted_pull_up_machine', name: 'Assisted Pull-Up Machine', equipment: 'machine', primaryMuscles: ['lats'], category: 'strength' }
+    const a = workout(NOW - 6 * day, [entry(ASSIST, [set(40, 8), set(40, 8)])], { id: 'a1' })
+    const b = workout(NOW - 3 * day, [entry(ASSIST, [set(30, 8), set(30, 9)])], { id: 'a2' })
+    const sessions = exerciseSessions([a, b], ASSIST.id)
+    expect(sessions.map((s) => s.e1rmKg)).toEqual([null, null])
+    const bests = exerciseBests(sessions)
+    expect(bests.heaviest).toBeNull()
+    expect(bests.e1rm).toBeNull()
+    expect(bests.volume).toBeNull()
+    expect(bests.reps?.reps).toBe(9)
   })
 
   it('gives bodyweight work a reps best and no load bests', () => {

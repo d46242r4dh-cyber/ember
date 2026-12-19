@@ -6,6 +6,7 @@ import { addDays, diffDays, todayISO } from '@/lib/dates'
 import { completeDayMinKcal, MAX_PLAUSIBLE_DAY_KCAL, MAX_TDEE_WINDOW_DAYS } from '@/lib/nutrition/adaptive'
 import { useCoach } from '@/lib/nutrition/coach'
 import type { Insight } from '@/lib/nutrition/insights'
+import { keptWeightKg } from '@/lib/nutrition/projection'
 import { formulaTdee } from '@/lib/nutrition/targets'
 import { dailyWeights } from '@/lib/nutrition/trend'
 import { totalsByDay, useMealsBetween, useWeights, useWorkouts } from '@/lib/queries'
@@ -103,7 +104,7 @@ export function ProgressScreen(_props: Record<string, never>) {
     })
   }
 
-  const goalKg = profile.goal === 'maintain' ? profile.startWeightKg : profile.targetWeightKg
+  const goalKg = profile.goal === 'maintain' ? keptWeightKg(profile) : profile.targetWeightKg
 
   // What a new person sees instead of empty charts: each missing section as one line with its first step.
   const nothingYet = !hasChart && !hasEating && !hasTraining

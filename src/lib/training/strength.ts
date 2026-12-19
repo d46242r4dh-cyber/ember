@@ -12,6 +12,18 @@ const WEIGHT_EPS = 0.005
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
 
+/** "Assisted" as a word of a name or an id ("Assisted Pull-Up Machine", "ember_assisted_dip_machine"). */
+const ASSISTED = /(^|[^a-z])assisted([^a-z]|$)/i
+
+/**
+ * True for assisted machines and band-assisted moves, where the load logged is
+ * help: more of it makes the set easier. Their load says nothing about
+ * strength, so no load record, best or estimate is read from it.
+ */
+export function isAssisted(exercise: { name?: string; exerciseId?: string }): boolean {
+  return ASSISTED.test(exercise.name ?? '') || ASSISTED.test(exercise.exerciseId ?? '')
+}
+
 /** A completed set that is not a warm-up, with at least one rep and a sane load. */
 function isWorkSet(set: SetEntry): boolean {
   return Boolean(set) && set.done === true && !set.warmup && finite(set.reps) && set.reps >= 1 && finite(set.weightKg) && set.weightKg >= 0
@@ -140,6 +152,8 @@ function workSetsByExercise(workout: Workout): Map<string, { name: string; sets:
  * - 'reps': more reps than ever done at that weight or heavier. A weight never
  *   reached before is a 'weight' record instead; bodyweight sets count from the first time.
  * - 'volume': the most load x reps for the exercise in one session.
+ * On assisted exercises (see isAssisted) only 'reps' records count, and they
+ * are held against sets done with the same help or less (less help is harder).
  */
 export function findRecords(history: readonly Workout[], workout: Workout): ExerciseRecords[] {
   const earlier = (history ?? []).filter((w) => w.id !== workout.id && finite(w.startedAt) && w.startedAt < workout.startedAt)
@@ -156,30 +170,33 @@ export function findRecords(history: readonly Workout[], workout: Workout): Exer
     }
     const firstTime = past.length === 0
     const records: PersonalRecord[] = []
+    const assisted = isAssisted({ name: current.name, exerciseId })
 
     const heaviest = current.sets.reduce((a, b) => (b.weightKg > a.weightKg ? b : a))
     const pastHeaviest = past.reduce((max, s) => Math.max(max, s.weightKg), 0)
-    if (heaviest.weightKg > 0 && heaviest.weightKg > pastHeaviest + WEIGHT_EPS) {
+    if (!assisted && heaviest.weightKg > 0 && heaviest.weightKg > pastHeaviest + WEIGHT_EPS) {
       records.push({ kind: 'weight', value: heaviest.weightKg, previous: pastHeaviest > 0 ? pastHeaviest : null, weightKg: heaviest.weightKg, reps: heaviest.reps, setId: heaviest.id })
     }
 
     const top = bestSet(current.sets)
     const pastTop = bestSet(past)
-    if (top && top.e1rmKg !== null) {
+    if (!assisted && top && top.e1rmKg !== null) {
       const previous = pastTop?.e1rmKg ?? null
       if (previous === null || top.e1rmKg > previous + WEIGHT_EPS) {
         records.push({ kind: 'e1rm', value: round(top.e1rmKg, 2), previous: previous === null ? null : round(previous, 2), weightKg: top.set.weightKg, reps: top.set.reps, setId: top.set.id })
       }
     }
 
+    // How hard a load is: on an assisted machine the load is help, so less of it is the harder set.
+    const hardness = (kg: number) => (assisted ? -kg : kg)
     current.sets.forEach((set, i) => {
       // Skip a set that another set of this workout matches or beats on both weight and reps (the first of two equal sets stays).
       const outdone = current.sets.some((o, j) => {
-        if (j === i || o.weightKg < set.weightKg - WEIGHT_EPS || o.reps < set.reps) return false
-        return o.weightKg > set.weightKg + WEIGHT_EPS || o.reps > set.reps || j < i
+        if (j === i || hardness(o.weightKg) < hardness(set.weightKg) - WEIGHT_EPS || o.reps < set.reps) return false
+        return hardness(o.weightKg) > hardness(set.weightKg) + WEIGHT_EPS || o.reps > set.reps || j < i
       })
       if (outdone) return
-      const rivals = past.filter((s) => s.weightKg >= set.weightKg - WEIGHT_EPS)
+      const rivals = past.filter((s) => hardness(s.weightKg) >= hardness(set.weightKg) - WEIGHT_EPS)
       if (rivals.length === 0) {
         // A weight never reached before is the 'weight' record; only bodyweight sets start a rep record from nothing.
         if (set.weightKg <= WEIGHT_EPS) records.push({ kind: 'reps', value: set.reps, previous: null, weightKg: set.weightKg, reps: set.reps, setId: set.id })
@@ -190,7 +207,7 @@ export function findRecords(history: readonly Workout[], workout: Workout): Exer
     })
 
     const volume = current.sets.reduce((sum, s) => sum + setVolumeKg(s), 0)
-    if (volume > 0 && volume > pastVolume + WEIGHT_EPS) {
+    if (!assisted && volume > 0 && volume > pastVolume + WEIGHT_EPS) {
       records.push({ kind: 'volume', value: round(volume, 2), previous: pastVolume > 0 ? round(pastVolume, 2) : null })
     }
 

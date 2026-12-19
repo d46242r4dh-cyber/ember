@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { MealEstimate } from '@/ai'
+import { mealToWire, normalizeMeal } from '@/ai/tasks'
 import { toISODate } from '@/lib/dates'
 import type { FoodItem, MealEntry } from '@/lib/types'
+import { blankItem, setItemNutrient, type CoreNutrient } from './amounts'
 import { atDayTime, toTimeInput } from './day'
 import {
   autoTitle,
@@ -13,6 +15,7 @@ import {
   isDirty,
   mergeRefined,
   needsCheck,
+  needsName,
   newDraft,
   toMealInput,
   type MealDraft,
@@ -55,9 +58,20 @@ describe('titles and saving', () => {
   })
 
   it('can be saved once one item has a name', () => {
+    const blank = { kcal: 0, proteinG: 0, carbsG: 0, fatG: 0 }
     expect(canSave({ items: [] })).toBe(false)
     expect(canSave({ items: [food('a', '  ')] })).toBe(false)
-    expect(canSave({ items: [food('a', ''), food('b', 'Tea')] })).toBe(true)
+    expect(canSave({ items: [food('a', '', { nutrients: blank }), food('b', 'Tea')] })).toBe(true)
+  })
+
+  it('will not save while an item with numbers has no name, since it would be left out', () => {
+    const unnamed = food('a', ' ', { nutrients: { kcal: 150, proteinG: 0, carbsG: 0, fatG: 0 } })
+    expect(needsName(unnamed)).toBe(true)
+    expect(needsName(food('a', '', { nutrients: { kcal: 0, proteinG: 2, carbsG: 0, fatG: 0 } }))).toBe(true)
+    expect(needsName(food('a', '', { nutrients: { kcal: 0, proteinG: 0, carbsG: 0, fatG: 0 } }))).toBe(false)
+    expect(needsName(food('a', 'Toast'))).toBe(false)
+    expect(canSave({ items: [food('b', 'Scrambled eggs'), unnamed] })).toBe(false)
+    expect(canSave({ items: [food('b', 'Scrambled eggs'), { ...unnamed, name: 'Toast' }] })).toBe(true)
   })
 
   it('flags only unsure AI items', () => {
@@ -234,6 +248,12 @@ describe('mergeRefined', () => {
     expect(mergeRefined(base(), refined).items.map((i) => i.name)).toEqual(['Scrambled eggs', 'Orange juice'])
   })
 
+  it('keeps an item that has no name yet, which the correction was never sent', () => {
+    const unnamed = food('u1', '', { nutrients: { kcal: 150, proteinG: 0, carbsG: 0, fatG: 0 } })
+    const draft = draftReducer(base(), { type: 'addItems', items: [unnamed] })
+    expect(mergeRefined(draft, estimate({ items: [estimate().items[0]!] })).items).toEqual([estimate().items[0], unnamed])
+  })
+
   it('leaves the draft untouched when the correction comes back empty', () => {
     const draft = base()
     expect(mergeRefined(draft, estimate({ items: [] }))).toBe(draft)
@@ -270,6 +290,51 @@ describe('mergeRefined', () => {
     const merged = mergeRefined(draft, estimate({ items: [...estimate().items, changed] }))
     expect(merged.items.find((i) => i.id === 'm1')?.nutrients.kcal).toBe(140)
     expect(merged.items.find((i) => i.id === 'm1')?.source).toBe('manual')
+  })
+
+  it('leaves an item the correction did not touch exactly as it was', () => {
+    // Protein typed by hand over a search result: recomputing it from its own per-100 g values would give 18.9.
+    const soup = food('s1', 'Lentil soup', { source: 'search', quantity: 450, unit: 'g', grams: 450, nutrients: { kcal: 380, proteinG: 19, carbsG: 50, fatG: 8 }, per100g: { kcal: 84.4, proteinG: 4.2, carbsG: 11.1, fatG: 1.8 } })
+    const draft = draftReducer(base(), { type: 'addItems', items: [soup] })
+    const merged = mergeRefined(draft, estimate({ items: [...estimate().items, structuredClone(soup)] }))
+    expect(merged.items.find((i) => i.id === 's1')).toEqual(soup)
+  })
+
+  it('keeps what the person typed through a whole correction, down to a line with no calories', () => {
+    const meta = { provider: 'gemini' as const, model: 'gemini-test' }
+    const plate = {
+      is_food: true,
+      title: 'Scrambled eggs on sourdough',
+      items: [
+        { name: 'Scrambled eggs', quantity: 3, unit: 'piece', grams: 150, kcal: 290, protein_g: 19, carbs_g: 2, fat_g: 23, confidence: 0.7 },
+        { name: 'Sourdough toast', quantity: 2, unit: 'slice', grams: 80, kcal: 198, protein_g: 7, carbs_g: 38, fat_g: 2, confidence: 0.85 },
+        { name: 'Butter', quantity: 10, unit: 'g', grams: 10, kcal: 72, protein_g: 0.1, carbs_g: 0, fat_g: 8, confidence: 0.6 },
+      ],
+      assumptions: [],
+      questions: ['Was the toast buttered?'],
+    }
+    const typed = (name: string, values: Partial<Record<CoreNutrient, number>>): FoodItem => {
+      let item: FoodItem = { ...blankItem(), name }
+      for (const [key, value] of Object.entries(values)) item = setItemNutrient(item, key as CoreNutrient, value)
+      return item
+    }
+    let draft = draftReducer(start(), { type: 'estimate', estimate: normalizeMeal(plate, 'ai-photo', meta) })
+    const eggs = draft.items.find((item) => item.name === 'Scrambled eggs')!
+    draft = draftReducer(draft, { type: 'replaceItem', item: setItemNutrient(eggs, 'kcal', 380) })
+    draft = draftReducer(draft, { type: 'addItems', items: [typed('Flat white', { kcal: 120, proteinG: 6 }), typed('Glass of white', { kcal: 130, carbsG: 4 }), typed('Hot sauce', { kcal: 0 })] })
+    // "Was the toast buttered? No": the model sends everything back as it was, without the butter.
+    const previous = estimateFromDraft(draft)
+    const wire = mealToWire(previous) as { items: { name: string }[] }
+    const answer = { ...wire, items: wire.items.filter((item) => item.name !== 'Butter'), questions: [] }
+    const after = draftReducer(draft, { type: 'refined', estimate: normalizeMeal(JSON.parse(JSON.stringify(answer)), 'ai-photo', meta, previous) })
+    expect(after.items.map((item) => [item.name, item.nutrients.kcal])).toEqual([
+      ['Scrambled eggs', 380],
+      ['Sourdough toast', 198],
+      ['Flat white', 120],
+      ['Glass of white', 130],
+      ['Hot sauce', 0],
+    ])
+    expect(after.items.map((item) => item.id)).toEqual(draft.items.filter((item) => item.name !== 'Butter').map((item) => item.id))
   })
 
   it('never produces NaN from a broken mass', () => {

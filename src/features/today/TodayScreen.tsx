@@ -7,8 +7,10 @@ import { dayTotals, MEAL_SLOT_LABEL, useDailyHealth, useMeals, useWater, useWeig
 import { useSettings } from '@/lib/settings'
 import type { DailyHealth, MealEntry, Workout } from '@/lib/types'
 import { formatKcal, formatNumber, formatVolume, formatWeight, weightUnit, weightValue } from '@/lib/units'
+import { useNow } from '@/features/train/hooks'
 import { BackupNudge } from './BackupNudge'
 import { CoachNote } from './CoachNote'
+import { kgToGo } from './goal'
 import { Button, Card, Dial, IconButton, ListRow, MacroRow, Photo, Ring, Rows, Rule, Screen, Section, Skeleton, Stat, Stats, Tile } from '@/ui'
 
 /** Recovery reads as a status: green when ready, amber when middling, red when run down. */
@@ -83,7 +85,8 @@ function workoutSubtitle(workout: Workout): string {
 }
 
 export function TodayScreen(_props: Record<string, never>) {
-  const today = todayISO()
+  // Kept current, so a screen left open overnight moves to the new day when the phone wakes.
+  const today = todayISO(useNow(60_000))
   const { open } = useCapture()
   const state = useTargets()
   const settings = useSettings()
@@ -107,7 +110,7 @@ export function TodayScreen(_props: Record<string, never>) {
   const currentKg = state?.weightKg
   const goalKg = state?.profile.targetWeightKg
   const lastWeighIn = weights && weights.length > 0 ? weights[weights.length - 1] : undefined
-  const toGoKg = currentKg !== undefined && goalKg !== undefined ? Math.abs(currentKg - goalKg) : undefined
+  const toGoKg = state && currentKg !== undefined && goalKg !== undefined ? kgToGo(state.profile.goal, currentKg, goalKg) : undefined
 
   return (
     <Screen

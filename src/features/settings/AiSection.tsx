@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
-import { configuredProviders, PROVIDER_INFO, testProvider, type ProviderTest } from '@/ai'
+import { clearAiLog, configuredProviders, formatAiLog, PROVIDER_INFO, recentAiRequests, restoreAiLog, testProvider, useAiLog, useAiWait, type ProviderTest } from '@/ai'
+import { AiWaitLines } from '@/features/food/flow/parts'
 import { ExternalButton, KeyField, NumberedSteps } from '@/features/onboarding/parts'
 import { formatDay, formatTime, toISODate } from '@/lib/dates'
 import { setKv, updateAiProvider, updateSettings, useKv, useSettings } from '@/lib/settings'
 import type { AiProviderId, AiProviderSettings, Settings } from '@/lib/types'
-import { Banner, Button, Card, IconButton, SelectField, Skeleton, Tag, TextField, useToast } from '@/ui'
+import { Banner, Button, Card, IconButton, Section, SelectField, Skeleton, Spinner, Tag, TextField, useToast } from '@/ui'
+import { APP_VERSION } from './AboutSection'
 import { Disclosure, SectionPage } from './parts'
 
 /**
@@ -62,12 +64,16 @@ interface ProviderCardProps {
 function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: ProviderCardProps) {
   const info = PROVIDER_INFO[id]
   const toast = useToast()
-  const record = useKv<CheckRecord | null>(checkRecordKey(id), null)
+  const stored = useKv<CheckRecord | null>(checkRecordKey(id), null)
+  /** The latest check's outcome, shown at once even when the store is slow to take it. */
+  const [fresh, setFresh] = useState<CheckRecord | null>(null)
+  const record = fresh !== null && (!stored || stored.at < fresh.at) ? fresh : stored
   const [open, setOpen] = useState(defaultOpen)
   const [key, setKey] = useState(config.apiKey)
   const [baseUrl, setBaseUrl] = useState(config.baseUrl ?? '')
   const [model, setModel] = useState(config.model)
   const [checking, setChecking] = useState(false)
+  const wait = useAiWait()
   const alive = useRef(true)
   const custom = info.needsBaseUrl
 
@@ -104,17 +110,24 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
 
   const check = async () => {
     const config = typed()
+    const waiting = wait.begin()
     setChecking(true)
+    // The check sends what is typed, so saving it runs alongside: a slow store never holds the check up.
+    void updateAiProvider(id, config).catch(() => undefined)
     let result: ProviderTest
     try {
-      await updateAiProvider(id, config)
-      result = await testProvider(id, config)
+      result = await testProvider(id, config, { onProgress: waiting.onProgress })
     } catch {
       result = { ok: false, message: 'The check could not run. Make sure you are online, then try again.' }
+    } finally {
+      waiting.end()
     }
     const next: CheckRecord = { ok: result.ok, message: result.message, ...(result.models ? { models: result.models } : {}), at: Date.now(), keyTag: keyTag(config), forModel: config.model }
-    await setKv(checkRecordKey(id), next).catch(() => undefined)
-    if (alive.current) setChecking(false)
+    void setKv(checkRecordKey(id), next).catch(() => undefined)
+    if (alive.current) {
+      setFresh(next)
+      setChecking(false)
+    }
   }
 
   const remove = async () => {
@@ -173,12 +186,20 @@ function ProviderCard({ id, config, rank, count, usable, defaultOpen, onMove }: 
               hint={models.length > 0 ? 'Automatic picks the best model the key can use and falls back when one is busy.' : 'Check the key to see the models it can use.'}
             />
           )}
-          {current && !checking ? (
+          {checking ? (
+            <div className="settings-check" role="status">
+              <Spinner label="Checking the key" />
+              <div className="grow">
+                <div className="settings-check__title">Checking the key</div>
+                <AiWaitLines status={wait.status} seconds={wait.seconds} />
+              </div>
+            </div>
+          ) : current ? (
             <Banner kind={record.ok ? 'good' : 'critical'} title={record.ok ? 'The key works' : 'The check did not pass'}>
               {record.message}
             </Banner>
           ) : null}
-          <Button block loading={checking} disabled={!key.trim()} onClick={() => void check()}>
+          <Button block disabled={checking || !key.trim()} onClick={() => void check()}>
             Check key
           </Button>
           <p className="t-small t-muted">{info.privacy}</p>
@@ -223,7 +244,102 @@ function Providers({ settings }: { settings: Settings }) {
   )
 }
 
-/** Settings, Photo estimates: the AI providers, their keys and the order they are tried in. */
+/** "14:03" today, "Yesterday, 14:03" or "Mon 14 Dec, 14:03" before. */
+function whenWords(at: number): string {
+  const day = formatDay(toISODate(at))
+  return day === 'Today' ? formatTime(at) : `${day}, ${formatTime(at)}`
+}
+
+/** Plain text on the clipboard. False when the browser would not allow it. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const COPIED = 'Log copied. Paste it into a message to share it.'
+const NOT_COPIED = 'The log could not be copied from this browser.'
+
+/**
+ * The latest requests to the AI services, newest first: when, which model,
+ * what came back and how long it took. The whole log (the last 50) can be
+ * copied or shared as plain text, to find out later why an estimate was slow.
+ */
+function RecentRequests({ settings }: { settings: Settings | undefined }) {
+  const toast = useToast()
+  const entries = useAiLog()
+  const lines = useMemo(() => (entries ? recentAiRequests(entries) : []), [entries])
+  /** The whole log as text, scrubbed once more of every key on this device. */
+  const text = () =>
+    formatAiLog(entries ?? [], { version: APP_VERSION, secrets: settings ? Object.values(settings.ai.providers).map((provider) => provider.apiKey) : [] })
+
+  const copy = async (body: string) => {
+    if (await copyText(body)) toast(COPIED)
+    else toast(NOT_COPIED, { kind: 'error' })
+  }
+
+  const share = () => {
+    const body = text()
+    if (typeof navigator.share !== 'function') {
+      void copy(body)
+      return
+    }
+    // Called straight from the tap: Safari opens the share sheet only for a tap it can see.
+    navigator.share({ title: 'Ember AI requests', text: body }).catch((error: unknown) => {
+      // Closing the share sheet is not a failure; anything else falls back to the clipboard.
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      void copy(body)
+    })
+  }
+
+  const clear = async () => {
+    const removed = await clearAiLog()
+    if (removed.length > 0) toast('Request log cleared', { action: { label: 'Undo', onClick: () => void restoreAiLog(removed) } })
+  }
+
+  return (
+    <Section title="Recent requests">
+      {entries === undefined ? (
+        <Skeleton height={64} />
+      ) : lines.length === 0 ? (
+        <p className="t-small t-muted">No requests to an AI service yet.</p>
+      ) : (
+        <div className="stack">
+          <ol className="settings-log">
+            {lines.map((line) => (
+              <li key={line.key} className="settings-log__item">
+                <div className="settings-log__head">
+                  <span className="settings-log__what">{line.what}</span>
+                  <span className="settings-log__secs t-num">{line.seconds}</span>
+                </div>
+                <div className="t-small t-muted">
+                  <span className="t-num">{whenWords(line.at)}</span> · <span className={`settings-log__outcome settings-log__outcome--${line.tone}`}>{line.outcome}</span> · {line.task}
+                </div>
+              </li>
+            ))}
+          </ol>
+          <div className="cluster">
+            <Button size="sm" onClick={() => void copy(text())}>
+              Copy log
+            </Button>
+            <Button size="sm" onClick={share}>
+              Share log
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void clear()}>
+              Clear log
+            </Button>
+          </div>
+          <p className="t-small t-faint">The log keeps the last 50 requests on this device. It holds no keys, descriptions, photos or answers.</p>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+/** Settings, Photo estimates: the AI providers, their keys and the order they are tried in, and the latest requests. */
 export function AiSection() {
   const settings = useSettings()
   return (
@@ -241,6 +357,7 @@ export function AiSection() {
           <Skeleton height={150} />
         </>
       )}
+      <RecentRequests settings={settings} />
     </SectionPage>
   )
 }

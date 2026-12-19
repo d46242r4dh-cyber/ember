@@ -18,13 +18,20 @@ const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFi
 
 // ---------------------------------------------------------------- in progress
 
-/** A workout without an end counts as in progress for this long after it started. */
+/** A workout without an end counts as in progress for at most this long after it started. */
 export const IN_PROGRESS_WINDOW_MS = 12 * HOUR_MS
 
-/** True while a workout is being done: it has no end and started within the last 12 hours. */
-export function isInProgress(workout: Pick<Workout, 'startedAt' | 'endedAt'>, now: number): boolean {
+/**
+ * True while a workout is being done: it has no end, started within the last
+ * 12 hours, and was changed within the last 90 minutes (IDLE_LIMIT_MS). One
+ * left untouched for longer was forgotten rather than still going, as
+ * finishTime already assumes, so the next exercise starts a new workout.
+ */
+export function isInProgress(workout: Pick<Workout, 'startedAt' | 'endedAt'> & Partial<Pick<Workout, 'updatedAt'>>, now: number): boolean {
   if (workout.endedAt !== undefined) return false
-  return finite(workout.startedAt) && workout.startedAt <= now && now - workout.startedAt < IN_PROGRESS_WINDOW_MS
+  if (!finite(workout.startedAt) || workout.startedAt > now || now - workout.startedAt >= IN_PROGRESS_WINDOW_MS) return false
+  const lastChange = finite(workout.updatedAt) ? Math.max(workout.updatedAt, workout.startedAt) : workout.startedAt
+  return now - lastChange <= IDLE_LIMIT_MS
 }
 
 /** The workout in progress, the most recently started one when there are several. */

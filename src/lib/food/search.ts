@@ -113,7 +113,8 @@ export function nutrientsForHit(hit: FoodHit, amount: FoodAmount): Nutrients | n
 export function defaultAmount(hit: FoodHit): FoodAmount {
   const resolves = (amount: FoodAmount) => nutrientsForHit(hit, amount) !== null
   if (hit.servingLabel && (positive(hit.servingGrams) || hit.perServing)) {
-    const serving = parseServingSize(hit.servingLabel)
+    // A recent food's label is the amount last logged, unit and all: "1 tortilla (approx 10" dia)", not "1 tortilla".
+    const serving = hit.source === 'recent' ? splitPortionLabel(hit.servingLabel) : parseServingSize(hit.servingLabel)
     if (serving) {
       const amount = { quantity: serving.quantity, unit: serving.unit }
       if (resolves(amount)) return amount
@@ -196,13 +197,17 @@ function amountLabel(quantity: number, unit: string): string {
 }
 
 function recentToHit(key: string, item: FoodItem, staple: StapleFood | undefined): FoodHit {
-  const perServing = sanitizeNutrients(item.nutrients)
-  const hit: FoodHit = { key: `recent:${key}`, name: item.name, source: 'recent', perServing, portions: [] }
   const quantityOk = positive(item.quantity) && typeof item.unit === 'string' && item.unit.trim() !== ''
+  // The serving is the amount last logged, except that "2 serving" offers two of one serving each,
+  // so logging it again as "2 serving" does not count every serving twice.
+  const servings = quantityOk && canonicalUnit(item.unit) === 'serving' ? item.quantity : 1
+  const logged = sanitizeNutrients(item.nutrients)
+  const perServing = servings === 1 ? logged : sanitizeNutrients(scaleNutrients(logged, 1 / servings))
+  const hit: FoodHit = { key: `recent:${key}`, name: item.name, source: 'recent', perServing, portions: [] }
   if (quantityOk) hit.servingLabel = amountLabel(item.quantity, item.unit)
   if (positive(item.grams) && item.grams <= MAX_GRAMS) {
-    hit.servingGrams = item.grams
-    hit.per100g = item.per100g ? sanitizeNutrients(item.per100g) : sanitizeNutrients(scaleNutrients(perServing, 100 / item.grams))
+    hit.servingGrams = item.grams / servings
+    hit.per100g = item.per100g ? sanitizeNutrients(item.per100g) : sanitizeNutrients(scaleNutrients(logged, 100 / item.grams))
   } else if (item.per100g) {
     hit.per100g = sanitizeNutrients(item.per100g)
   }

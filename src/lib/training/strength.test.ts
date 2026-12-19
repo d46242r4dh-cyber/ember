@@ -9,6 +9,7 @@ import {
   estimateWorkoutKcal,
   exerciseVolumeKg,
   findRecords,
+  isAssisted,
   keytelKcalPerMin,
   lastPerformance,
   plateBreakdown,
@@ -120,6 +121,25 @@ describe('findRecords', () => {
     expect(byKind.reps).toMatchObject({ value: 6, previous: 5, weightKg: 100 })
     expect(byKind.volume).toMatchObject({ value: 1730, previous: 1720 })
     expect(found[0]?.records.filter((r) => r.kind === 'reps')).toHaveLength(1)
+  })
+
+  it('gives assisted machines no load records: more help makes a set easier, not heavier', () => {
+    const assisted = (kg: number, reps = 8) => exercise('ember_assisted_pull_up_machine', [set(kg, reps), set(kg, reps), set(kg, reps)], { name: 'Assisted Pull-Up Machine' })
+    const before = workout('2026-12-01', [assisted(40)])
+    expect(findRecords([before], workout('2026-12-04', [assisted(50)]))).toEqual([])
+    expect(findRecords([before], workout('2026-12-04', [assisted(30)]))).toEqual([])
+    // More reps with the same help is still a record.
+    expect(findRecords([before], workout('2026-12-04', [assisted(40, 10)]))[0]?.records.map((r) => r.kind)).toEqual(['reps'])
+  })
+
+  it('holds assisted rep records against sets with the same help or less, which were the harder ones', () => {
+    const machine = (sets: SetEntry[]) => exercise('ember_assisted_pull_up_machine', sets, { name: 'Assisted Pull-Up Machine' })
+    const before = workout('2026-12-01', [machine([set(30, 10), set(40, 8)])])
+    // 9 reps with 35 kg of help is easier than the 10 done with 30 kg: no record.
+    expect(findRecords([before], workout('2026-12-04', [machine([set(35, 9)])]))).toEqual([])
+    // 11 reps with 30 kg of help beats the 10 done with that help.
+    const better = findRecords([before], workout('2026-12-04', [machine([set(30, 11), set(40, 11)])]))
+    expect(better[0]?.records.map((r) => [r.kind, r.weightKg, r.reps, r.previous])).toEqual([['reps', 30, 11, 10]])
   })
 
   it('reports nothing when nothing was beaten', () => {
@@ -451,5 +471,17 @@ describe('weeklyTraining', () => {
   it('handles the week of a daylight-saving change and a year boundary', () => {
     expect(weeklyTraining([], 2, '2027-01-02').map((w) => w.weekStart)).toEqual(['2026-12-21', '2026-12-28'])
     expect(weeklyTraining([], 3, '2026-03-30').map((w) => w.weekStart)).toEqual(['2026-03-16', '2026-03-23', '2026-03-30'])
+  })
+})
+
+describe('isAssisted', () => {
+  it('knows the machines and bands where the load is help', () => {
+    expect(isAssisted({ name: 'Assisted Pull-Up Machine', exerciseId: 'ember_assisted_pull_up_machine' })).toBe(true)
+    expect(isAssisted({ name: 'Assisted Dip Machine' })).toBe(true)
+    expect(isAssisted({ name: 'Band Assisted Pull-Up', exerciseId: 'Band_Assisted_Pull-Up' })).toBe(true)
+    expect(isAssisted({ name: 'Pull-up', exerciseId: 'ember_assisted_pull_up_machine' })).toBe(true)
+    expect(isAssisted({ name: 'Unassisted pull-up' })).toBe(false)
+    expect(isAssisted({ name: 'Bench press', exerciseId: 'bench' })).toBe(false)
+    expect(isAssisted({})).toBe(false)
   })
 })

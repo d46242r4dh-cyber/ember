@@ -1,5 +1,5 @@
 /** Looking back: one exercise across past workouts, and which records are worth showing. */
-import { bestSet, exerciseVolumeKg, findRecords, type ExerciseRecords, type PersonalRecord, type RecordKind } from '@/lib/training/strength'
+import { bestSet, exerciseVolumeKg, findRecords, isAssisted, type ExerciseRecords, type PersonalRecord, type RecordKind } from '@/lib/training/strength'
 import type { ExerciseDef, ISODate, SetEntry, Workout } from '@/lib/types'
 import { canComplete } from './draft'
 
@@ -16,6 +16,8 @@ export interface ExerciseSession {
   e1rmKg: number | null
   /** Load x reps over the working sets, kg. */
   volumeKg: number
+  /** True on an assisted exercise (see isAssisted): its load is help, so it gives no load bests and no estimate. */
+  assisted?: boolean
 }
 
 /** Every session in which the exercise was done (at least one ticked set), newest first. */
@@ -23,8 +25,10 @@ export function exerciseSessions(workouts: readonly Workout[] | undefined, exerc
   const out: ExerciseSession[] = []
   for (const workout of workouts ?? []) {
     const sets: SetEntry[] = []
+    let assisted = false
     for (const entry of workout.exercises ?? []) {
       if (entry.exerciseId !== exerciseId) continue
+      if (isAssisted(entry)) assisted = true
       for (const set of entry.sets ?? []) if (set.done && canComplete(set)) sets.push(set)
     }
     if (sets.length === 0) continue
@@ -36,8 +40,9 @@ export function exerciseSessions(workouts: readonly Workout[] | undefined, exerc
       startedAt: workout.startedAt,
       sets,
       top: best?.set ?? null,
-      e1rmKg: best?.e1rmKg ?? null,
+      e1rmKg: assisted ? null : (best?.e1rmKg ?? null),
       volumeKg: exerciseVolumeKg({ sets }),
+      ...(assisted ? { assisted } : {}),
     })
   }
   return out.sort((a, b) => b.startedAt - a.startedAt)
@@ -61,7 +66,7 @@ export function exerciseBests(sessions: readonly ExerciseSession[]): ExerciseBes
   for (const session of oldestFirst) {
     for (const set of session.sets) {
       if (set.warmup || set.durationSec !== undefined || !(set.reps >= 1)) continue
-      if (set.weightKg > 0 && (!bests.heaviest || set.weightKg > bests.heaviest.weightKg + 0.005 || (Math.abs(set.weightKg - bests.heaviest.weightKg) <= 0.005 && set.reps > bests.heaviest.reps))) {
+      if (!session.assisted && set.weightKg > 0 && (!bests.heaviest || set.weightKg > bests.heaviest.weightKg + 0.005 || (Math.abs(set.weightKg - bests.heaviest.weightKg) <= 0.005 && set.reps > bests.heaviest.reps))) {
         bests.heaviest = { weightKg: set.weightKg, reps: Math.floor(set.reps), date: session.date }
       }
       if (!bests.reps || set.reps > bests.reps.reps) bests.reps = { reps: Math.floor(set.reps), date: session.date }
@@ -69,7 +74,7 @@ export function exerciseBests(sessions: readonly ExerciseSession[]): ExerciseBes
     if (session.e1rmKg !== null && session.top && (!bests.e1rm || session.e1rmKg > bests.e1rm.valueKg + 0.005)) {
       bests.e1rm = { valueKg: session.e1rmKg, weightKg: session.top.weightKg, reps: Math.floor(session.top.reps), date: session.date }
     }
-    if (session.volumeKg > 0 && (!bests.volume || session.volumeKg > bests.volume.valueKg + 0.005)) {
+    if (!session.assisted && session.volumeKg > 0 && (!bests.volume || session.volumeKg > bests.volume.valueKg + 0.005)) {
       bests.volume = { valueKg: session.volumeKg, date: session.date }
     }
   }

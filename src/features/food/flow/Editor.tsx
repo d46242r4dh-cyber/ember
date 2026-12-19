@@ -9,8 +9,8 @@ import { formatKcal } from '@/lib/units'
 import { Button, Chip, ListRow, NumberField, Photo, Segmented, SelectField, Spinner, Tag, TextField, Toggle, useToast } from '@/ui'
 import { changeItemUnit, formatAmount, scaleItemTo, setItemNutrient, unitChoicesForItem, type CoreNutrient } from '../logic/amounts'
 import { afterSavingText, dayAfterSaving, parseTimeInput, SLOT_ORDER, toTimeInput } from '../logic/day'
-import { autoTitle, canSave, estimateFromDraft, needsCheck, type DraftAction, type MealDraft } from '../logic/draft'
-import { AiErrorBanner, NutrientFigure, useAiTask, type AiTask } from './parts'
+import { autoTitle, canSave, estimateFromDraft, needsCheck, needsName, type DraftAction, type MealDraft } from '../logic/draft'
+import { AiErrorBanner, AiWaitLines, CancelButton, NutrientFigure, useAiTask, type AiTask } from './parts'
 
 const SLOT_OPTIONS = SLOT_ORDER.map((slot) => ({ value: slot, label: MEAL_SLOT_LABEL[slot] }))
 
@@ -111,7 +111,7 @@ export function useRefine(): Refine {
     async (text: string, draft: MealDraft, image: Blob | undefined) => {
       const said = text.trim()
       if (!said) return undefined
-      const result = await run((signal) => refineMealEstimate(estimateFromDraft(draft), said, { ...(image ? { image } : {}), signal }))
+      const result = await run((signal, onProgress) => refineMealEstimate(estimateFromDraft(draft), said, { ...(image ? { image } : {}), signal, onProgress }))
       if (result) {
         setAskingRaw(null)
         setAnswer('')
@@ -167,15 +167,15 @@ function AiSection({ draft, dispatch, refine, image, canRefine, onSettings }: { 
 
       {canRefine ? (
         task.working ? (
-          <div className="food-busy" role="status">
+          <div className="food-busy" role="status" style={{ alignItems: 'flex-start' }}>
             <Spinner label="Updating" />
             <div className="grow">
-              <div className="t-h3">Updating the estimate</div>
-              <div className="t-small t-muted">This usually takes a few seconds.</div>
+              <div className="split">
+                <div className="t-h3">Updating the estimate</div>
+                <CancelButton task={task} size="sm" />
+              </div>
+              <AiWaitLines status={task.status} seconds={task.seconds} />
             </div>
-            <Button size="sm" onClick={task.cancel}>
-              Cancel
-            </Button>
           </div>
         ) : (
           <>
@@ -262,75 +262,79 @@ export function EditorBody({ draft, dispatch, photoUrl, photoBlob, dayMeals, bud
         </div>
       ) : null}
 
-      <TextField label="Title" value={draft.title} onChange={(title) => dispatch({ type: 'title', title })} placeholder={suggested || 'Name this meal'} maxLength={80} autoCapitalize="sentences" />
-      <Segmented label="Meal" value={draft.slot} options={SLOT_OPTIONS} onChange={(slot: MealSlot) => dispatch({ type: 'slot', slot })} />
-      <div className="food-when">
-        <TextField
-          label="Day"
-          type="date"
-          value={draft.date}
-          max={today}
-          onChange={(value) => {
-            if (isISODate(value) && value <= today) dispatch({ type: 'date', date: value })
-          }}
-        />
-        <TextField
-          label="Time"
-          type="time"
-          value={toTimeInput(draft.time)}
-          onChange={(value) => {
-            const parsed = parseTimeInput(value)
-            if (parsed) dispatch({ type: 'timeOfDay', ...parsed })
-          }}
-        />
-      </div>
-
-      <section className="food-group" aria-label="Items">
-        <h3 className="food-caption">In this meal</h3>
-        {draft.items.length > 0 ? (
-          <div className="food-items">
-            {draft.items.map((item) => {
-              const open = openItem === item.id
-              const blank = item.name.trim() === ''
-              return (
-                <div key={item.id} className="food-item">
-                  <ListRow
-                    title={blank ? <span className="food-item__name--blank">Unnamed item</span> : item.name}
-                    subtitle={
-                      <span className="food-item__sub">
-                        {item.brand ? `${item.brand}, ` : ''}
-                        {formatAmount(item.quantity, item.unit)}
-                        {needsCheck(item) ? <Tag tone="warn">Check this</Tag> : null}
-                      </span>
-                    }
-                    end={`${formatKcal(item.nutrients.kcal)} kcal`}
-                    aria-expanded={open}
-                    onClick={() => setOpenItem(open ? null : item.id)}
-                  />
-                  {open ? <ItemEditor item={item} onChange={(next) => dispatch({ type: 'replaceItem', item: next })} onRemove={() => remove(item)} onDone={() => setOpenItem(null)} /> : null}
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <p className="t-muted">Nothing in this meal yet. Add the first item below.</p>
-        )}
-        <div className="food-add" role="group" aria-label="Add item">
-          <span className="food-add__label">Add item</span>
-          <Chip onClick={() => onAdd('search')}>
-            <Search size={16} strokeWidth={2.2} aria-hidden="true" />
-            Search
-          </Chip>
-          <Chip onClick={() => onAdd('barcode')}>
-            <ScanBarcode size={16} strokeWidth={2.2} aria-hidden="true" />
-            Scan
-          </Chip>
-          <Chip onClick={() => onAdd('manual')}>
-            <PenLine size={16} strokeWidth={2.2} aria-hidden="true" />
-            Type it in
-          </Chip>
+      {/* While a correction is on its way the meal waits for it: anything changed meanwhile would be replaced when it lands. */}
+      <div className="stack food-wait" inert={refine.task.working}>
+        <TextField label="Title" value={draft.title} onChange={(title) => dispatch({ type: 'title', title })} placeholder={suggested || 'Name this meal'} maxLength={80} autoCapitalize="sentences" />
+        <Segmented label="Meal" value={draft.slot} options={SLOT_OPTIONS} onChange={(slot: MealSlot) => dispatch({ type: 'slot', slot })} />
+        <div className="food-when">
+          <TextField
+            label="Day"
+            type="date"
+            value={draft.date}
+            max={today}
+            onChange={(value) => {
+              if (isISODate(value) && value <= today) dispatch({ type: 'date', date: value })
+            }}
+          />
+          <TextField
+            label="Time"
+            type="time"
+            value={toTimeInput(draft.time)}
+            onChange={(value) => {
+              const parsed = parseTimeInput(value)
+              if (parsed) dispatch({ type: 'timeOfDay', ...parsed })
+            }}
+          />
         </div>
-      </section>
+
+        <section className="food-group" aria-label="Items">
+          <h3 className="food-caption">In this meal</h3>
+          {draft.items.length > 0 ? (
+            <div className="food-items">
+              {draft.items.map((item) => {
+                const open = openItem === item.id
+                const blank = item.name.trim() === ''
+                return (
+                  <div key={item.id} className="food-item">
+                    <ListRow
+                      title={blank ? <span className="food-item__name--blank">Unnamed item</span> : item.name}
+                      subtitle={
+                        <span className="food-item__sub">
+                          {item.brand ? `${item.brand}, ` : ''}
+                          {formatAmount(item.quantity, item.unit)}
+                          {needsCheck(item) ? <Tag tone="warn">Check this</Tag> : null}
+                          {needsName(item) ? <Tag tone="warn">Needs a name</Tag> : null}
+                        </span>
+                      }
+                      end={`${formatKcal(item.nutrients.kcal)} kcal`}
+                      aria-expanded={open}
+                      onClick={() => setOpenItem(open ? null : item.id)}
+                    />
+                    {open ? <ItemEditor item={item} onChange={(next) => dispatch({ type: 'replaceItem', item: next })} onRemove={() => remove(item)} onDone={() => setOpenItem(null)} /> : null}
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="t-muted">Nothing in this meal yet. Add the first item below.</p>
+          )}
+          <div className="food-add" role="group" aria-label="Add item">
+            <span className="food-add__label">Add item</span>
+            <Chip onClick={() => onAdd('search')}>
+              <Search size={16} strokeWidth={2.2} aria-hidden="true" />
+              Search
+            </Chip>
+            <Chip onClick={() => onAdd('barcode')}>
+              <ScanBarcode size={16} strokeWidth={2.2} aria-hidden="true" />
+              Scan
+            </Chip>
+            <Chip onClick={() => onAdd('manual')}>
+              <PenLine size={16} strokeWidth={2.2} aria-hidden="true" />
+              Type it in
+            </Chip>
+          </div>
+        </section>
+      </div>
 
       <NutrientFigure label="This meal" nutrients={totals} note={after && after.leftKcal !== null && named.length > 0 ? afterSavingText(after.leftKcal, draft.date, today) : undefined} />
 
@@ -339,12 +343,13 @@ export function EditorBody({ draft, dispatch, photoUrl, photoBlob, dayMeals, bud
   )
 }
 
-export function EditorFooter({ draft, dispatch, saving, onSave, onDelete }: { draft: MealDraft; dispatch: Dispatch<DraftAction>; saving: boolean; onSave: () => void; onDelete: (() => void) | undefined }) {
+/** `busy` while a correction is on its way: saving then would leave it out. */
+export function EditorFooter({ draft, dispatch, saving, busy, onSave, onDelete }: { draft: MealDraft; dispatch: Dispatch<DraftAction>; saving: boolean; busy: boolean; onSave: () => void; onDelete: (() => void) | undefined }) {
   return (
     <div className="food-foot">
       <div className="food-foot__keep">
         <span aria-hidden="true">Keep as a saved meal</span>
-        <Toggle label="Keep as a saved meal" checked={draft.keepSaved} onChange={(on) => dispatch({ type: 'keepSaved', on })} />
+        <Toggle label="Keep as a saved meal" checked={draft.keepSaved} disabled={busy} onChange={(on) => dispatch({ type: 'keepSaved', on })} />
       </div>
       <div className="food-foot__row">
         {onDelete ? (
@@ -352,7 +357,7 @@ export function EditorFooter({ draft, dispatch, saving, onSave, onDelete }: { dr
             Delete meal
           </Button>
         ) : null}
-        <Button variant="primary" size="lg" disabled={!canSave(draft)} loading={saving} onClick={onSave}>
+        <Button variant="primary" size="lg" disabled={!canSave(draft) || busy} loading={saving} onClick={onSave}>
           Save meal
         </Button>
       </div>

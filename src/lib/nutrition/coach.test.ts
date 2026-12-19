@@ -86,3 +86,49 @@ describe('loadCoach', () => {
     expect(await loadCoach(NOW, 1)).toMatchObject({ insights: [{ id: 'protein-gap' }] })
   })
 })
+
+describe('plans under the calorie floor', () => {
+  const weighIn = (daysAgo: number, kg: number) => {
+    const date = ago(daysAgo)
+    return { id: `w${daysAgo}`, date, time: startOfDayMs(date) + 7 * 3_600_000, kg }
+  }
+  const belowFloorText = (coach: Awaited<ReturnType<typeof loadCoach>>) => coach?.insights.find((i) => i.id === 'below-floor')?.body ?? null
+
+  it('does not warn someone who eats exactly the plan the app gave her', async () => {
+    // 48 kg, 152 cm, 65, mostly sitting: maintenance is 1,133 kcal, under the 1,200 floor, so the plan to lose is 1,130.
+    await db.profile.put({ ...PROFILE, sex: 'female', birthYear: 1961, heightCm: 152, startWeightKg: 48, activity: 'sedentary', targetWeightKg: 45, weeklyRateKg: 0.25 })
+    await db.weights.put(weighIn(8, 48))
+    const before = await loadCoach(NOW, 10)
+    expect(before?.targets).toMatchObject({ kcal: 1130, limitedBy: 'floor' })
+    await db.meals.bulkPut(Array.from({ length: 7 }, (_, i) => meal(i + 1, 1130, 60)))
+    expect(belowFloorText(await loadCoach(NOW, 10))).toBeNull()
+  })
+
+  it('does not let a month of low logs at a flat weight plan a loss under the floor', async () => {
+    // 60 kg, 160 cm, 40, mostly sitting, logging 1,100 kcal a day for a month while the weight stays flat.
+    await db.profile.put({ ...PROFILE, sex: 'female', birthYear: 1986, heightCm: 160, startWeightKg: 60, activity: 'sedentary', targetWeightKg: 55, weeklyRateKg: 0.5 })
+    await db.weights.bulkPut(Array.from({ length: 46 }, (_, i) => weighIn(45 - i, 60 + ((45 - i) % 3 === 0 ? 0.2 : (45 - i) % 3 === 1 ? -0.1 : 0))))
+    await db.meals.bulkPut(Array.from({ length: 30 }, (_, i) => meal(i + 1, 1100, 60)))
+    const coach = await loadCoach(NOW, 10)
+    expect(coach?.targets).toMatchObject({ tdeeSource: 'measured', kcal: 1200, limitedBy: 'floor' })
+    expect(coach?.targets.tdee).toBeLessThan(1200)
+    // She eats under the floor, and the warning asks for the same 1,200 her plan now says.
+    expect(belowFloorText(coach)).toContain('at least 1,200 kcal')
+  })
+})
+
+describe('maintaining after reaching a goal', () => {
+  it('measures holding the new weight against that weight, not the starting one', async () => {
+    // What setup and goal settings store on switching to maintain: the start stays 86 kg, the target becomes the weight that day.
+    await db.profile.put({ ...PROFILE, sex: 'male', startWeightKg: 86, goal: 'maintain', targetWeightKg: 77.5, weeklyRateKg: 0 })
+    // 120 days of steady loss from 86 to 77.5 kg, then 40 days holding 77.5 (within 0.2 kg).
+    await db.weights.bulkPut(Array.from({ length: 161 }, (_, i) => {
+      const date = ago(160 - i)
+      const kg = i < 120 ? 86 - (8.5 * i) / 120 : 77.5 + (i % 2 === 0 ? 0.2 : -0.2)
+      return { id: `w${i}`, date, time: startOfDayMs(date) + 7 * 3_600_000, kg: Math.round(kg * 10) / 10 }
+    }))
+    const coach = await loadCoach(NOW, 10)
+    expect(coach?.projection.status).toBe('on-track')
+    expect(coach?.projection.remainingKg).toBeLessThan(1)
+  })
+})

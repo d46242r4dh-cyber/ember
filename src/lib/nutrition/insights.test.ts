@@ -348,6 +348,33 @@ describe('e. intake below the calorie floor', () => {
     expect(low?.body).toContain(`to at least ${formatKcal(KCAL_FLOOR.male)} kcal`)
     expect(low?.body).not.toContain(formatKcal(1000))
   })
+
+  describe('when the app\'s own plan is under the floor because maintenance is', () => {
+    // 48 kg, 152 cm, 65, mostly sitting: BMR 944, maintenance 1133, so the plan to lose is 1130 kcal.
+    const profile: Profile = { ...PROFILE, sex: 'female', birthYear: 1961, heightCm: 152, startWeightKg: 48, activity: 'sedentary', targetWeightKg: 45, weeklyRateKg: 0.25 }
+    const targets = computeTargets(profile, 48, { now: NOW })
+    const at = (...kcals: number[]) => run(belowFloor, input({ profile, targets, recentDays: days(...kcals) }))
+
+    it('is the plan the test expects', () => {
+      expect(targets).toMatchObject({ kcal: 1130, limitedBy: 'floor', customKcal: false })
+    })
+
+    it('stays quiet while she eats her plan', () => {
+      expect(at(1130, 1130, 1130, 1130, 1130, 1130, 1130)).toBeNull()
+      expect(at(1180, 1150, 1130, 1140)).toBeNull()
+    })
+
+    it('still warns below the plan, and never names a number under the floor', () => {
+      const i = at(900, 900, 900, 900)
+      expect(i).toMatchObject({ id: 'below-floor', tone: 'warn' })
+      expect(i?.body).toContain(`to at least ${formatKcal(1200)} kcal`)
+    })
+
+    it('holds a target set by hand under the floor to the floor, as before', () => {
+      const own: Profile = { ...profile, calorieTargetOverride: 1130 }
+      expect(run(belowFloor, input({ profile: own, targets: computeTargets(own, 48, { now: NOW }), recentDays: days(1130, 1130, 1130, 1130) }))).not.toBeNull()
+    })
+  })
 })
 
 describe('f. stalled with a logged deficit', () => {
@@ -510,12 +537,19 @@ describe('i. goal progress', () => {
   })
 
   it('tells someone maintaining how close they are, in their units', () => {
-    const profile: Profile = { ...PROFILE, goal: 'maintain', units: 'imperial' }
+    // As setup and goal settings store it: the weight being kept is the target.
+    const profile: Profile = { ...PROFILE, goal: 'maintain', targetWeightKg: 85, units: 'imperial' }
     const i = run(goalProgress, input({ profile, trend: trendOf(85.4, 0), weeklyRateKg: 0, projection: projection('on-track') }))
     expect(i?.title).toBe('Holding steady')
     expect(i?.body).toBe('Your trend is at 188.3 lb, 0.9 lb from the 187.4 lb you set out to hold.')
     const exact = run(goalProgress, input({ profile, trend: trendOf(85, 0), weeklyRateKg: null, projection: projection('on-track') }))
     expect(exact?.body).toBe('Your trend is at 187.4 lb, right at the 187.4 lb you set out to hold.')
+  })
+
+  it('measures someone who switched to maintain after reaching a goal against the weight they keep, not where they started', () => {
+    const profile: Profile = { ...PROFILE, goal: 'maintain', startWeightKg: 86, targetWeightKg: 77.5 }
+    const i = run(goalProgress, input({ profile, trend: trendOf(77.6, 0), weeklyRateKg: 0, projection: projection('on-track') }))
+    expect(i?.body).toBe(`Your trend is at ${formatWeight(77.6, 'metric')}, ${formatWeight(0.1, 'metric')} from the ${formatWeight(77.5, 'metric')} you set out to hold.`)
   })
 })
 

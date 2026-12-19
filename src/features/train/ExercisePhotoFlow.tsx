@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Camera, Images, Plus, Search, Sparkles } from 'lucide-react'
-import { describeAiError, identifyExerciseFromPhoto, isAiError, useAiConfigured, type AiErrorDescription, type ExerciseIdentification } from '@/ai'
+import { describeAiError, identifyExerciseFromPhoto, isAiError, useAiConfigured, useAiWait, type AiErrorDescription, type ExerciseIdentification } from '@/ai'
 import { navigate, useRoute } from '@/app/router'
 import { prepareImage, type PreparedImage } from '@/lib/images'
+import { aiErrorButtons, AiWaitLines, CancelButton } from '@/features/food/flow/parts'
 import { matchExercise, saveCustomExercise, useExerciseCatalog } from '@/lib/training/exercises'
 import type { ExerciseDef } from '@/lib/types'
 import { Banner, Button, Card, ListRow, Rows, Sheet, Skeleton, Spinner, Tag, TextField, useConfirm, useToast } from '@/ui'
@@ -46,6 +47,7 @@ export function ExercisePhotoFlow({ workoutId, onClose }: { workoutId?: string; 
   const libraryInput = useRef<HTMLInputElement>(null)
   const controller = useRef<AbortController | null>(null)
   const shotUrl = useRef<string | null>(null)
+  const wait = useAiWait()
 
   const replaceShot = (image: PreparedImage | null) => {
     if (shotUrl.current) URL.revokeObjectURL(shotUrl.current)
@@ -105,12 +107,13 @@ export function ExercisePhotoFlow({ workoutId, onClose }: { workoutId?: string; 
     controller.current?.abort()
     const request = new AbortController()
     controller.current = request
+    const waiting = wait.begin()
     setPhase('working')
     setError(null)
     setProblem(null)
     try {
       const trimmed = note.trim()
-      const found = await identifyExerciseFromPhoto(shot.image.blob, { ...(trimmed ? { note: trimmed } : {}), signal: request.signal })
+      const found = await identifyExerciseFromPhoto(shot.image.blob, { ...(trimmed ? { note: trimmed } : {}), signal: request.signal, onProgress: waiting.onProgress })
       if (request.signal.aborted) return
       setResult(found)
       setPhase('idle')
@@ -119,12 +122,15 @@ export function ExercisePhotoFlow({ workoutId, onClose }: { workoutId?: string; 
       if (request.signal.aborted || (isAiError(e) && e.kind === 'aborted')) return
       setError(describeAiError(e))
       setPhase('idle')
+    } finally {
+      waiting.end()
     }
   }
 
   const cancel = () => {
     controller.current?.abort()
     controller.current = null
+    wait.reset()
     setPhase('idle')
   }
 
@@ -245,18 +251,15 @@ export function ExercisePhotoFlow({ workoutId, onClose }: { workoutId?: string; 
         <img src={shot.url} alt="Your photo" />
         <div className="train-photo__busy" role="status">
           <Spinner label="Identifying" />
-          <div>
+          <div style={{ width: '100%' }}>
             <div className="t-h3">Looking at the photo</div>
-            <div className="t-small t-muted">This usually takes a few seconds.</div>
+            <AiWaitLines status={wait.status} seconds={wait.seconds} muted={false} />
           </div>
         </div>
       </div>
     )
-    footer = (
-      <Button size="lg" block onClick={cancel}>
-        Cancel
-      </Button>
-    )
+    // In the place of Identify: a quick second tap on that is ignored rather than cancelling the request.
+    footer = <CancelButton task={{ cancel }} size="lg" block />
   } else if (result && !result.isGymEquipment) {
     body = (
       <div className="stack">
@@ -335,18 +338,9 @@ export function ExercisePhotoFlow({ workoutId, onClose }: { workoutId?: string; 
         <div className="train-photo">
           <img src={shot.url} alt="Your photo" />
         </div>
+        {/* Try again is the footer's main button here, so the banner offers only the other ways out. */}
         {error ? (
-          <Banner
-            kind="warn"
-            title={error.title}
-            actions={
-              error.action?.kind === 'open-ai-settings' ? (
-                <Button size="sm" onClick={openSettings}>
-                  {error.action.label}
-                </Button>
-              ) : undefined
-            }
-          >
+          <Banner kind="warn" title={error.title} actions={aiErrorButtons({ error, onSettings: openSettings })}>
             {error.body} Your photo is kept.
           </Banner>
         ) : null}

@@ -91,9 +91,16 @@ export function effectiveTitle(draft: Pick<MealDraft, 'title' | 'items'>): strin
   return draft.title.trim().slice(0, TITLE_MAX) || autoTitle(draft.items) || 'Meal'
 }
 
-/** Saving needs at least one item with a name. */
+/** An item with numbers but no name: saving would leave it out, so it has to be named or removed first. */
+export function needsName(item: FoodItem): boolean {
+  if (item.name.trim() !== '') return false
+  const n = item.nutrients
+  return n.kcal > 0 || n.proteinG > 0 || n.carbsG > 0 || n.fatG > 0
+}
+
+/** Saving needs at least one item with a name, and a name on every item that has numbers. */
 export function canSave(draft: Pick<MealDraft, 'items'>): boolean {
-  return draft.items.some((item) => item.name.trim() !== '')
+  return draft.items.some((item) => item.name.trim() !== '') && !draft.items.some(needsName)
 }
 
 /** True for items an AI estimated and nobody has corrected since. */
@@ -176,6 +183,8 @@ export function mergeRefined(draft: MealDraft, refined: MealEstimate): MealDraft
   const items = refined.items.map((item): FoodItem => {
     const old = before.get(item.id)
     if (!old || isAiItem(old)) return item
+    // Untouched by the correction: exactly as it was, not recomputed.
+    if (JSON.stringify(item) === JSON.stringify(old)) return old
     const next: FoodItem = { ...item, source: old.source }
     if (old.brand) next.brand = old.brand
     if (old.barcode) next.barcode = old.barcode
@@ -186,7 +195,9 @@ export function mergeRefined(draft: MealDraft, refined: MealEstimate): MealDraft
     }
     return next
   })
-  return withEstimate(draft, refined, items)
+  // Lines without a name were not sent with the correction, so it cannot have removed them.
+  const unsent = draft.items.filter((item) => item.name.trim() === '')
+  return withEstimate(draft, refined, [...items, ...unsent])
 }
 
 /** Apply one change to the draft. */

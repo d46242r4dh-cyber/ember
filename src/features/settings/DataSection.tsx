@@ -5,7 +5,7 @@ import { navigate } from '@/app/router'
 import { backupFileName, BackupError, describeBackup, exportBackup, importBackup, type BackupSummary, type BackupTable, type ImportMode } from '@/lib/backup'
 import { formatDayLong, formatMonthDay, formatTime, toISODate } from '@/lib/dates'
 import { requestPersistentStorage, storageEstimate } from '@/lib/db'
-import { clearAllData, seedDemoData } from '@/lib/demo'
+import { clearAllData, hasOwnData, OwnDataError, seedDemoData } from '@/lib/demo'
 import { getSettings, updateSettings, useSettings } from '@/lib/settings'
 import { formatNumber } from '@/lib/units'
 import { Banner, Button, ListRow, Row, Rows, Section, Sheet, Skeleton, TextField, useConfirm, useToast } from '@/ui'
@@ -242,10 +242,25 @@ export function DataSection() {
     toast(granted ? 'The browser will keep Ember\u2019s data' : 'The browser did not agree. Adding Ember to the Home Screen usually settles it.')
   }
 
+  /** Sample data is only loaded onto a phone with nothing of the person's own: mixed in, it could not be taken out again. */
+  const explainOwnData = async () => {
+    const exportFirst = await confirm({
+      title: 'Your own data is on this phone',
+      body: 'Sample data would mix with your meals, weigh-ins and band data, and could not be taken out again. To look around with it, export a backup, erase everything, then choose "Look around with sample data". Importing the backup afterwards with Replace brings your data back. Backups leave out AI keys, so paste yours in again then.',
+      confirmLabel: 'Export a backup',
+      cancelLabel: 'Close',
+    })
+    if (exportFirst) void prepareExport()
+  }
+
   const loadSample = async () => {
+    if (await hasOwnData().catch(() => false)) {
+      await explainOwnData()
+      return
+    }
     const sure = await confirm({
       title: 'Load sample data?',
-      body: 'Six weeks of sample meals, workouts, weigh-ins and band data are added, and your profile is replaced by the sample one. Your own records stay.',
+      body: 'Six weeks of sample meals, workouts, weigh-ins and band data are loaded, with a sample profile.',
       confirmLabel: 'Load sample data',
     })
     if (!sure) return
@@ -256,8 +271,9 @@ export function DataSection() {
       await seedDemoData()
       toast('Sample data loaded', { duration: 12_000, action: { label: 'Undo', onClick: () => void undoWith(snapshot, before.lastBackupAt)() } })
       void refreshStorage()
-    } catch {
-      if (alive.current) setProblem({ title: 'The sample data could not be loaded', text: 'Storage on this device may be full. Free some space, then try again.' })
+    } catch (error) {
+      if (error instanceof OwnDataError) void explainOwnData()
+      else if (alive.current) setProblem({ title: 'The sample data could not be loaded', text: 'Storage on this device may be full. Free some space, then try again.' })
     } finally {
       if (alive.current) setBusy(null)
     }

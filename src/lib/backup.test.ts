@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { BACKUP_TABLES, BackupError, backupFileName, describeBackup, exportBackup, importBackup } from './backup'
 import { db } from './db'
 import { seedDemoData } from './demo'
-import { getSettings, updateAiProvider, updateSettings } from './settings'
+import { getSettings, saveProfile, updateAiProvider, updateSettings } from './settings'
 import type { HrMinute, MealEntry, PhotoRecord, Profile, WeightEntry, Workout } from './types'
 
 const NOW = new Date(2026, 11, 19, 9, 0).getTime()
@@ -430,6 +430,55 @@ describe('importBackup, merge', () => {
     expect(settings.theme).toBe('light')
     expect(settings.waterGoalMl).toBe(3000)
     expect(settings.ai.providers.gemini).toEqual({ apiKey: '', model: 'm-backup' })
+  })
+
+  it('takes the profile and settings from the backup when this device was set up after it was made, keeping the key', async () => {
+    // The old phone: set up three months ago, with a calorie target set by hand.
+    const exportedAt = Date.now() - 60_000
+    const old: Profile = { ...PROFILE, startWeightKg: 78, calorieTargetOverride: 1700, createdAt: exportedAt - 90 * 86_400_000, updatedAt: exportedAt - 30 * 86_400_000 }
+    await db.profile.put(old)
+    await db.weights.put(weight('w-old', '2026-09-20', 78))
+    await updateSettings({ waterGoalMl: 2500, eatBackExercise: true, restTimerSec: 90, theme: 'light' })
+    const blob = await exportBackup(exportedAt)
+
+    // The new phone (or the Home Screen app) a minute later: setup is the only way in, and it
+    // stores the pasted key, today's weigh-in and a profile (Onboarding.save). Then Import, Merge.
+    await clearAll()
+    await updateAiProvider('gemini', { apiKey: 'AIza-PASTED-AGAIN' })
+    await db.weights.put(weight('w-setup', '2026-12-19', 71))
+    await saveProfile({ sex: 'female', birthYear: 1992, heightCm: 168, startWeightKg: 71, activity: 'light', units: 'metric', goal: 'lose', targetWeightKg: 64, weeklyRateKg: 0.25 })
+    const result = await importBackup(blob, 'merge')
+
+    expect(await db.profile.get('me')).toEqual(old)
+    expect(result.tables.profile).toEqual({ added: 0, updated: 1, kept: 0 })
+    expect(result.tables.kv).toEqual({ added: 0, updated: 1, kept: 0 })
+    const settings = await getSettings()
+    expect(settings).toMatchObject({ waterGoalMl: 2500, eatBackExercise: true, restTimerSec: 90, theme: 'light' })
+    expect(settings.ai.providers.gemini.apiKey).toBe('AIza-PASTED-AGAIN')
+    expect((await db.weights.toArray()).map((w) => w.id).sort()).toEqual(['w-old', 'w-setup'])
+  })
+
+  it('keeps the profile and settings of a device that was set up before the backup was made', async () => {
+    await db.profile.put({ ...PROFILE, name: 'In backup', createdAt: NOW - 9000, updatedAt: NOW - 1000 })
+    await updateSettings({ waterGoalMl: 3000 })
+    const blob = await exportBackup(NOW)
+    await clearAll()
+    await db.profile.put({ ...PROFILE, name: 'Here', createdAt: NOW - 5000, updatedAt: NOW + 5000 })
+    await updateSettings({ waterGoalMl: 1500 })
+    await importBackup(blob, 'merge')
+    expect((await db.profile.get('me'))!.name).toBe('Here')
+    expect((await getSettings()).waterGoalMl).toBe(1500)
+  })
+
+  it('keeps the settings here when the backup has none, even on a device set up after it was made', async () => {
+    await db.profile.put({ ...PROFILE, name: 'In backup', createdAt: NOW - 9000, updatedAt: NOW - 9000 })
+    const blob = await exportBackup(NOW)
+    await clearAll()
+    await updateSettings({ waterGoalMl: 1500 })
+    await db.profile.put({ ...PROFILE, name: 'Set up later', createdAt: NOW + 5000, updatedAt: NOW + 5000 })
+    await importBackup(blob, 'merge')
+    expect((await db.profile.get('me'))!.name).toBe('In backup')
+    expect((await getSettings()).waterGoalMl).toBe(1500)
   })
 
   it('leaves other kv entries on this device alone and adds new ones', async () => {

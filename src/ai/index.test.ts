@@ -44,8 +44,45 @@ afterEach(() => {
 describe('the public API', () => {
   it('exports exactly what the contract lists', () => {
     expect(Object.keys(ai).sort()).toEqual(
-      ['AiError', 'PROVIDER_INFO', 'coachNote', 'configuredProviders', 'describeAiError', 'estimateMealFromPhoto', 'estimateMealFromText', 'identifyExerciseFromPhoto', 'isAiConfigured', 'isAiError', 'readNutritionLabel', 'refineMealEstimate', 'testProvider', 'useAiConfigured'].sort(),
+      [
+        'AiError',
+        'PROVIDER_INFO',
+        'clearAiLog',
+        'coachNote',
+        'configuredProviders',
+        'describeAiError',
+        'describeAiProgress',
+        'elapsedText',
+        'estimateMealFromPhoto',
+        'estimateMealFromText',
+        'formatAiLog',
+        'identifyExerciseFromPhoto',
+        'isAiConfigured',
+        'isAiError',
+        'readNutritionLabel',
+        'recentAiRequests',
+        'refineMealEstimate',
+        'restoreAiLog',
+        'testProvider',
+        'useAiConfigured',
+        'useAiLog',
+        'useAiWait',
+      ].sort(),
     )
+  })
+
+  it('tells onProgress what it is doing and keeps each request in the log, without the key or the words sent', async () => {
+    await updateAiProvider('gemini', { apiKey: 'AIzaSyProgressTestKey0123456789' })
+    vi.stubGlobal('fetch', gemini(meal).fetch)
+    const steps: string[] = []
+    await ai.estimateMealFromText('two fried eggs on toast', { onProgress: (p) => steps.push(ai.describeAiProgress(p)) })
+    expect(steps).toEqual(['Finding the models your key can use', 'Asking gemini-3.8-flash'])
+    await vi.waitFor(async () => expect((await db.kv.get('ai:log'))?.value).toHaveLength(2))
+    const text = ai.formatAiLog((await db.kv.get('ai:log'))?.value as ai.AiLogEntry[])
+    // Newest first: the answer, then the list of models fetched before it.
+    expect(text).toMatch(/\| Described meal \| gemini gemini-3\.8-flash \(legacy\) \| HTTP 200 \| \d+\.\d s \| answered\n/)
+    expect(text).toMatch(/\| Described meal \| gemini list of models \| HTTP 200 \| \d+\.\d s \| answered$/)
+    expect(text).not.toMatch(/AIzaSyProgress|eggs/)
   })
 
   it('rejects with no-key before anything is set up, and describeAiError explains it', async () => {

@@ -232,7 +232,10 @@ const MAX_ITEMS = 40
 const MAX_KCAL_PER_GRAM = 9.05
 
 const ZERO_KCAL_DRINK = /\b(water|coffee|espresso|americano|tea|diet|zero|sugar[- ]free|unsweetened|seltzer|club soda|soda water)\b/i
-const ALCOHOLIC = /\b(beer|lager|ale|ipa|stout|cider|wine|champagne|prosecco|cava|sake|whisk(?:e)?y|bourbon|scotch|vodka|gin|rum|tequila|mezcal|brandy|cognac|liqueur|vermouth|sherry|port|spirit|spirits|cocktail|margarita|mojito|martini|negroni|spritz|sangria|mimosa|daiquiri|hard seltzer|mead|soju|shot of)\b/i
+const ALCOHOLIC = /\b(beer|lager|ale|ipa|stout|porter|pilsner|pils|guinness|cider|wine|merlot|pinot|chardonnay|sauvignon|riesling|cabernet|shiraz|syrah|malbec|rioja|chianti|zinfandel|tempranillo|moscato|champagne|prosecco|cava|sake|whisk(?:e)?y|bourbon|scotch|vodka|gin|rum|tequila|mezcal|brandy|cognac|liqueur|vermouth|sherry|port|spirit|spirits|cocktail|margarita|mojito|martini|negroni|spritz|sangria|mimosa|daiquiri|hard seltzer|mead|soju|shot of)\b/i
+
+/** Drinks that share a word with ALCOHOLIC but hold no alcohol. */
+const NOT_ALCOHOLIC = /\b(alcohol[- ]free|non[- ]?alcoholic|0\.0|ginger (?:ale|beer)|root beer)\b/i
 
 const UNIT_GRAMS: Record<string, number> = { g: 1, gram: 1, grams: 1, gm: 1, gms: 1, kg: 1000, oz: 28.3495, ounce: 28.3495, ounces: 28.3495, lb: 453.592, lbs: 453.592, pound: 453.592, pounds: 453.592 }
 
@@ -287,10 +290,12 @@ function readMealItem(raw: unknown, source: MealSource): ItemOutcome {
       // A drink (next to no protein or fat) whose alcohol was left out: the energy the
       // macros cannot explain is the alcohol. Lowering kcal here would shade a beer to a third.
       alcoholG = missing
+      sure = Math.min(sure, 0.5)
     } else {
+      // The calories shown are not the ones stated: below 0.5 marks the item "Check this".
       kcal = fromMacros
+      sure = Math.min(sure, 0.4)
     }
-    sure = Math.min(sure, 0.5)
   }
 
   if (kcal > MAX_ITEM_KCAL) {
@@ -390,6 +395,32 @@ function sameAmounts(a: FoodItem, b: FoodItem): boolean {
   )
 }
 
+function sameName(raw: Record<string, unknown>, item: FoodItem): boolean {
+  const name = cut(str(raw.name) || str(raw.food) || str(raw.item), 80).replace(/\s+/g, ' ')
+  return name.toLowerCase() === item.name.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/**
+ * A raw item from a correction that is one of the items sent, sent back as it
+ * was: same name, unit and amounts within rounding. It is compared before any
+ * check, so numbers the person typed that do not add up to 4/4/9, or a line
+ * with no energy, are not rewritten or dropped by a correction that left them alone.
+ */
+function sentBack(raw: unknown, sent: FoodItem): boolean {
+  if (!isRecord(raw) || !sameName(raw, sent)) return false
+  const wire = itemToWire(sent)
+  const value = (key: string, fallback: number) => num(raw[key], fallback)
+  return (
+    cut(str(raw.unit), 24).replace(/\.$/, '').toLowerCase() === sent.unit.toLowerCase() &&
+    near(value('quantity', Number.NaN), sent.quantity, 0.011) &&
+    near(value('grams', 0), wire.grams as number, 1) &&
+    near(num(raw.kcal ?? raw.calories, 0), sent.nutrients.kcal, 2) &&
+    near(value('protein_g', 0), sent.nutrients.proteinG, 0.5) &&
+    near(value('carbs_g', 0), sent.nutrients.carbsG, 0.5) &&
+    near(value('fat_g', 0), sent.nutrients.fatG, 0.5)
+  )
+}
+
 /**
  * After a correction: an item that came back the same as before (within
  * rounding) is replaced by the stored original, so untouched items keep their
@@ -432,8 +463,19 @@ export function normalizeMeal(raw: unknown, source: MealSource, meta: ReplyMeta,
   const saysFood = bool(root.is_food, true)
   let items: FoodItem[] = []
   let invalid = 0
+  // After a correction, items sent back as they were are the stored originals; only the rest are read and checked.
+  const unsent = previous ? [...previous.items] : []
+  const kept = new Set<FoodItem>()
   if (saysFood) {
     for (const rawItem of rawItems) {
+      const index = unsent.findIndex((old) => sentBack(rawItem, old))
+      const [old] = index === -1 ? [] : unsent.splice(index, 1)
+      if (old) {
+        const copy = structuredClone(old)
+        kept.add(copy)
+        items.push(copy)
+        continue
+      }
       const outcome = readMealItem(rawItem, source)
       if ('item' in outcome) items.push(outcome.item)
       else if (outcome.dropped === 'invalid') invalid++
@@ -441,7 +483,13 @@ export function normalizeMeal(raw: unknown, source: MealSource, meta: ReplyMeta,
     // Every entry was unusable: that is a garbled answer, not an empty plate.
     if (items.length === 0 && invalid > 0) throw badResponse(meta)
   }
-  if (previous) items = keepUntouched(items, previous.items)
+  if (previous) {
+    const checked = keepUntouched(
+      items.filter((item) => !kept.has(item)),
+      unsent,
+    )
+    items = items.map((item) => (kept.has(item) ? item : (checked.shift() ?? item)))
+  }
   const notFood = items.length === 0
   const title = cut(str(root.title), 80) || (notFood ? '' : items.slice(0, 3).map((item) => item.name).join(', ').slice(0, 80))
   return {
@@ -525,7 +573,10 @@ interface LabelColumn {
   fixedKj: boolean
 }
 
-function readLabelColumn(raw: unknown, limits: { kcal: number; grams: number; sodiumMg: number }): LabelColumn {
+/** US labels round calories to the nearest 10 and grams to the nearest gram: a pure fat can print a little over 9 kcal per gram. */
+const LABEL_ROUNDING_KCAL = 10
+
+function readLabelColumn(raw: unknown, limits: { kcal: number; grams: number; sodiumMg: number }, drink = false): LabelColumn {
   const source = isRecord(raw) ? raw : {}
   let kcal = stated(source.kcal ?? source.calories)
   const macro = (value: unknown) => {
@@ -542,13 +593,17 @@ function readLabelColumn(raw: unknown, limits: { kcal: number; grams: number; so
 
   // A kJ figure filed under kcal shows as about 4.2 times the energy the macros account for
   // (Atwater 4/4/9). No food does that on its own, so convert it back (1 kcal = 4.184 kJ).
+  // A beer, cider or wine can: its alcohol (7 kcal per gram) is on no panel. Its figure stands
+  // when it has next to no protein or fat and the gap is no more alcohol than such a drink holds
+  // (a 15 percent wine has about 12 g in 100 g).
   let fixedKj = false
   const fromMacros = kcalFromMacros({ proteinG, carbsG, fatG })
-  if (kcal !== undefined && missingMacros === 0 && fromMacros >= 20 && kcal >= 3.6 * fromMacros && kcal <= 4.8 * fromMacros) {
+  const alcohol = drink && kcal !== undefined && 4 * proteinG + 9 * fatG <= 0.1 * kcal && (kcal - fromMacros) / 7 <= 0.12 * limits.grams
+  if (kcal !== undefined && !alcohol && missingMacros === 0 && fromMacros >= 20 && kcal >= 3.6 * fromMacros && kcal <= 4.8 * fromMacros) {
     kcal /= KJ_PER_KCAL
     fixedKj = true
   }
-  if (kcal !== undefined && kcal > limits.kcal) {
+  if (kcal !== undefined && kcal > limits.kcal + LABEL_ROUNDING_KCAL) {
     // More energy than the amount can physically hold: kilojoules read as kcal, or a misread.
     if (!fixedKj && kcal / KJ_PER_KCAL <= limits.kcal) {
       kcal /= KJ_PER_KCAL
@@ -590,14 +645,17 @@ export function normalizeLabel(raw: unknown, meta: ReplyMeta): LabelReading {
   const root = isRecord(raw) ? raw : {}
   const servingStated = stated(root.serving_grams)
   let servingGrams = servingStated !== undefined && servingStated > 0 ? r1(Math.min(servingStated, MAX_ITEM_GRAMS)) : null
+  const named = `${str(root.name)} ${str(root.brand)}`
+  const drink = ALCOHOLIC.test(named) && !NOT_ALCOHOLIC.test(named)
   // A serving cannot hold more than its own mass of any nutrient, or more than 9 kcal per gram.
   const serving = readLabelColumn(
     root.per_serving,
     servingGrams !== null && servingGrams >= 1
       ? { kcal: MAX_KCAL_PER_GRAM * servingGrams, grams: servingGrams, sodiumMg: 400 * servingGrams }
       : { kcal: MAX_ITEM_KCAL, grams: MAX_ITEM_GRAMS, sodiumMg: 40_000 },
+    drink,
   )
-  const hundred = readLabelColumn(root.per_100g, PER_100G_LIMITS)
+  const hundred = readLabelColumn(root.per_100g, PER_100G_LIMITS, drink)
   const perContainer = stated(root.servings_per_container)
   const servingsPerContainer = perContainer !== undefined && perContainer > 0 ? Math.round(Math.min(perContainer, 1000) * 10) / 10 : null
   let servingLabel = cut(str(root.serving_label), 80)
@@ -613,7 +671,7 @@ export function normalizeLabel(raw: unknown, meta: ReplyMeta): LabelReading {
     if (per100g && servingGrams !== null) {
       // Two printed columns and a serving size: they must agree, or something was misread.
       const expected = (hundred.nutrients.kcal * servingGrams) / 100
-      if (Math.abs(expected - serving.nutrients.kcal) > Math.max(10, 0.15 * Math.max(expected, serving.nutrients.kcal))) sure = Math.min(sure, 0.5)
+      if (Math.abs(expected - serving.nutrients.kcal) > Math.max(10, 0.15 * Math.max(expected, serving.nutrients.kcal))) sure = Math.min(sure, 0.4)
     } else if (!per100g && servingGrams !== null && servingGrams >= 1) {
       const derived = roundNutrients(scaleNutrients(serving.nutrients, 100 / servingGrams))
       // Only when the result is physically possible; otherwise the serving size is not a mass in grams.
@@ -636,7 +694,8 @@ export function normalizeLabel(raw: unknown, meta: ReplyMeta): LabelReading {
   const readable = bool(root.readable, true) && energyRead
   // A macronutrient the label did not state counts as 0, which may be wrong: say so through the confidence.
   sure -= 0.15 * used.missingMacros
-  if (serving.fixedKj || hundred.fixedKj) sure = Math.min(sure, 0.6)
+  // Below 0.5 the label screen says it was hard to read and asks for a check against the pack.
+  if (serving.fixedKj || hundred.fixedKj) sure = Math.min(sure, 0.4)
   if (!readable) sure = Math.min(sure, 0.2)
 
   const brand = cut(str(root.brand), 60)

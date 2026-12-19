@@ -51,11 +51,33 @@ function MealRow({ meal, onOpen }: { meal: MealEntry; onOpen: () => void }) {
   )
 }
 
+/** Today's date, kept current: a diary left open overnight moves to the new day when the phone wakes. */
+function useToday(): ISODate {
+  const [today, setToday] = useState(() => todayISO())
+  useEffect(() => {
+    const check = () => setToday(todayISO())
+    const timer = window.setInterval(check, 60_000)
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('focus', check)
+    window.addEventListener('pageshow', check)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('focus', check)
+      window.removeEventListener('pageshow', check)
+    }
+  }, [])
+  return today
+}
+
 /** The food diary for one day: what was eaten against the day's targets, meal by meal. */
 export function FoodScreen({ date: dateProp }: { date?: string }) {
-  const today = todayISO()
+  const today = useToday()
   const valid = dateProp !== undefined && isISODate(dateProp) && dateProp <= today
   const date: ISODate = valid ? dateProp : today
+  // Only a past day is handed on: for today the sheet works the date out when it opens, so a
+  // screen that has not caught up with midnight yet cannot file the morning under yesterday.
+  const day = date === today ? {} : { date }
   const { open } = useCapture()
   const route = useRoute()
   const state = useTargets()
@@ -105,7 +127,7 @@ export function FoodScreen({ date: dateProp }: { date?: string }) {
   const waterGoal = settings?.waterGoalMl ?? 0
   const waterMl = (water ?? []).reduce((sum, entry) => sum + entry.ml, 0)
 
-  const start = (mode: MealMode, slot?: MealSlot) => open({ kind: 'meal', mode, date, ...(slot ? { slot } : {}) })
+  const start = (mode: MealMode, slot?: MealSlot) => open({ kind: 'meal', mode, ...day, ...(slot ? { slot } : {}) })
 
   return (
     <Screen
@@ -233,7 +255,7 @@ export function FoodScreen({ date: dateProp }: { date?: string }) {
         <Section
           title="Water"
           action={
-            <Button size="sm" icon={<Droplet size={16} strokeWidth={2.2} aria-hidden="true" />} onClick={() => open({ kind: 'water', date })}>
+            <Button size="sm" icon={<Droplet size={16} strokeWidth={2.2} aria-hidden="true" />} onClick={() => open({ kind: 'water', ...day })}>
               Add water
             </Button>
           }

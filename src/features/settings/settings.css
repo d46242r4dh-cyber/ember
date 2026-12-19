@@ -121,3 +121,62 @@
 .settings-version {
   text-align: center;
 }
+
+/* "Check key" while it runs: a spinner, then what the check is doing and for how long. */
+.settings-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.settings-check__title {
+  font-weight: 640;
+}
+
+/* Recent requests: the model and its time on one line, when and what came back under it. */
+.settings-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-log__item {
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings-log__item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-log__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+}
+
+.settings-log__what {
+  flex: 1;
+  min-width: 0;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.settings-log__secs {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.settings-log__outcome--good {
+  color: var(--good-text);
+}
+
+.settings-log__outcome--warn {
+  color: var(--warn-text);
+}

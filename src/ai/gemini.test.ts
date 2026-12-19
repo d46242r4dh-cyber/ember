@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { GEMINI_MODELS, GEMINI_VARIANTS, buildGeminiBody, classifyGeminiFailure, geminiAdapter, orderGeminiModels, parseGeminiSuccess } from './gemini'
-import { fingerprint, isBlocked, msUntilPacificMidnight } from './http'
+import { blockedWhy, fingerprint, isBlocked, msUntilPacificMidnight } from './http'
 import { fakeFetch, jsonResponse, testDeps, testRequest, type FakeCall } from './test-helpers'
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
@@ -363,13 +363,41 @@ describe('geminiAdapter.run', () => {
     expect(calls.filter((c) => modelOf(c) === 'gemini-3.8-flash')).toHaveLength(2)
   })
 
-  it('reports quota once every model is used up, then asks only one model per request', async () => {
+  it('reports quota once the models it asked are used up, asks the rest next time, then only one model per request', async () => {
     const { fetch, calls } = fakeFetch((call) => (call.method === 'GET' ? modelList([...GEMINI_MODELS]) : jsonResponse(429, errors.perDay)))
     const deps = testDeps(fetch)
+    const posts = () => calls.filter((c) => c.method === 'POST').map(modelOf)
     await expect(geminiAdapter.run(config, testRequest(), deps)).rejects.toMatchObject({ kind: 'quota', provider: 'gemini', retryAfterSec: 20 * 3600 })
-    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(GEMINI_MODELS.length)
+    // At most four models a request: every try uploads the photo again.
+    expect(posts()).toEqual(GEMINI_MODELS.slice(0, 4))
     await expect(geminiAdapter.run(config, testRequest(), deps)).rejects.toMatchObject({ kind: 'quota' })
-    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(GEMINI_MODELS.length + 1)
+    expect(posts()).toEqual([...GEMINI_MODELS])
+    await expect(geminiAdapter.run(config, testRequest(), deps)).rejects.toMatchObject({ kind: 'quota' })
+    expect(posts()).toHaveLength(GEMINI_MODELS.length + 1)
+  })
+
+  it('skips a busy model for ten minutes, not longer', async () => {
+    const { fetch, calls } = fakeFetch((call) => {
+      if (call.method === 'GET') return modelList(['gemini-3.8-flash', 'gemini-3.6-flash'])
+      return modelOf(call) === 'gemini-3.8-flash' ? jsonResponse(503, errors.overloaded) : ok({})
+    })
+    const deps = testDeps(fetch)
+    expect((await geminiAdapter.run(config, testRequest(), deps)).model).toBe('gemini-3.6-flash')
+    expect(await blockedWhy(deps, 'gemini', SCOPE, 'gemini-3.8-flash')).toBe('busy')
+    await geminiAdapter.run(config, testRequest(), deps)
+    expect(calls.filter((c) => modelOf(c) === 'gemini-3.8-flash')).toHaveLength(1)
+    deps.clock.now += 10 * 60_000 + 1
+    await geminiAdapter.run(config, testRequest(), deps)
+    expect(calls.filter((c) => modelOf(c) === 'gemini-3.8-flash')).toHaveLength(2)
+  })
+
+  it('turns down a key with characters no key has, without sending anything', async () => {
+    const { fetch, calls } = fakeFetch(() => ok({}))
+    for (const apiKey of ['AIza\u200bSy-zero-width-space', '\u201cAIzaSy-in-curly-quotes\u201d']) {
+      await expect(geminiAdapter.run({ apiKey, model: '' }, testRequest(), testDeps(fetch))).rejects.toMatchObject({ kind: 'bad-key', code: 'key-characters' })
+      await expect(geminiAdapter.listModels({ apiKey, model: '' }, testDeps(fetch))).rejects.toMatchObject({ kind: 'bad-key', code: 'key-characters' })
+    }
+    expect(calls).toEqual([])
   })
 
   it('waits out a short per-minute limit once and tries again', async () => {
@@ -417,7 +445,7 @@ describe('geminiAdapter.run', () => {
 
   it('stops when the region is not supported, after one request', async () => {
     const { fetch, calls } = fakeFetch((call) => (call.method === 'GET' ? modelList([...GEMINI_MODELS]) : jsonResponse(400, errors.location)))
-    await expect(geminiAdapter.run(config, testRequest(), testDeps(fetch))).rejects.toMatchObject({ kind: 'unavailable', status: 400 })
+    await expect(geminiAdapter.run(config, testRequest(), testDeps(fetch))).rejects.toMatchObject({ kind: 'unavailable', status: 400, code: 'region' })
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
   })
 

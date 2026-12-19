@@ -192,6 +192,48 @@ describe('rankLocal', () => {
     expect(hitToItem(shake as FoodHit, { quantity: 2, unit: 'bottle' })).toMatchObject({ source: 'barcode', nutrients: { kcal: 320, proteinG: 60 } })
   })
 
+  describe('logging a recent food again gives back what was logged', () => {
+    /** Store the item in a meal, open the search with nothing typed, take the recent and add it without touching the amount. */
+    const logAgain = (logged: FoodItem): FoodItem => {
+      const hit = rankLocal({ saved: [], meals: [meal(1, [logged])], staples }, '')[0] as FoodHit
+      expect(hit.source).toBe('recent')
+      return hitToItem(hit, defaultAmount(hit))
+    }
+
+    it('two servings read from a label (2 x 170 g, 320 kcal)', () => {
+      const logged = item('Greek style yoghurt', { brand: 'Hillside Dairy', quantity: 2, unit: 'serving', grams: 340, nutrients: { kcal: 320, proteinG: 34, carbsG: 12, fatG: 16 }, per100g: { kcal: 94.1, proteinG: 10, carbsG: 3.5, fatG: 4.7 }, source: 'label' })
+      const again = logAgain(logged)
+      expect(again).toMatchObject({ quantity: 2, unit: 'serving', grams: 340, nutrients: { kcal: 320 } })
+    })
+
+    it('two servings typed in by hand, with no mass', () => {
+      const logged = item('Protein pancakes', { quantity: 2, unit: 'serving', grams: undefined, nutrients: { kcal: 480, proteinG: 40, carbsG: 50, fatG: 12 } })
+      expect(logAgain(logged)).toMatchObject({ quantity: 2, unit: 'serving', nutrients: { kcal: 480 } })
+    })
+
+    it('one and a half servings of a scanned product (1.5 x 30 g)', () => {
+      const product = mapOffProduct({ code: '3017620422003', product_name: 'Crunchy granola', brands: 'Oat Mill', serving_size: '30 g', serving_quantity: 30, nutriments: { 'energy-kcal_100g': 400, proteins_100g: 10, carbohydrates_100g: 60, fat_100g: 12 } }, { scanned: true }) as FoodHit
+      const logged = hitToItem(product, { quantity: 1.5, unit: 'serving' })
+      expect(logged).toMatchObject({ grams: 45, nutrients: { kcal: 180 } })
+      expect(logAgain(logged)).toMatchObject({ quantity: 1.5, unit: 'serving', grams: 45, nutrients: { kcal: 180 } })
+    })
+
+    it('two servings of a food from the built-in list (avocado, 2 x 50 g)', () => {
+      const logged = hitToItem(stapleToHit(staple('Avocado, raw')), { quantity: 2, unit: 'serving' })
+      expect(logged).toMatchObject({ quantity: 2, unit: 'serving', grams: 100 })
+      expect(logAgain(logged)).toMatchObject({ quantity: 2, unit: 'serving', grams: 100, nutrients: { kcal: logged.nutrients.kcal } })
+    })
+
+    it.each([
+      ['Tortilla, flour', 'tortilla (approx 10" dia)', 72],
+      ['Tuna, light, canned in water', 'can (12.5 oz), drained', 315],
+    ])('one %s, portion "%s" (%i g), not another portion of the same name', (name, unit, grams) => {
+      const logged = hitToItem(stapleToHit(staple(name)), { quantity: 1, unit })
+      expect(logged.grams).toBe(grams)
+      expect(logAgain(logged)).toMatchObject({ quantity: 1, unit, grams, nutrients: { kcal: logged.nutrients.kcal } })
+    })
+  })
+
   it('puts saved foods first, then recents, then the built-in table, without repeats', () => {
     const hits = rankLocal({ saved: [saved('Banana smoothie'), saved('Morning oats')], meals, staples }, 'banana', 10)
     expect(hits.map((h) => h.source).slice(0, 3)).toEqual(['saved', 'recent', 'staple'])

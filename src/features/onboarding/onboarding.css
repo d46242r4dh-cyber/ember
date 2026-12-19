@@ -264,6 +264,20 @@
   padding-right: var(--s1);
 }
 
+/* While the key is checked: what the check is doing, where its result will appear (as in Settings). */
+.onboarding-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.onboarding-check__title {
+  font-weight: 640;
+}
+
 .onboarding-prose {
   display: flex;
   flex-direction: column;

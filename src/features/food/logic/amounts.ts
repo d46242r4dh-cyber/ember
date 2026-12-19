@@ -86,18 +86,25 @@ export function unitChoicesForHit(hit: FoodHit): UnitChoice[] {
 }
 
 /**
- * Move an amount of a food to another unit. Going to a measured unit (g, oz,
- * ml, fl oz, cup, tbsp) keeps the same mass, so "1 cup" becomes "240 g"; going
- * to a counted unit starts from that portion's own count ("1 medium", "2 slices").
+ * Move an amount of a food to another unit. The same mass stays, so "1 cup"
+ * becomes "240 g" and "58 g" of bread becomes "2 slices". Between sizes of the
+ * same piece ("large" to "medium" eggs) the count typed stays instead. Without
+ * a mass to go by, a counted unit starts from that portion's own count.
  */
 export function switchUnit(hit: FoodHit, from: FoodAmount, toUnit: string): FoodAmount {
   const target = canonicalUnit(toUnit)
+  const grams = gramsForHit(hit, from)
+  const perUnit = gramsForHit(hit, { quantity: 1, unit: toUnit })
   if (unitKind(toUnit) !== 'other') {
-    const grams = gramsForHit(hit, from)
-    const perUnit = gramsForHit(hit, { quantity: 1, unit: toUnit })
     if (grams !== null && perUnit !== null && perUnit > 0) return { quantity: tidyQuantity(grams / perUnit, toUnit), unit: target }
     return { quantity: target === 'g' || target === 'ml' ? 100 : 1, unit: target }
   }
+  // Pieces within three times each other's mass are sizes of one thing; a serving can be several pieces.
+  const fromPiece = unitKind(from.unit) === 'other' && canonicalUnit(from.unit) !== 'serving' && target !== 'serving' ? gramsForHit(hit, { quantity: 1, unit: from.unit }) : null
+  if (fromPiece !== null && perUnit !== null && fromPiece > 0 && perUnit > 0 && Math.max(fromPiece, perUnit) <= 3 * Math.min(fromPiece, perUnit) && Number.isFinite(from.quantity) && from.quantity > 0) {
+    return { quantity: from.quantity, unit: toUnit }
+  }
+  if (grams !== null && perUnit !== null && perUnit > 0) return { quantity: tidyQuantity(grams / perUnit, toUnit), unit: toUnit }
   const first = defaultAmount(hit)
   if (canonicalUnit(first.unit) === target) return first
   for (const portion of hit.portions) {

@@ -332,6 +332,27 @@ describe('computeTargets: measured expenditure', () => {
     expect(t.limitedBy).toBe('floor')
     expect(t.dailyDeltaKcal).toBe(-300)
   })
+
+  it('does not let a measured burn under the floor take a plan to lose under it', () => {
+    // 60 kg, 160 cm, 30, mostly sitting: maintenance 1537 by the formula. Logs of 1,100 kcal at a flat weight measure about 1,160.
+    const p = profile({ sex: 'female', heightCm: 160, activity: 'sedentary', goal: 'lose', weeklyRateKg: 0.5 })
+    const t = computeTargets(p, 60, { now: NOW, measuredTdee: 1160 })
+    expect(t).toMatchObject({ kcal: 1200, tdee: 1160, tdeeSource: 'measured', limitedBy: 'floor', dailyDeltaKcal: 0, expectedWeeklyChangeKg: 0 })
+  })
+
+  it('goes under the floor on a measured burn only as far as the formula maintenance does', () => {
+    // 48 kg, 152 cm, 65, mostly sitting: BMR 944, maintenance 1133 by the formula, under the floor.
+    const p = profile({ sex: 'female', birthYear: 1961, heightCm: 152, activity: 'sedentary', goal: 'lose', weeklyRateKg: 0.25 })
+    expect(computeTargets(p, 48, { now: NOW }).kcal).toBe(1130)
+    const t = computeTargets(p, 48, { now: NOW, measuredTdee: 892 })
+    expect(t).toMatchObject({ kcal: 1130, tdee: 892, limitedBy: 'floor', dailyDeltaKcal: 0, expectedWeeklyChangeKg: 0 })
+  })
+
+  it('leaves maintenance and gain on the measured burn, as before', () => {
+    const p = profile({ sex: 'female', heightCm: 160, activity: 'sedentary' })
+    expect(computeTargets(p, 60, { now: NOW, measuredTdee: 1160 }).kcal).toBe(1160)
+    expect(computeTargets({ ...p, goal: 'gain', weeklyRateKg: 0.1 }, 60, { now: NOW, measuredTdee: 1160 }).kcal).toBe(1270)
+  })
 })
 
 describe('computeTargets: input hardening', () => {

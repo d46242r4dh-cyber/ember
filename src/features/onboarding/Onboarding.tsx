@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Camera, ChevronLeft, Dumbbell, Flame, Scale, Watch, type LucideIcon } from 'lucide-react'
-import { PROVIDER_INFO, testProvider, type ProviderTest } from '@/ai'
+import { PROVIDER_INFO, testProvider, useAiWait, type ProviderTest } from '@/ai'
 import { navigate, useRoute } from '@/app/router'
+import { AiWaitLines } from '@/features/food/flow/parts'
 import { todayISO } from '@/lib/dates'
 import { db } from '@/lib/db'
 import { seedDemoData } from '@/lib/demo'
@@ -10,7 +11,7 @@ import { saveWeight } from '@/lib/queries'
 import { saveProfile, updateAiProvider } from '@/lib/settings'
 import type { ActivityLevel, GoalType, Sex, UnitSystem } from '@/lib/types'
 import { defaultUnits, formatKcal, formatWeight } from '@/lib/units'
-import { Banner, Button, Card, IconButton, NumberField, Ring, Row, Rows, Segmented } from '@/ui'
+import { Banner, Button, Card, IconButton, NumberField, Ring, Row, Rows, Segmented, Spinner } from '@/ui'
 import { onboardingFixture, STEP_ORDER, type StepId } from './fixtures'
 import { Choices, ExternalButton, HeightField, KeyField, NumberedSteps, PaceChoices, PlanCard, WeightField } from './parts'
 import {
@@ -204,7 +205,7 @@ function PlanStep({ profile, preview, weightKg }: { profile: ProfileInput; previ
   )
 }
 
-function AiStep({ state, setState, checking }: { state: KeyState; setState: (next: KeyState) => void; checking: boolean }) {
+function AiStep({ state, setState, checking, wait }: { state: KeyState; setState: (next: KeyState) => void; checking: boolean; wait: { status: string; seconds: number } }) {
   const info = PROVIDER_INFO.gemini
   const current = state.check !== null && state.checkedValue === state.value.trim()
   return (
@@ -219,7 +220,15 @@ function AiStep({ state, setState, checking }: { state: KeyState; setState: (nex
         </div>
       </Card>
       <KeyField label="Your key" value={state.value} onChange={(value) => setState({ ...state, value })} hint={`${info.keyHint} It is stored only on this phone.`} />
-      {checking ? null : current && state.check ? (
+      {checking ? (
+        <div className="onboarding-check" role="status">
+          <Spinner label="Checking the key" />
+          <div className="grow">
+            <div className="onboarding-check__title">Checking the key</div>
+            <AiWaitLines status={wait.status} seconds={wait.seconds} />
+          </div>
+        </div>
+      ) : current && state.check ? (
         <Banner kind={state.check.ok ? 'good' : 'critical'} title={state.check.ok ? 'The key works' : 'The key did not pass the check'}>
           {state.check.message}
         </Banner>
@@ -274,6 +283,7 @@ export function Onboarding() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sampleError, setSampleError] = useState(false)
   const [keepKey, setKeepKey] = useState(Boolean(fixture?.key && fixture.check?.ok))
+  const wait = useAiWait()
   const checkRun = useRef(0)
   const body = useRef<HTMLElement>(null)
   const firstRender = useRef(true)
@@ -321,11 +331,14 @@ export function Onboarding() {
   const checkKey = async () => {
     const run = ++checkRun.current
     setChecking(true)
+    const waiting = wait.begin()
     let result: ProviderTest
     try {
-      result = await testProvider('gemini', { apiKey: typedKey, model: '' })
+      result = await testProvider('gemini', { apiKey: typedKey, model: '' }, { onProgress: waiting.onProgress })
     } catch {
       result = { ok: false, message: 'The check could not run. Make sure you are online, then try again.' }
+    } finally {
+      waiting.end()
     }
     // A check that was left behind (the key changed, or the step was skipped) no longer counts.
     if (!alive.current || run !== checkRun.current) return
@@ -336,6 +349,7 @@ export function Onboarding() {
   /** Leave the key step. Any check still running is abandoned. */
   const leaveKeyStep = (keep: boolean) => {
     checkRun.current += 1
+    wait.reset()
     setChecking(false)
     setKeepKey(keep)
     forward()
@@ -416,11 +430,13 @@ export function Onboarding() {
           setState={(next) => {
             // Typing a different key abandons a running check and any earlier decision to keep the key.
             checkRun.current += 1
+            wait.reset()
             setChecking(false)
             setKeepKey(false)
             setKey(next)
           }}
           checking={checking}
+          wait={wait}
         />
       )
       actions = (

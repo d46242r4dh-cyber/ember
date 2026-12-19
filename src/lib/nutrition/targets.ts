@@ -168,10 +168,13 @@ export function computeTargets(profile: Profile, weightInput: number, options: T
   let kcal = tdee + dailyDelta
   const floor = KCAL_FLOOR[profile.sex]
   // Only a planned deficit can be "limited by the floor": someone whose
-  // maintenance is already under it is simply given maintenance.
+  // maintenance is already under it is simply given maintenance. A measured
+  // burn under the floor is more often food that went unlogged than a body
+  // that small, so it may not take the plan lower than the formula's
+  // maintenance would; the plan then holds weight rather than claim a gain.
   if (kcal < floor && profile.goal === 'lose' && dailyDelta < 0) {
-    kcal = Math.min(floor, tdee)
-    dailyDelta = kcal - tdee
+    kcal = Math.min(floor, useMeasured ? Math.max(tdee, formulaTdee) : tdee)
+    dailyDelta = Math.min(0, kcal - tdee)
     weeklyKg = (dailyDelta * 7) / KCAL_PER_KG
     limitedBy = 'floor'
   }

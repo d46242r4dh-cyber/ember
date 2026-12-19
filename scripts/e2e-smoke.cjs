@@ -10,7 +10,7 @@
  * sample data". Calls to AI services are answered by canned replies, never sent.
  *
  *   --shots DIR   save a screenshot at each stage
- *   --only NAME   run one part: setup | sample | meal | band | offline
+ *   --only NAME   run one part: setup | sample | meal | describe | band | offline
  */
 const { chromium } = require('playwright')
 const path = require('node:path')
@@ -319,6 +319,137 @@ async function meal(browser) {
   await context.close()
 }
 
+/** Every model the app knows of, so one tap could ask more of them than it should. */
+const MANY_MODELS = JSON.stringify({
+  models: ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'].map((id) => ({
+    name: `models/${id}`,
+    supportedGenerationMethods: ['generateContent', 'countTokens'],
+  })),
+})
+const AI_HOSTS = /generativelanguage\.googleapis\.com|api\.groq\.com|openrouter\.ai/
+/** How long the busy service takes to say it is busy, and the most a described meal may take to say it gave up. */
+const BUSY_AFTER_MS = 8000
+const DESCRIBE_LIMIT_SEC = 45 + 5
+
+/**
+ * A described meal. A quick answer opens the editor; when every model answers
+ * "busy" after eight seconds, the wait names the model it is on, asks at most
+ * four, and ends in plain words within the time limit, and Settings lists the
+ * requests under Recent requests. Every request to an AI service is answered
+ * by the test.
+ */
+async function describe(browser) {
+  let phase = 'quick'
+  const calls = []
+  const routed = new Set()
+  const { context, page, problems } = await fresh(browser, async (route) => {
+    const request = route.request()
+    routed.add(request)
+    calls.push({ phase, url: request.url() })
+    if (/\/v1beta\/models(\?|$)/.test(request.url())) return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: MANY_MODELS })
+    if (!/:generateContent/.test(request.url())) return refuseAi(route)
+    if (phase === 'quick') return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: geminiReply(PLATE) })
+    await new Promise((resolve) => setTimeout(resolve, BUSY_AFTER_MS))
+    const busy = { error: { code: 503, message: 'The model is overloaded. Please try again later.', status: 'UNAVAILABLE' } }
+    // The app may have stopped waiting by now; then there is nobody left to answer.
+    return route.fulfill({ status: 503, headers: CORS, contentType: 'application/json', body: JSON.stringify(busy) }).catch(() => {})
+  })
+  const seenAi = []
+  context.on('request', (request) => {
+    if (AI_HOSTS.test(request.url()) && request.method() !== 'OPTIONS') seenAi.push(request)
+  })
+
+  await page.goto(BASE, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: 'Look around with sample data' }).click()
+  await page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
+  await go(page, '/settings/ai')
+  await page.getByRole('button', { name: 'Set up' }).first().click()
+  const keyField = page.getByLabel('API key').first()
+  await keyField.fill(TEST_KEY)
+  await keyField.blur()
+  check('describe: the key is saved on the device', await seen(page, /saved and has not been checked yet|Ready/i))
+
+  const describeMeal = async (words) => {
+    await go(page, '/today')
+    await page.getByRole('button', { name: 'Log', exact: true }).click()
+    await page.getByText('Describe a meal', { exact: true }).first().click()
+    await field(page, 'What did you eat?').fill(words)
+    await page.getByRole('button', { name: 'Estimate', exact: true }).click()
+  }
+
+  // (a) A quick answer opens the editor.
+  await describeMeal('3 scrambled eggs on 2 slices of sourdough with butter')
+  check('describe: a quick answer opens the editor', await seen(page, /Scrambled eggs[\s\S]*Sourdough toast[\s\S]*Butter/, 15000), (await bodyText(page)).slice(-200))
+  await checkFits(page, 'describe: editor')
+  await page.getByRole('button', { name: 'Save meal' }).click()
+  await page.waitForTimeout(600)
+
+  // (b) Every model is busy: Google answers 503 after eight seconds, every time.
+  phase = 'busy'
+  await describeMeal('a bowl of porridge with a banana and a spoon of honey')
+  const started = Date.now()
+  const statuses = new Set()
+  let ended = 0
+  let waitingShot = false
+  while (Date.now() - started < 70_000) {
+    const state = await page.evaluate(() => ({
+      busy: (document.querySelector('.sheet .food-busy') || {}).innerText || '',
+      banner: (document.querySelector('.sheet .banner') || {}).innerText || '',
+    }))
+    if (state.busy) statuses.add(state.busy.replace(/\s+/g, ' ').trim())
+    if (state.banner) {
+      ended = Date.now()
+      break
+    }
+    if (!waitingShot && Date.now() - started > 10_500) {
+      await shot(page, 'describe-waiting')
+      await checkFits(page, 'describe: waiting')
+      waitingShot = true
+    }
+    await page.waitForTimeout(250)
+  }
+  const tookSec = ended ? (ended - started) / 1000 : Infinity
+  const said = [...statuses]
+  check(`describe: busy models end in an error within ${DESCRIBE_LIMIT_SEC} s`, tookSec <= DESCRIBE_LIMIT_SEC, ended ? `${tookSec.toFixed(1)} s` : 'no error shown')
+  check('describe: the error says the models are busy, in plain words', await seen(page, /busy right now[\s\S]*Try again in a minute/, 2000), (await bodyText(page)).slice(-300))
+  const banner = page.locator('.sheet .banner')
+  check('describe: the error offers Try again and Open Settings', (await banner.getByRole('button', { name: 'Try again' }).count()) === 1 && (await banner.getByRole('button', { name: 'Open Settings' }).count()) === 1)
+  check('describe: while waiting, the status line named a model', said.some((line) => /gemini-[\w.-]+/.test(line)), said.join(' / '))
+  check('describe: after five seconds the wait shows the time so far', said.some((line) => /\d+ seconds so far/.test(line)), said.join(' / '))
+  const asked = calls.filter((call) => call.phase === 'busy' && /:generateContent/.test(call.url))
+  check('describe: one tap asks at most four models', asked.length >= 1 && asked.length <= 4, `${asked.length}: ${asked.map((call) => (/models\/([^:]+):/.exec(call.url) || [])[1]).join(', ')}`)
+  await checkFits(page, 'describe: error')
+  await shot(page, 'describe-busy-error')
+
+  // Settings, Photo estimates lists the requests just made.
+  await banner.getByRole('button', { name: 'Open Settings' }).click()
+  const leave = page.locator('.dialog').getByRole('button', { name: 'Open Settings' })
+  if (await leave.count()) await leave.click()
+  check('describe: Open Settings leads to Photo estimates', await seen(page, /Services are tried from the top down/), page.url())
+  const listed = page.locator('.settings-log__item')
+  await page.getByRole('heading', { name: 'Recent requests' }).scrollIntoViewIfNeeded()
+  const rows = await listed.allInnerTexts()
+  const busyRows = rows.filter((row) => /Busy/.test(row) && /gemini-/.test(row))
+  const models = asked.map((call) => (/models\/([^:]+):/.exec(call.url) || [])[1])
+  check(
+    'describe: Recent requests lists each busy request with its model',
+    busyRows.length === asked.length && models.every((model) => busyRows.some((row) => row.includes(model))),
+    rows.map((row) => row.replace(/\s+/g, ' ')).join(' / '),
+  )
+  const offered = []
+  for (const name of ['Copy log', 'Share log', 'Clear log']) if ((await page.getByRole('button', { name, exact: true }).count()) === 1) offered.push(name)
+  check('describe: Recent requests offers Copy log, Share log and Clear log', offered.length === 3, offered.join(', '))
+  await checkFits(page, 'describe: Recent requests')
+  await shot(page, 'describe-recent-requests')
+
+  // (c) Every request to an AI service was answered here; none went out.
+  await page.waitForTimeout(300)
+  const missed = seenAi.filter((request) => !routed.has(request))
+  check('describe: every request to an AI service was answered by the test', seenAi.length > 0 && missed.length === 0, missed.map((request) => request.url()).join(' , ') || `${seenAi.length} requests`)
+  check('describe: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
+  await context.close()
+}
+
 const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1'
 
 /** The band, played by the simulator built into the app, and what an iPhone without Bluetooth is told. */
@@ -346,8 +477,9 @@ async function band(browser) {
   await checkFits(page, 'band: synced')
   await shot(page, 'band-synced')
   await go(page, '/recover')
-  const recover = await bodyText(page)
-  check('band: Recover shows recovery, strain and sleep', /RECOVERY/i.test(recover) && /STRAIN/i.test(recover) && /SLEEP/i.test(recover))
+  // Recover reads the freshly downloaded history first, which can take a second after the route changes.
+  const recovered = await seen(page, /RECOVERY[\s\S]*STRAIN[\s\S]*SLEEP/i, 15000)
+  check('band: Recover shows recovery, strain and sleep', recovered, recovered ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 160))
   await checkFits(page, 'band: /recover')
   await shot(page, 'band-recover')
   check('band: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
@@ -394,7 +526,7 @@ async function offline(browser) {
 ;(async () => {
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy
   const browser = await chromium.launch(!LOCAL && proxy ? { proxy: { server: proxy } } : {})
-  const parts = { setup, sample, meal, band, offline }
+  const parts = { setup, sample, meal, describe, band, offline }
   for (const [name, run] of Object.entries(parts)) {
     if (ONLY && ONLY !== name) continue
     try {

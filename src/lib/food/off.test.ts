@@ -87,6 +87,32 @@ describe('mapOffProduct', () => {
     expect(mapOffProduct(KJ_ONLY)?.per100g?.sodiumMg).toBeUndefined()
   })
 
+  it('reads carbohydrate filed the US way, as carbohydrates-total, and prefers the plain field', () => {
+    // The US, Canadian, Hong Kong and Japanese tables of Open Food Facts record "Total Carbohydrate" as
+    // carbohydrates-total and leave carbohydrates empty (basmati rice from its USDA importer's test data).
+    const rice = {
+      code: '8906004982514',
+      product_name: 'Supreme Basmati Rice',
+      serving_size: '0.25 cup (45 g)',
+      serving_quantity: 45,
+      nutriments: { 'energy-kcal_100g': 356, 'energy-kcal_serving': 160, proteins_100g: 8.89, proteins_serving: 4, fat_100g: 0, fat_serving: 0, 'carbohydrates-total_100g': 80, 'carbohydrates-total_serving': 36, sugars_100g: 4.44, fiber_100g: 4.4 },
+    }
+    const hit = mapOffProduct(rice, { scanned: true })
+    expect(hit?.per100g).toMatchObject({ kcal: 356, carbsG: 80, sugarG: 4.44 })
+    expect(hit?.perServing).toMatchObject({ kcal: 160, carbsG: 36 })
+    const both = mapOffProduct({ ...rice, nutriments: { ...rice.nutriments, carbohydrates_100g: 75.6 } })
+    expect(both?.per100g?.carbsG).toBe(75.6)
+    // A real API v2 answer from the server's own tests (get-existing-product.json) maps as before.
+    const product = mapOffProduct({
+      code: '0200000000034',
+      product_name: 'Some product',
+      serving_size: '10 g',
+      serving_quantity: 10,
+      nutriments: { carbohydrates_100g: 10.5, carbohydrates_serving: 1.05, 'energy-kcal_100g': 140.5, 'energy-kj_100g': 400, energy_100g: 400, fat_100g: 8.5, fiber_100g: 2, proteins_100g: 4.5, salt_100g: 0.0502, 'saturated-fat_100g': 5.6, sodium_100g: 0.02008, sugars_100g: 12.5 },
+    })
+    expect(product?.per100g).toMatchObject({ kcal: 140.5, proteinG: 4.5, carbsG: 10.5, fatG: 8.5, fiberG: 2, satFatG: 5.6, sodiumMg: 20.08 })
+  })
+
   it('works out the serving from per-100 g values', () => {
     const hit = mapOffProduct(SALT_NO_SODIUM)
     expect(hit).toMatchObject({ servingGrams: 15, servingLabel: '15 g', portions: [] })

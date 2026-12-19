@@ -1,5 +1,5 @@
 import type { AiProviderId, AiProviderSettings } from '@/lib/types'
-import { fingerprint, requestJson, retrySecondsFromText, tryModels, type Failure, type HttpResult } from './http'
+import { LIST_REQUEST, MODEL_LIST_MS, checkKeyCharacters, exchange, fingerprint, isFailure, retrySecondsFromText, tryModels, type Failure, type HttpResult } from './http'
 import { extractJson, isRecord, list, num, str, strictSchema } from './json'
 import { AiError, type AdapterDeps, type AiAdapter, type AiReply, type AiRequest } from './types'
 
@@ -8,8 +8,6 @@ export type OpenAiProviderId = Exclude<AiProviderId, 'gemini'>
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
-/** How many models one request may try before giving up; every try uploads the photo again. */
-const MAX_MODELS = 6
 
 const BASE_URLS: Record<Exclude<OpenAiProviderId, 'custom'>, string> = {
   groq: 'https://api.groq.com/openai/v1',
@@ -103,14 +101,18 @@ function headers(config: AiProviderSettings): Record<string, string> {
 async function fetchModels(provider: OpenAiProviderId, config: AiProviderSettings, deps: AdapterDeps, signal: AbortSignal | undefined): Promise<ModelEntry[]> {
   const base = openAiBaseUrl(provider, config)
   if (!base) throw new AiError('no-key', 'The custom provider needs a base URL.', { provider })
-  const result = await requestJson(deps, provider, `${base}/models`, { method: 'GET', headers: headers(config) }, signal)
-  if (result.status < 200 || result.status >= 300) throw classifyOpenAiFailure(provider, result, deps.now(), false).error
-  const entries = parseModelList(provider, result.body)
-  await deps.memory.set(modelsCacheKey(provider, config), { at: deps.now(), entries }).catch(() => {})
-  return entries
+  const read = await exchange(deps, provider, LIST_REQUEST, `${base}/models`, { method: 'GET', headers: headers(config) }, signal, (result) =>
+    result.status >= 200 && result.status < 300 ? { entries: parseModelList(provider, result.body) } : classifyOpenAiFailure(provider, result, deps.now(), false),
+  )
+  if (isFailure(read)) throw read.error
+  void deps.memory.set(modelsCacheKey(provider, config), { at: deps.now(), entries: read.entries }).catch(() => {})
+  return read.entries
 }
 
-/** The provider's model list, cached for half a day. Null when it cannot be fetched for a reason that is not the key's fault. */
+/**
+ * The provider's model list, cached for half a day. Null when it cannot be
+ * fetched for a reason that is not the key's fault, or not within ten seconds.
+ */
 async function knownModels(provider: OpenAiProviderId, config: AiProviderSettings, deps: AdapterDeps, signal: AbortSignal | undefined): Promise<ModelEntry[] | null> {
   try {
     const cached = (await deps.memory.get(modelsCacheKey(provider, config))) as { at: number; entries: ModelEntry[] } | undefined
@@ -118,10 +120,11 @@ async function knownModels(provider: OpenAiProviderId, config: AiProviderSetting
   } catch {
     // No cache; fetch below.
   }
+  deps.run?.report({ step: 'models', provider })
   try {
-    return await fetchModels(provider, config, deps, signal)
+    return await fetchModels(provider, config, { ...deps, answerBy: deps.now() + MODEL_LIST_MS }, signal)
   } catch (error) {
-    if (error instanceof AiError && ['bad-key', 'aborted', 'network', 'no-key'].includes(error.kind)) throw error
+    if (error instanceof AiError && ['bad-key', 'aborted', 'network', 'no-key', 'timeout'].includes(error.kind)) throw error
     return null
   }
 }
@@ -297,7 +300,8 @@ export function classifyOpenAiFailure(provider: OpenAiProviderId, result: HttpRe
     return { error: fail('unavailable', info.message || 'The model rejected the request.'), nextVariant: true }
   }
   if (status >= 500 || status === 408) {
-    return { error: fail('unavailable', `${name} is having trouble with this model right now.`) }
+    // Overloaded or failing: the walk marks it busy for a few minutes and asks the next model.
+    return { error: new AiError('unavailable', `${name} is having trouble with this model right now.`, { provider, status, code: 'busy' }) }
   }
   return { error: fail('unavailable', info.message || `Unexpected answer (${status}).`) }
 }
@@ -344,6 +348,28 @@ function variantKey(provider: OpenAiProviderId, model: string): string {
   return `ai:variant:${provider}:${model}`
 }
 
+/** A whole answer (2xx) that could not be used: refused, cut off, empty or not JSON. */
+interface UnusableAnswer extends Failure {
+  unusable: true
+}
+
+/** Read one answer: a reply, a failure the provider reported, or a whole answer that could not be used. */
+function judge(provider: OpenAiProviderId, result: HttpResult, model: string, now: number, hasImages: boolean): AiReply | Failure | UnusableAnswer {
+  const ok = result.status >= 200 && result.status < 300
+  const body = result.body
+  if (ok && !(isRecord(body) && body.error !== undefined && body.error !== null && list(body.choices).length === 0)) {
+    try {
+      const parsed = parseOpenAiSuccess(provider, body)
+      return { json: parsed.json, provider, model: parsed.model || model }
+    } catch (error) {
+      return { error: error instanceof AiError ? error : new AiError('bad-response', 'Something went wrong reading the answer.', { provider }), unusable: true }
+    }
+  }
+  // Some services answer 200 with an error object inside; its code is the real status.
+  const inner = ok && isRecord(body) && isRecord(body.error) ? num(body.error.code, 502) : result.status
+  return classifyOpenAiFailure(provider, { ...result, status: inner >= 400 && inner < 600 ? inner : ok ? 502 : result.status }, now, hasImages)
+}
+
 /** One model, walking the request shapes from the one that last worked for it. */
 async function attempt(provider: OpenAiProviderId, config: AiProviderSettings, request: AiRequest, model: string, deps: AdapterDeps): Promise<AiReply | Failure> {
   const url = `${openAiBaseUrl(provider, config)}/chat/completions`
@@ -353,28 +379,23 @@ async function attempt(provider: OpenAiProviderId, config: AiProviderSettings, r
   let last: Failure | undefined
   while (index < OPENAI_VARIANTS.length) {
     const variant = OPENAI_VARIANTS[index] ?? 'prompt'
-    const result = await requestJson(deps, provider, url, { method: 'POST', headers: headers(config), body: buildOpenAiBody(provider, request, model, variant) }, request.signal)
-    const ok = result.status >= 200 && result.status < 300
-    const body = result.body
-    if (ok && !(isRecord(body) && body.error !== undefined && body.error !== null && list(body.choices).length === 0)) {
-      try {
-        const parsed = parseOpenAiSuccess(provider, body)
-        if (variant !== remembered) await deps.memory.set(variantKey(provider, model), variant).catch(() => {})
-        return { json: parsed.json, provider, model: parsed.model || model }
-      } catch (error) {
-        const aiError = error instanceof AiError ? error : new AiError('bad-response', 'Something went wrong reading the answer.', { provider })
-        last = { error: aiError }
-        // The schema was probably ignored: ask again with the schema spelled out in the prompt.
-        if (aiError instanceof UnparsedReply && index < FIRST_PROMPT_VARIANT) {
-          index = FIRST_PROMPT_VARIANT
-          continue
-        }
-        break
-      }
+    const outcome = await exchange(deps, provider, { model, variant }, url, { method: 'POST', headers: headers(config), body: buildOpenAiBody(provider, request, model, variant) }, request.signal, (result) =>
+      judge(provider, result, model, deps.now(), hasImages),
+    )
+    if (!isFailure(outcome)) {
+      if (variant !== remembered) void deps.memory.set(variantKey(provider, model), variant).catch(() => {})
+      return outcome
     }
-    // Some services answer 200 with an error object inside; its code is the real status.
-    const inner = ok && isRecord(body) && isRecord(body.error) ? num(body.error.code, 502) : result.status
-    last = classifyOpenAiFailure(provider, { ...result, status: inner >= 400 && inner < 600 ? inner : ok ? 502 : result.status }, deps.now(), hasImages)
+    if ('unusable' in outcome) {
+      last = { error: outcome.error }
+      // The schema was probably ignored: ask again with the schema spelled out in the prompt.
+      if (outcome.error instanceof UnparsedReply && index < FIRST_PROMPT_VARIANT) {
+        index = FIRST_PROMPT_VARIANT
+        continue
+      }
+      break
+    }
+    last = outcome
     if (last.promptVariant && index < FIRST_PROMPT_VARIANT) index = FIRST_PROMPT_VARIANT
     else if ((last.nextVariant || last.promptVariant) && index < OPENAI_VARIANTS.length - 1) index++
     else break
@@ -388,6 +409,7 @@ export function createOpenAiAdapter(provider: OpenAiProviderId): AiAdapter {
     id: provider,
 
     async listModels(config, deps) {
+      checkKeyCharacters(provider, config.apiKey)
       const entries = await fetchModels(provider, config, deps, undefined)
       if (provider !== 'custom') return orderOpenAiModels(provider, entries, '', true)
       // An unknown service: show everything, with the models that look able to read images first.
@@ -397,10 +419,11 @@ export function createOpenAiAdapter(provider: OpenAiProviderId): AiAdapter {
     async run(config, request, deps) {
       if (!openAiBaseUrl(provider, config)) throw new AiError('no-key', 'The custom provider needs a base URL.', { provider })
       if (provider === 'custom' && !config.model.trim()) throw new AiError('no-key', 'The custom provider needs a model name.', { provider })
+      checkKeyCharacters(provider, config.apiKey)
       const entries = provider === 'custom' ? null : await knownModels(provider, config, deps, request.signal)
       const ordered = orderOpenAiModels(provider, entries, config.model, request.images.length > 0)
       if (ordered.length === 0) throw new AiError('unavailable', `${NAMES[provider]} offers this key no model that can read images.`, { provider })
-      return tryModels(deps, provider, scopeOf(provider, config), ordered, request, (model) => attempt(provider, config, request, model, deps), MAX_MODELS)
+      return tryModels(deps, provider, scopeOf(provider, config), ordered, request, (model, modelDeps) => attempt(provider, config, request, model, modelDeps))
     },
   }
 }

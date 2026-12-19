@@ -263,7 +263,8 @@ describe('normalizeMeal', () => {
   it('7. trusts the macros when the stated energy disagrees by more than 20 percent and 30 kcal', () => {
     // 4 x 20 + 4 x 30 + 9 x 10 = 290.
     const pasta = normalizeMealItem({ name: 'Pasta', grams: 300, kcal: 900, protein_g: 20, carbs_g: 30, fat_g: 10, confidence: 0.9 }, 'ai-photo')
-    expect(pasta).toMatchObject({ nutrients: { kcal: 290 }, confidence: 0.5 })
+    // The calories shown are not the model's, so the item is marked for checking (below 0.5).
+    expect(pasta).toMatchObject({ nutrients: { kcal: 290 }, confidence: 0.4 })
     const low = normalizeMealItem({ name: 'Pasta', grams: 300, kcal: 120, protein_g: 20, carbs_g: 30, fat_g: 10 }, 'ai-photo')
     expect(low?.nutrients.kcal).toBe(290)
     // 4 x 2 + 4 x 30 = 128 against 100: more than 20 percent, but only 28 kcal, so the stated value stands.
@@ -284,6 +285,17 @@ describe('normalizeMeal', () => {
     expect(beer).toMatchObject({ nutrients: { kcal: 150, alcoholG: 13.1 }, confidence: 0.5 })
     // Food that merely has a drink in its name is reconciled the ordinary way.
     expect(normalizeMealItem({ name: 'Beer-battered fish', grams: 200, kcal: 700, protein_g: 25, carbs_g: 30, fat_g: 20 }, 'ai-photo')?.nutrients).toMatchObject({ kcal: 400 })
+  })
+
+  it.each([
+    ['Glass of Merlot', 150, 125, 0.1, 4],
+    ['Pinot grigio', 175, 140, 0.1, 3.5],
+    ['Pint of Guinness', 568, 210, 1.9, 18],
+    ['Pilsner', 330, 142, 1.5, 11],
+  ])('9b. knows %s for a drink, and keeps its stated energy', (name, grams, kcal, protein, carbs) => {
+    const drink = normalizeMealItem({ name, quantity: 1, unit: 'glass', grams, kcal, protein_g: protein, carbs_g: carbs, fat_g: 0, alcohol_g: 0, confidence: 0.8 }, 'ai-text')
+    expect(drink?.nutrients.kcal).toBe(kcal)
+    expect(drink?.nutrients.alcoholG).toBeGreaterThan(0)
   })
 
   it('10. forgets a mass that cannot hold the stated nutrients', () => {
@@ -412,6 +424,33 @@ describe('normalizeMeal after a correction', () => {
     expect(refined.items.map((item) => item.id).slice(0, 2)).toEqual([oldRice.id, 'second'])
     expect(refined.items[2]?.id).not.toBe(oldRice.id)
   })
+
+  it('returns numbers the person typed exactly as sent, even when they do not add up', () => {
+    // Calories typed by hand over an AI estimate, and lines typed in with only some macros: none of
+    // them agree with 4/4/9, and a line may have no energy at all. Sent back untouched, they stay.
+    const eggs: FoodItem = { id: 'eggs', name: 'Scrambled eggs', quantity: 3, unit: 'piece', grams: 150, nutrients: { kcal: 380, proteinG: 19, carbsG: 2, fatG: 23 }, per100g: { kcal: 253, proteinG: 12.7, carbsG: 1.3, fatG: 15.3 }, source: 'ai-photo' }
+    const typed = (id: string, name: string, nutrients: FoodItem['nutrients']): FoodItem => ({ id, name, quantity: 1, unit: 'serving', nutrients, source: 'manual' })
+    const flatWhite = typed('fw', 'Flat white', { kcal: 120, proteinG: 6, carbsG: 0, fatG: 0 })
+    const bar = typed('bar', 'Protein bar', { kcal: 190, proteinG: 21, carbsG: 21, fatG: 8 })
+    const wine = typed('wine', 'Glass of white', { kcal: 130, proteinG: 0, carbsG: 4, fatG: 0 })
+    const sauce = typed('sauce', 'Hot sauce', { kcal: 0, proteinG: 0, carbsG: 0, fatG: 0 })
+    const sent: MealEstimate = { ...previous, items: [eggs, oldRice, flatWhite, bar, wine, sauce] }
+    // The model does as told: everything back digit for digit, the rice removed.
+    const wire = mealToWire(sent) as { items: { name: string }[] }
+    const answer = { ...wire, items: wire.items.filter((item) => item.name !== oldRice.name) }
+    const refined = normalizeMeal(JSON.parse(JSON.stringify(answer)), 'ai-photo', meta, sent)
+    expect(refined.items).toEqual([eggs, flatWhite, bar, wine, sauce])
+  })
+
+  it('still checks an item the correction changed', () => {
+    const typed: FoodItem = { id: 'fw', name: 'Flat white', quantity: 1, unit: 'serving', nutrients: { kcal: 120, proteinG: 6, carbsG: 0, fatG: 0 }, source: 'manual' }
+    const sent: MealEstimate = { ...previous, items: [oldChicken, typed] }
+    // "It was a large one": the model doubles it, and its 240 kcal disagree with the macros it gave.
+    const answer = { is_food: true, items: [chicken, { name: 'Flat white', quantity: 1, unit: 'large', grams: 0, kcal: 240, protein_g: 12, carbs_g: 18, fat_g: 0, confidence: 0.8 }] }
+    const refined = normalizeMeal(answer, 'ai-photo', meta, sent)
+    expect(refined.items[0]).toEqual(oldChicken)
+    expect(refined.items[1]).toMatchObject({ id: 'fw', unit: 'large', nutrients: { kcal: 120 } })
+  })
 })
 
 describe('normalizeLabel', () => {
@@ -457,7 +496,8 @@ describe('normalizeLabel', () => {
 
   it('5. two columns that disagree lower the confidence, without changing what was read', () => {
     const label = normalizeLabel({ ...base, serving_grams: 30, has_per_100g: true, per_serving: { ...none, kcal: 150, protein_g: 2, carbs_g: 18, fat_g: 8 }, per_100g: { ...euHundred, kcal: 250 } }, meta)
-    expect(label).toMatchObject({ perServing: { kcal: 150 }, per100g: { kcal: 250 }, confidence: 0.5 })
+    // Below 0.5, so the label screen says it was hard to read.
+    expect(label).toMatchObject({ perServing: { kcal: 150 }, per100g: { kcal: 250 }, confidence: 0.4 })
   })
 
   it('6. nothing printed means not readable', () => {
@@ -481,13 +521,53 @@ describe('normalizeLabel', () => {
   it('9. kilojoules filed as kcal are converted back', () => {
     // Macros account for 4 x 7 + 4 x 60 + 9 x 25 = 493 kcal; 2100 is that in kJ. 2100 / 4.184 = 502.
     const withMacros = normalizeLabel({ ...base, serving_grams: -1, has_per_100g: true, per_100g: { ...none, kcal: 2100, protein_g: 7, carbs_g: 60, fat_g: 25 } }, meta)
-    expect(withMacros).toMatchObject({ readable: true, per100g: { kcal: 502 }, confidence: 0.6 })
+    // A number was changed, so the label screen asks for a check against the pack (below 0.5).
+    expect(withMacros).toMatchObject({ readable: true, per100g: { kcal: 502 }, confidence: 0.4 })
     // Without macros to compare, more than 900 kcal per 100 g is still impossible.
     const without = normalizeLabel({ ...base, serving_grams: -1, has_per_100g: true, per_100g: { ...none, kcal: 1500 } }, meta)
     expect(without.per100g?.kcal).toBe(359)
     // Per serving: 628 "kcal" in a 30 g serving is kJ too (150 kcal).
     const serving = normalizeLabel({ ...base, serving_grams: 30, per_serving: { ...none, kcal: 628, protein_g: 2, carbs_g: 18, fat_g: 8 } }, meta)
     expect(serving.perServing.kcal).toBe(150)
+  })
+
+  it('9b. keeps calories printed for fats, rounded the US way to the nearest 10', () => {
+    // 110 kcal for 12 g is 9.2 kcal per gram: more than pure fat, but only by the rounding.
+    for (const [grams, kcal] of [[12, 110], [13, 120], [14, 130]] as const) {
+      const fat = normalizeLabel({ ...base, name: 'Shortening', serving_label: `1 Tbsp (${grams}g)`, serving_grams: grams, per_serving: { ...none, kcal, protein_g: 0, carbs_g: 0, fat_g: grams } }, meta)
+      expect(fat.perServing.kcal, `${kcal} kcal in ${grams} g`).toBe(kcal)
+      expect(fat.confidence).toBe(0.9)
+    }
+  })
+
+  it('9c. keeps the calories of a drink, whose alcohol no panel lists', () => {
+    const drinks: [string, number, Record<string, number>][] = [
+      ['Light lager', 355, { kcal: 102, protein_g: 0.5, carbs_g: 5, fat_g: 0 }],
+      ['Dry cider', 500, { kcal: 215, protein_g: 0, carbs_g: 13, fat_g: 0 }],
+      ['Riesling', 125, { kcal: 105, protein_g: 0.1, carbs_g: 5.5, fat_g: 0 }],
+    ]
+    for (const [name, ml, values] of drinks) {
+      const label = normalizeLabel({ ...base, name, serving_label: `${ml} ml`, serving_grams: ml, per_serving: { ...none, ...values } }, meta)
+      expect(label.perServing.kcal, name).toBe(values.kcal)
+    }
+    // Kilojoules filed under kcal are still converted when the name only looks like a drink, or the gap is too much alcohol.
+    const notDrinks: [string, number, Record<string, number>, number][] = [
+      ['Natural yoghurt', 100, { kcal: 268, protein_g: 3.5, carbs_g: 4.7, fat_g: 3.5 }, 64],
+      ['Ginger ale', 100, { kcal: 142, protein_g: 0, carbs_g: 8.5, fat_g: 0 }, 34],
+      ['Alcohol-free lager', 330, { kcal: 276, protein_g: 1, carbs_g: 15.5, fat_g: 0 }, 66],
+      ['Fruit cocktail in juice', 100, { kcal: 210, protein_g: 0.4, carbs_g: 12, fat_g: 0 }, 50],
+      ['Wine gums', 30, { kcal: 420, protein_g: 1.5, carbs_g: 23, fat_g: 0.1 }, 100],
+    ]
+    for (const [name, grams, values, kcal] of notDrinks) {
+      const label = normalizeLabel({ ...base, name, serving_label: `${grams} g`, serving_grams: grams, per_serving: { ...none, ...values } }, meta)
+      expect(Math.round(label.perServing.kcal), name).toBe(kcal)
+      expect(label.confidence, name).toBeLessThan(0.5)
+    }
+    // Not recognisable as a drink: the figure is still taken for kJ, and the screen asks for a check.
+    const unnamed = normalizeLabel({ ...base, name: 'Premium Light', serving_label: '12 fl oz (355 ml)', serving_grams: 355, per_serving: { ...none, kcal: 110, protein_g: 0.9, carbs_g: 6.6, fat_g: 0 } }, meta)
+    expect(unnamed.confidence).toBeLessThan(0.5)
+    const twoColumns = normalizeLabel({ ...base, name: 'Premium Light', serving_label: '12 fl oz (355 ml)', serving_grams: 355, has_per_100g: true, per_serving: { ...none, kcal: 110, protein_g: 0.9, carbs_g: 6.6, fat_g: 0 }, per_100g: { ...none, kcal: 31, protein_g: 0.25, carbs_g: 1.9, fat_g: 0 } }, meta)
+    expect(twoColumns.confidence).toBeLessThan(0.5)
   })
 
   it('10. an energy value the food cannot physically hold is not trusted', () => {

@@ -336,6 +336,11 @@
 
 /* ------------------------------------------------------------ editor */
 
+/* The meal held still while a correction is on its way (see EditorBody). */
+.food-wait[inert] {
+  opacity: 0.5;
+}
+
 .food-when {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

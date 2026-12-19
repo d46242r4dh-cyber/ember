@@ -8,7 +8,7 @@ import { formatGrams, formatKcal, formatNumber } from '@/lib/units'
 import { Banner, Button, ListRow, NumberField, Row, Rows, SettingRow, Skeleton, Spinner, Stepper, TextAreaField, TextField } from '@/ui'
 import { BarcodeScanner } from '../BarcodeScanner'
 import { correctLabelServing, correctLabelValue, LABEL_SERVING_MAX_G, labelToItem, type LabelNutrient } from '../logic/amounts'
-import { AiErrorBanner, BusyPhoto, PhotoChoices, PhotoInputs, useAiTask, useShot, type AiTask, type ShotState } from './parts'
+import { AiErrorBanner, AiWaitLines, BusyPhoto, CancelButton, PhotoChoices, PhotoInputs, useAiTask, useShot, type AiTask, type ShotState } from './parts'
 
 // ================================================================ photo
 
@@ -37,7 +37,7 @@ export function usePhotoStart(onEstimate: (estimate: MealEstimate) => void): Pho
     if (!shot) return
     setNotFood(false)
     const said = note.trim()
-    const result = await run((signal) => estimateMealFromPhoto(shot.image.blob, { ...(said ? { note: said } : {}), signal }))
+    const result = await run((signal, onProgress) => estimateMealFromPhoto(shot.image.blob, { ...(said ? { note: said } : {}), signal, onProgress }))
     if (!result) return
     if (result.notFood || result.items.length === 0) setNotFood(true)
     else onEstimate(result)
@@ -92,7 +92,7 @@ export function PhotoBody({ ctl, onSettings }: { ctl: PhotoStart; onSettings: ()
     return (
       <div className="stack">
         {inputs}
-        <BusyPhoto url={shot.url} title="Estimating your meal" note="This usually takes a few seconds." />
+        <BusyPhoto url={shot.url} title="Estimating your meal" status={task.status} seconds={task.seconds} />
       </div>
     )
   }
@@ -137,13 +137,7 @@ export function PhotoBody({ ctl, onSettings }: { ctl: PhotoStart; onSettings: ()
 export function PhotoFooter({ ctl, onDescribe }: { ctl: PhotoStart; onDescribe: () => void }) {
   const { photo, task } = ctl
   if (!photo.shot) return null
-  if (task.working) {
-    return (
-      <Button size="lg" block onClick={task.cancel}>
-        Cancel
-      </Button>
-    )
-  }
+  if (task.working) return <CancelButton task={task} size="lg" block />
   if (ctl.notFood) {
     return (
       <div className="food-foot">
@@ -191,7 +185,7 @@ export function useDescribeStart(onEstimate: (estimate: MealEstimate) => void): 
     const said = text.trim()
     if (!said) return
     setNotFood(false)
-    const result = await run((signal) => estimateMealFromText(said, { signal }))
+    const result = await run((signal, onProgress) => estimateMealFromText(said, { signal, onProgress }))
     if (!result) return
     if (result.notFood || result.items.length === 0) setNotFood(true)
     else onEstimate(result)
@@ -218,9 +212,9 @@ export function DescribeBody({ ctl, onSettings }: { ctl: DescribeStart; onSettin
       {task.working ? (
         <div className="food-busy" role="status">
           <Spinner label="Estimating" />
-          <div>
+          <div className="grow">
             <div className="t-h3">Estimating your meal</div>
-            <div className="t-small t-muted">This usually takes a few seconds.</div>
+            <AiWaitLines status={task.status} seconds={task.seconds} />
           </div>
         </div>
       ) : null}
@@ -231,13 +225,7 @@ export function DescribeBody({ ctl, onSettings }: { ctl: DescribeStart; onSettin
 }
 
 export function DescribeFooter({ ctl }: { ctl: DescribeStart }) {
-  if (ctl.task.working) {
-    return (
-      <Button size="lg" block onClick={ctl.task.cancel}>
-        Cancel
-      </Button>
-    )
-  }
+  if (ctl.task.working) return <CancelButton task={ctl.task} size="lg" block />
   return (
     <Button variant="ember" size="lg" block disabled={ctl.text.trim() === ''} onClick={() => void ctl.estimate()}>
       Estimate
@@ -290,7 +278,7 @@ export function useLabelStart(): LabelStart {
       const blob = image ?? shot?.image.blob
       if (!blob) return
       setReading(null)
-      const result = await run((signal) => readNutritionLabel(blob, { signal }))
+      const result = await run((signal, onProgress) => readNutritionLabel(blob, { signal, onProgress }))
       if (result) setReading(result)
     },
     [shot, run, setReading],
@@ -350,7 +338,7 @@ export function LabelBody({ ctl, onSettings }: { ctl: LabelStart; onSettings: ()
     return (
       <div className="stack">
         {inputs}
-        <BusyPhoto url={shot.url} title="Reading the label" note="This usually takes a few seconds." />
+        <BusyPhoto url={shot.url} title="Reading the label" status={task.status} seconds={task.seconds} />
       </div>
     )
   }
@@ -428,13 +416,7 @@ export function LabelBody({ ctl, onSettings }: { ctl: LabelStart; onSettings: ()
 export function LabelFooter({ ctl, onAdd, onManual }: { ctl: LabelStart; onAdd: (item: FoodItem) => void; onManual: () => void }) {
   const { photo, task, reading } = ctl
   if (!photo.shot) return null
-  if (task.working) {
-    return (
-      <Button size="lg" block onClick={task.cancel}>
-        Cancel
-      </Button>
-    )
-  }
+  if (task.working) return <CancelButton task={task} size="lg" block />
   if (reading && reading.readable) {
     const item = ctl.item()
     return (

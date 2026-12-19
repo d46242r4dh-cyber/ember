@@ -1,6 +1,6 @@
 import { Scale, Target } from 'lucide-react'
 import { navigate } from '@/app/router'
-import type { Projection } from '@/lib/nutrition/projection'
+import { keptWeightKg, type Projection } from '@/lib/nutrition/projection'
 import type { Targets } from '@/lib/nutrition/targets'
 import { latestTrendKg, type TrendPoint } from '@/lib/nutrition/trend'
 import type { ISODate, Profile } from '@/lib/types'
@@ -29,13 +29,15 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
   const trendKg = latestTrendKg(trend)
   const currentKg = trendKg ?? profile.startWeightKg
   const maintain = profile.goal === 'maintain'
-  const goalKg = maintain ? profile.startWeightKg : profile.targetWeightKg
+  // A maintenance goal is measured from the weight being kept; "so far" on a goal to lose or gain, from the start.
+  const fromKg = maintain ? keptWeightKg(profile) : profile.startWeightKg
+  const goalKg = maintain ? fromKg : profile.targetWeightKg
   const status = statusWords(projection.status, profile.goal)
   const started = weighInDays > 0
   const outlook = goalOutlook({
     goal: profile.goal,
     projection,
-    startKg: profile.startWeightKg,
+    startKg: fromKg,
     plannedWeeklyKg: Math.abs(targets.expectedWeeklyChangeKg),
     units,
     today,
@@ -52,8 +54,8 @@ export function GoalCard({ profile, targets, projection, trend, weeklyRateKg, we
   // The plan's pace after the app's limits, signed like the measured one (negative means losing).
   const plannedKg = Math.abs(targets.expectedWeeklyChangeKg)
   const plannedSigned = (units === 'imperial' ? kgToLb(targets.expectedWeeklyChangeKg) : targets.expectedWeeklyChangeKg) || 0
-  // Change of the trend since the starting weight, in the person's unit.
-  const soFar = weightValue(currentKg, units) - weightValue(profile.startWeightKg, units)
+  // Change of the trend since the starting weight (for a maintenance goal: from the weight being kept), in the person's unit.
+  const soFar = weightValue(currentKg, units) - weightValue(fromKg, units)
 
   return (
     <Card>

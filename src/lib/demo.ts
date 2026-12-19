@@ -253,8 +253,38 @@ export interface DemoOptions {
   profileOnly?: boolean
 }
 
-/** Fill the database with the sample data set. Existing records with the same ids are replaced. */
+/** Thrown by seedDemoData, before anything is written, on a device that holds the person's own data. */
+export class OwnDataError extends Error {
+  constructor() {
+    super('This device holds data of its own. Sample data is only loaded where there is none, because the two could not be told apart again.')
+    this.name = 'OwnDataError'
+  }
+}
+
+/** Tables whose records have an id; every sample record's id starts with "demo-". */
+const ID_TABLES = ['meals', 'savedFoods', 'water', 'exercises', 'workouts', 'weights', 'photos', 'devices', 'sleeps'] as const
+
+/**
+ * Whether this device holds anything of the person's own: a record that is not
+ * from the sample data, or a profile with no sample record beside it (one made in setup).
+ */
+export async function hasOwnData(): Promise<boolean> {
+  let sample = false
+  for (const name of ID_TABLES) {
+    for (const key of await db.table(name).toCollection().primaryKeys()) {
+      if (!String(key).startsWith('demo-')) return true
+      sample = true
+    }
+  }
+  return !sample && (await db.profile.count()) > 0
+}
+
+/**
+ * Fill the database with the sample data set. Existing sample records are replaced.
+ * Rejects with OwnDataError, changing nothing, when the person's own data is here.
+ */
 export async function seedDemoData({ now = Date.now(), days = 42, profileOnly = false }: DemoOptions = {}): Promise<void> {
+  if (await hasOwnData()) throw new OwnDataError()
   const r = rng(20261218)
   const today = todayISO(now)
   const first = addDays(today, -(days - 1))

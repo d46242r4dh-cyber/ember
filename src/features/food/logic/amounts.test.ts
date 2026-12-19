@@ -49,6 +49,30 @@ const biscuits: FoodHit = {
   barcode: '5000000000000',
 }
 
+const egg: FoodHit = {
+  key: 'staple:2',
+  name: 'Egg, whole, raw',
+  source: 'staple',
+  per100g: { kcal: 143, proteinG: 12.56, carbsG: 0.72, fatG: 9.51 },
+  portions: [{ label: '1 large', grams: 50 }, { label: '1 extra large', grams: 56 }, { label: '1 jumbo', grams: 63 }, { label: '1 medium', grams: 44 }, { label: '1 small', grams: 38 }],
+}
+
+const bread: FoodHit = {
+  key: 'staple:3',
+  name: 'White bread',
+  source: 'staple',
+  per100g: { kcal: 266, proteinG: 8.85, carbsG: 49.42, fatG: 3.33 },
+  portions: [{ label: '1 slice', grams: 29 }, { label: '1 slice, thin', grams: 20 }],
+}
+
+const pizza: FoodHit = {
+  key: 'staple:4',
+  name: 'Cheese pizza',
+  source: 'staple',
+  per100g: { kcal: 266, proteinG: 11.4, carbsG: 33.3, fatG: 9.7 },
+  portions: [{ label: '1 slice', grams: 107 }, { label: '1 pizza', grams: 856 }],
+}
+
 const juice: FoodHit = { key: 'off:2', name: 'Orange juice', source: 'off', per100g: { kcal: 45, proteinG: 0.7, carbsG: 10, fatG: 0.1 }, portions: [], perMl: true }
 
 const savedOnly: FoodHit = { key: 'saved:1', name: 'Usual breakfast', source: 'saved', perServing: { kcal: 420, proteinG: 25, carbsG: 40, fatG: 16 }, servingLabel: '1 serving', portions: [] }
@@ -124,9 +148,33 @@ describe('switchUnit', () => {
     expect(switchUnit(rice, { quantity: 300, unit: 'g' }, 'cup')).toEqual({ quantity: 1.9, unit: 'cup' })
   })
 
-  it('starts a counted unit at its own count', () => {
-    expect(switchUnit(biscuits, { quantity: 40, unit: 'g' }, 'biscuits')).toEqual({ quantity: 2, unit: 'biscuits' })
-    expect(switchUnit(biscuits, { quantity: 40, unit: 'g' }, 'serving')).toEqual({ quantity: 1, unit: 'serving' })
+  it('keeps the mass when moving to a counted unit, so the food logged stays the same', () => {
+    expect(switchUnit(biscuits, { quantity: 40, unit: 'g' }, 'biscuits')).toEqual({ quantity: 3.2, unit: 'biscuits' })
+    expect(switchUnit(biscuits, { quantity: 40, unit: 'g' }, 'serving')).toEqual({ quantity: 1.6, unit: 'serving' })
+    expect(switchUnit(biscuits, { quantity: 4, unit: 'biscuits' }, 'serving')).toEqual({ quantity: 2, unit: 'serving' })
+    expect(switchUnit(biscuits, { quantity: 1, unit: 'serving' }, 'biscuits')).toEqual({ quantity: 2, unit: 'biscuits' })
+  })
+
+  it('gives back the count typed after a look at grams', () => {
+    const typed = { quantity: 2, unit: 'slice' }
+    const inGrams = switchUnit(bread, typed, 'g')
+    expect(inGrams).toEqual({ quantity: 58, unit: 'g' })
+    expect(switchUnit(bread, inGrams, 'slice')).toEqual(typed)
+    expect(switchUnit(bread, switchUnit(bread, typed, 'oz'), 'slice')).toEqual(typed)
+    expect(nutrientsForHit(bread, switchUnit(bread, inGrams, 'slice'))?.kcal).toBeCloseTo(nutrientsForHit(bread, typed)?.kcal ?? 0, 0)
+  })
+
+  it('keeps the count typed when another size of the same piece is picked', () => {
+    expect(switchUnit(egg, { quantity: 3, unit: 'large' }, 'medium')).toEqual({ quantity: 3, unit: 'medium' })
+    expect(switchUnit(egg, { quantity: 2, unit: 'jumbo' }, 'small')).toEqual({ quantity: 2, unit: 'small' })
+    expect(nutrientsForHit(egg, { quantity: 3, unit: 'medium' })?.kcal).toBeCloseTo(3 * 44 * 1.43, 0)
+    expect(switchUnit(bread, { quantity: 2, unit: 'slice' }, 'slice, thin')).toEqual({ quantity: 2, unit: 'slice, thin' })
+  })
+
+  it('converts by mass between pieces of very different size', () => {
+    // 2 slices are a quarter of the pizza, not 2 pizzas.
+    expect(switchUnit(pizza, { quantity: 2, unit: 'slice' }, 'pizza')).toEqual({ quantity: 0.25, unit: 'pizza' })
+    expect(switchUnit(pizza, { quantity: 1, unit: 'pizza' }, 'slice')).toEqual({ quantity: 8, unit: 'slice' })
   })
 
   it('falls back to a round number when the current amount has no mass', () => {

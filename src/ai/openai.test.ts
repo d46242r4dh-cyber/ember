@@ -300,10 +300,10 @@ describe('classifyOpenAiFailure', () => {
     expect(classify('groq', 400, { error: { message: 'invalid image data' } })).toMatchObject({ error: { kind: 'bad-response' } })
   })
 
-  it('5xx and timeouts upstream are unavailable', () => {
-    expect(classify('openrouter', 502, errors.orBadGateway).error).toMatchObject({ kind: 'unavailable', status: 502 })
-    expect(classify('groq', 503, undefined).error.kind).toBe('unavailable')
-    expect(classify('openrouter', 408, { error: { message: 'Timed out', code: 408 } }).error.kind).toBe('unavailable')
+  it('5xx and timeouts upstream are unavailable, and mean the model is busy', () => {
+    expect(classify('openrouter', 502, errors.orBadGateway).error).toMatchObject({ kind: 'unavailable', status: 502, code: 'busy' })
+    expect(classify('groq', 503, undefined).error).toMatchObject({ kind: 'unavailable', code: 'busy' })
+    expect(classify('openrouter', 408, { error: { message: 'Timed out', code: 408 } }).error).toMatchObject({ kind: 'unavailable', code: 'busy' })
     expect(classify('custom', 418, { message: "I'm a teapot" }).error).toMatchObject({ kind: 'unavailable', message: "I'm a teapot" })
   })
 })
@@ -441,6 +441,24 @@ describe('groqAdapter.run', () => {
 
     const all = respond(() => jsonResponse(500, { error: { message: 'Internal Server Error' } }))
     await expect(groqAdapter.run(groqConfig, testRequest(), testDeps(all.fetch))).rejects.toMatchObject({ kind: 'unavailable', status: 500 })
+  })
+
+  it('skips a model that answered 5xx for ten minutes', async () => {
+    const { fetch, calls } = respond((call) => (bodyOf(call).model === 'qwen/qwen3.8-27b' ? jsonResponse(503, { error: { message: 'Service Unavailable' } }) : ok({}, bodyOf(call).model)))
+    const deps = testDeps(fetch)
+    await groqAdapter.run(groqConfig, testRequest(), deps)
+    await groqAdapter.run(groqConfig, testRequest(), deps)
+    expect(posts(calls).filter((c) => bodyOf(c).model === 'qwen/qwen3.8-27b')).toHaveLength(1)
+    deps.clock.now += 10 * 60_000 + 1
+    await groqAdapter.run(groqConfig, testRequest(), deps)
+    expect(posts(calls).filter((c) => bodyOf(c).model === 'qwen/qwen3.8-27b')).toHaveLength(2)
+  })
+
+  it('turns down a key with characters no key has, without sending anything', async () => {
+    const { fetch, calls } = respond(() => ok({}))
+    await expect(groqAdapter.run({ apiKey: 'gsk_\u200btest', model: '' }, testRequest(), testDeps(fetch))).rejects.toMatchObject({ kind: 'bad-key', code: 'key-characters' })
+    await expect(openrouterAdapter.listModels({ apiKey: '\u201csk-or-v1-test\u201d', model: '' }, testDeps(fetch))).rejects.toMatchObject({ kind: 'bad-key', code: 'key-characters' })
+    expect(calls).toEqual([])
   })
 
   it('remembers that a model cannot read pictures, but still uses it for text', async () => {

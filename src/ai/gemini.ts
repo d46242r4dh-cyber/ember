@@ -1,5 +1,5 @@
 import type { AiProviderSettings } from '@/lib/types'
-import { fingerprint, msUntilPacificMidnight, requestJson, tryModels, type Failure, type HttpResult } from './http'
+import { LIST_REQUEST, MODEL_LIST_MS, checkKeyCharacters, exchange, fingerprint, isFailure, msUntilPacificMidnight, tryModels, type Failure, type HttpResult } from './http'
 import { extractJson, isRecord, list, num, str } from './json'
 import { AiError, type AdapterDeps, type AiAdapter, type AiReply, type AiRequest } from './types'
 
@@ -143,7 +143,7 @@ export function classifyGeminiFailure(result: HttpResult, now: number): Failure 
   }
   if (status === 400 && info.status === 'FAILED_PRECONDITION') {
     // "User location is not supported for the API use": the free tier is not offered there, for any model.
-    return { error: new AiError('unavailable', info.message || "Google's free plan is not available for this account or region.", { provider, status }), stop: true }
+    return { error: new AiError('unavailable', info.message || "Google's free plan is not available for this account or region.", { provider, status, code: 'region' }), stop: true }
   }
   if (status === 400) {
     return { error: new AiError('unavailable', info.message || 'The model rejected the request.', { provider, status }), nextVariant: true }
@@ -163,7 +163,8 @@ export function classifyGeminiFailure(result: HttpResult, now: number): Failure 
     return { error: new AiError('rate-limit', 'Too many requests in the last minute.', { provider, status, retryAfterSec }) }
   }
   if (status >= 500) {
-    return { error: new AiError('unavailable', 'Google is having trouble with this model right now.', { provider, status }) }
+    // Overloaded or failing: the walk marks it busy for a few minutes and asks the next model.
+    return { error: new AiError('unavailable', 'Google is having trouble with this model right now.', { provider, status, code: 'busy' }) }
   }
   return { error: new AiError('unavailable', info.message || `Unexpected answer (${status}).`, { provider, status }) }
 }
@@ -209,40 +210,59 @@ async function fetchModelIds(config: AiProviderSettings, deps: AdapterDeps, sign
   let pageToken = ''
   for (let page = 0; page < 5; page++) {
     const url = `${BASE}/models?pageSize=1000${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`
-    const result = await requestJson(deps, 'gemini', url, { method: 'GET', headers: headers(config) }, signal)
-    if (result.status !== 200) throw classifyGeminiFailure(result, deps.now()).error
-    const body = isRecord(result.body) ? result.body : {}
-    for (const model of list(body.models).filter(isRecord)) {
+    const read = await exchange(deps, 'gemini', LIST_REQUEST, url, { method: 'GET', headers: headers(config) }, signal, (result) =>
+      result.status === 200 ? { body: isRecord(result.body) ? result.body : {} } : classifyGeminiFailure(result, deps.now()),
+    )
+    if (isFailure(read)) throw read.error
+    for (const model of list(read.body.models).filter(isRecord)) {
       const methods = list(model.supportedGenerationMethods)
       if (methods.includes('generateContent')) ids.push(str(model.name).replace(/^models\//, ''))
     }
-    pageToken = str(body.nextPageToken)
+    pageToken = str(read.body.nextPageToken)
     if (!pageToken) break
   }
   return ids
 }
 
-/** The key's model list, cached for half a day. Null when it cannot be fetched for a reason that is not the key's fault. */
+function modelsCacheKey(config: AiProviderSettings): string {
+  return `ai:models:gemini:${fingerprint(config.apiKey.trim())}`
+}
+
+/**
+ * The key's model list, cached for half a day. Null when it cannot be fetched
+ * for a reason that is not the key's fault, or not within ten seconds: the
+ * built-in list is good enough to start with.
+ */
 async function availableModels(config: AiProviderSettings, deps: AdapterDeps, signal: AbortSignal | undefined): Promise<string[] | null> {
-  const cacheKey = `ai:models:gemini:${fingerprint(config.apiKey.trim())}`
+  const cacheKey = modelsCacheKey(config)
   try {
     const cached = (await deps.memory.get(cacheKey)) as { at: number; ids: string[] } | undefined
     if (cached && Array.isArray(cached.ids) && deps.now() - cached.at < DAY_MS / 2) return cached.ids
   } catch {
     // No cache; fetch below.
   }
+  deps.run?.report({ step: 'models', provider: 'gemini' })
   try {
-    const ids = await fetchModelIds(config, deps, signal)
-    await deps.memory.set(cacheKey, { at: deps.now(), ids }).catch(() => {})
+    const ids = await fetchModelIds(config, { ...deps, answerBy: deps.now() + MODEL_LIST_MS }, signal)
+    void deps.memory.set(cacheKey, { at: deps.now(), ids }).catch(() => {})
     return ids
   } catch (error) {
-    if (error instanceof AiError && ['bad-key', 'needs-verification', 'aborted', 'network'].includes(error.kind)) throw error
+    if (error instanceof AiError && ['bad-key', 'needs-verification', 'aborted', 'network', 'timeout'].includes(error.kind)) throw error
     return null
   }
 }
 
 function variantKey(model: string): string {
   return `ai:variant:gemini:${model}`
+}
+
+/** A 200 answer as a reply, or as the failure it turned out to be (refused, cut off, unreadable). */
+function readReply(body: unknown, model: string): AiReply | Failure {
+  try {
+    return { json: parseGeminiSuccess(body), provider: 'gemini', model }
+  } catch (error) {
+    return { error: error instanceof AiError ? error : new AiError('bad-response', 'Something went wrong reading the answer.', { provider: 'gemini' }) }
+  }
 }
 
 /** One model, walking the request shapes from the one that last worked for it. */
@@ -252,13 +272,14 @@ async function attempt(config: AiProviderSettings, request: AiRequest, model: st
   let last: Failure | undefined
   for (const variant of GEMINI_VARIANTS.slice(start)) {
     const url = `${BASE}/models/${encodeURIComponent(model)}:generateContent`
-    const result = await requestJson(deps, 'gemini', url, { method: 'POST', headers: headers(config), body: buildGeminiBody(request, variant) }, request.signal)
-    if (result.status === 200) {
-      const json = parseGeminiSuccess(result.body)
-      if (variant !== remembered) await deps.memory.set(variantKey(model), variant).catch(() => {})
-      return { json, provider: 'gemini', model }
+    const outcome = await exchange(deps, 'gemini', { model, variant }, url, { method: 'POST', headers: headers(config), body: buildGeminiBody(request, variant) }, request.signal, (result) =>
+      result.status === 200 ? readReply(result.body, model) : classifyGeminiFailure(result, deps.now()),
+    )
+    if (!isFailure(outcome)) {
+      if (variant !== remembered) void deps.memory.set(variantKey(model), variant).catch(() => {})
+      return outcome
     }
-    last = classifyGeminiFailure(result, deps.now())
+    last = outcome
     if (!last.nextVariant) break
   }
   return last ?? { error: new AiError('unavailable', 'No Gemini model answered.', { provider: 'gemini' }) }
@@ -268,15 +289,17 @@ export const geminiAdapter: AiAdapter = {
   id: 'gemini',
 
   async listModels(config, deps) {
+    checkKeyCharacters('gemini', config.apiKey)
     const ids = await fetchModelIds(config, deps, undefined)
-    await deps.memory.set(`ai:models:gemini:${fingerprint(config.apiKey.trim())}`, { at: deps.now(), ids }).catch(() => {})
+    void deps.memory.set(modelsCacheKey(config), { at: deps.now(), ids }).catch(() => {})
     return orderGeminiModels(ids, '', 'full')
   },
 
   async run(config, request, deps) {
+    checkKeyCharacters('gemini', config.apiKey)
     const available = await availableModels(config, deps, request.signal)
     const ordered = orderGeminiModels(available, config.model, request.weight)
     if (ordered.length === 0) throw new AiError('unavailable', 'This key has no Gemini model that can read images.', { provider: 'gemini' })
-    return tryModels(deps, 'gemini', fingerprint(config.apiKey.trim()), ordered, request, (model) => attempt(config, request, model, deps))
+    return tryModels(deps, 'gemini', fingerprint(config.apiKey.trim()), ordered, request, (model, modelDeps) => attempt(config, request, model, modelDeps))
   },
 }

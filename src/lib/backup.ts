@@ -382,7 +382,10 @@ function settingsForImport(fromFile: unknown, onDevice: unknown): Row {
  * - 'merge' adds what is missing; where both sides have a record, the one with
  *   the newer `updatedAt` (or the table's equivalent) is kept, and where a
  *   table has no timestamp the copy already here is kept. Settings on this
- *   device are left alone.
+ *   device are left alone. The exception is a profile set up here after the
+ *   backup was made (a new phone, or the Home Screen app beside a Safari tab,
+ *   where setup is the only way in): it only stands in for the person's own,
+ *   so the backup's profile and settings take its place, as with 'replace'.
  *
  * In both modes API keys stored on this device are never changed, and raw band
  * frames and caches, which a backup does not hold, are left as they are.
@@ -400,6 +403,9 @@ export async function importBackup(file: Blob, mode: ImportMode): Promise<Import
   const tables = BACKUP_TABLES.map((name) => db.table<Row>(name))
 
   await db.transaction('rw', tables, async () => {
+    // Read before the profile table is merged: a profile first saved after the backup was written is a stand-in.
+    const here = mode === 'merge' ? await db.profile.get('me') : undefined
+    const standIn = here !== undefined && backup.exportedAt > 0 && num(here.createdAt) > backup.exportedAt
     for (const name of BACKUP_TABLES) {
       const table = db.table<Row>(name)
       const key = PRIMARY_KEY[name]
@@ -408,7 +414,7 @@ export async function importBackup(file: Blob, mode: ImportMode): Promise<Import
 
       if (name === 'kv') {
         const localSettings = await db.kv.get(SETTINGS_KEY)
-        if (mode === 'merge' && localSettings) {
+        if (mode === 'merge' && localSettings && !(standIn && rows.some((row) => row.key === SETTINGS_KEY))) {
           // Settings have no timestamp: the ones on this device win.
           rows = rows.filter((row) => row.key !== SETTINGS_KEY)
           if (rows.length !== incoming.kv.length) counts.kept += 1
@@ -438,7 +444,7 @@ export async function importBackup(file: Blob, mode: ImportMode): Promise<Import
           if (current === undefined) {
             winners.push(row)
             counts.added += 1
-          } else if (fresh && fresh(row) > fresh(current)) {
+          } else if ((fresh && fresh(row) > fresh(current)) || (name === 'profile' && standIn)) {
             winners.push(row)
             counts.updated += 1
           } else {

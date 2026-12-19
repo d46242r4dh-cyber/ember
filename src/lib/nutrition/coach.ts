@@ -6,7 +6,7 @@ import { getSettings } from '../settings'
 import type { ISODate } from '../types'
 import { loadTdeeEstimate, type TdeeEstimate } from './adaptive'
 import { buildInsights, type Insight, type InsightInput } from './insights'
-import { projectGoal, type Projection } from './projection'
+import { keptWeightKg, projectGoal, type Projection } from './projection'
 import { loggingStreak, weighInStreak, type Streak } from './streaks'
 import type { Targets } from './targets'
 import { dailyWeights, latestTrendKg, weeklyRateKg, weightTrend, type TrendPoint } from './trend'
@@ -56,7 +56,8 @@ export async function loadCoach(now: number = Date.now(), limit = 3): Promise<Co
 
   const projection = projectGoal({
     goal: profile.goal,
-    startKg: profile.startWeightKg,
+    // For a maintenance goal the projection measures the distance from the weight being kept.
+    startKg: profile.goal === 'maintain' ? keptWeightKg(profile) : profile.startWeightKg,
     currentKg: latestTrendKg(trend) ?? state.weightKg,
     ...(profile.targetWeightKg !== undefined ? { targetKg: profile.targetWeightKg } : {}),
     // The pace the plan actually delivers, after the rate limits and the calorie floor.

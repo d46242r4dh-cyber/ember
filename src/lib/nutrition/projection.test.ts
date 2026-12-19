@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { addDays } from '../dates'
 import type { ISODate } from '../types'
-import { projectGoal, type GoalStatus, type ProjectionInput } from './projection'
+import { keptWeightKg, projectGoal, type GoalStatus, type ProjectionInput } from './projection'
 
 const TODAY: ISODate = '2026-03-01'
 
@@ -203,6 +203,13 @@ describe('projectGoal: maintenance', () => {
     expect(p.doneFraction).toBe(0)
     expect(p).toMatchObject({ plannedDate: null, projectedDate: null, weeksLeftPlanned: null, weeksLeftProjected: null })
     expect(projectGoal(maintain(80.3)).doneFraction).toBe(1)
+  })
+
+  it('keeps the weight stored with the goal, else the starting weight', () => {
+    expect(keptWeightKg({ startWeightKg: 86, targetWeightKg: 77.5 })).toBe(77.5)
+    expect(keptWeightKg({ startWeightKg: 86 })).toBe(86)
+    expect(keptWeightKg({ startWeightKg: 86, targetWeightKg: Number.NaN })).toBe(86)
+    expect(keptWeightKg({ startWeightKg: 86, targetWeightKg: 0 })).toBe(86)
   })
 })
 

@@ -407,7 +407,7 @@ export function MealFlow({ request, onClose }: { request: MealCaptureRequest; on
             onSettings={() => void openSettings()}
           />
         )
-        footer = <EditorFooter draft={draft} dispatch={dispatch} saving={saving} onSave={() => void save()} onDelete={editId ? () => void remove() : undefined} />
+        footer = <EditorFooter draft={draft} dispatch={dispatch} saving={saving} busy={refine.task.working} onSave={() => void save()} onDelete={editId ? () => void remove() : undefined} />
         break
     }
   }

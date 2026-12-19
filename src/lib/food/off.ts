@@ -185,7 +185,8 @@ function capped(value: number | undefined, max: number): number | undefined {
 function nutrientsFor(n: Dict, suffix: '100g' | 'serving', basisGrams: number | undefined): Nutrients | null {
   const maxG = basisGrams ?? 1000
   const proteinG = capped(num(n[`proteins_${suffix}`]), maxG)
-  const carbsG = capped(num(n[`carbohydrates_${suffix}`]), maxG)
+  // US, Canadian, Hong Kong and Japanese labels are filed as "carbohydrates-total" (fibre included), with "carbohydrates" left empty.
+  const carbsG = capped(num(n[`carbohydrates_${suffix}`]) ?? num(n[`carbohydrates-total_${suffix}`]), maxG)
   const fatG = capped(num(n[`fat_${suffix}`]), maxG)
   // Atwater general factors: 4 kcal/g protein and carbohydrate, 9 kcal/g fat.
   const fromMacros = 4 * (proteinG ?? 0) + 4 * (carbsG ?? 0) + 9 * (fatG ?? 0)

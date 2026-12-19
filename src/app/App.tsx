@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ComponentType } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react'
 import { Activity, Camera, Dumbbell, HeartPulse, House, Keyboard, LineChart, Plus, ScanBarcode, ScanLine, Scale, Search, Star, Utensils, type LucideIcon } from 'lucide-react'
 import { requestPersistentStorage } from '@/lib/db'
 import { useProfile, useSettings } from '@/lib/settings'
@@ -268,18 +268,46 @@ function Shell() {
 function PwaNotices() {
   const toast = useToast()
   const { updateReady, offlineReady } = usePwaStatus()
+  // Updating reloads the page, which would throw away a meal or anything else being logged in a sheet.
+  const { request } = useCapture()
+  const logging = useRef(false)
+  const [heldBack, setHeldBack] = useState(false)
+
+  useEffect(() => {
+    logging.current = request !== null
+  }, [request])
 
   useEffect(() => {
     startPwa()
   }, [])
 
-  useEffect(() => {
-    if (!updateReady) return
+  const offerUpdate = useCallback(() => {
     toast('A new version of Ember is ready', {
       duration: 45_000,
-      action: { label: 'Update', onClick: () => void applyUpdate() },
+      action: {
+        label: 'Update',
+        onClick: () => {
+          if (!logging.current) {
+            void applyUpdate()
+            return
+          }
+          setHeldBack(true)
+          toast('Finish or close what you are logging, then update')
+        },
+      },
     })
-  }, [updateReady, toast])
+  }, [toast])
+
+  useEffect(() => {
+    if (updateReady) offerUpdate()
+  }, [updateReady, offerUpdate])
+
+  // An update held back by a sheet is offered again once the sheet is closed.
+  useEffect(() => {
+    if (!heldBack || request !== null) return
+    setHeldBack(false)
+    offerUpdate()
+  }, [heldBack, request, offerUpdate])
 
   useEffect(() => {
     if (offlineReady) toast('Ember is stored on this device and works offline')
@@ -313,8 +341,8 @@ export function App() {
 
   return (
     <FeedbackProviders>
-      <PwaNotices />
       <CaptureProvider>
+        <PwaNotices />
         {dev ? (
           <DevScreen name={route.parts[1]} />
         ) : profile === undefined ? (

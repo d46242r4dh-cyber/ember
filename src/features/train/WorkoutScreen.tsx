@@ -6,7 +6,7 @@ import { formatClock, formatDay, formatDuration, formatTime, todayISO } from '@/
 import { useWorkouts } from '@/lib/queries'
 import { useProfile, useSettings } from '@/lib/settings'
 import { exercisesById, useExerciseCatalog } from '@/lib/training/exercises'
-import { lastPerformance, standardPlates, warmupSets, type LastPerformance, type NextSetSuggestion } from '@/lib/training/strength'
+import { isAssisted, lastPerformance, standardPlates, warmupSets, type LastPerformance, type NextSetSuggestion } from '@/lib/training/strength'
 import type { ExerciseDef, SetEntry, UnitSystem, Workout } from '@/lib/types'
 import { formatKcal, lbToKg } from '@/lib/units'
 import { Button, Card, EmptyState, IconButton, Screen, Skeleton, useConfirm, useToast } from '@/ui'
@@ -489,7 +489,8 @@ export function WorkoutScreen({ workoutId }: { workoutId: string }) {
           entry={sheetEntry}
           index={workout.exercises.indexOf(sheetEntry)}
           count={workout.exercises.length}
-          canWarmUp={modeOf(sheetEntry) === 'load' && !isBodyweight(sheetEntry.equipment) && sheetEntry.sets.some((s) => !s.warmup && s.weightKg > 0)}
+          // On an assisted machine a lighter ramp means less help, so every "warm-up" would be harder than the work set.
+          canWarmUp={modeOf(sheetEntry) === 'load' && !isBodyweight(sheetEntry.equipment) && !isAssisted(sheetEntry) && sheetEntry.sets.some((s) => !s.warmup && s.weightKg > 0)}
           onClose={() => setSheet(null)}
           onDetails={() => {
             setSheet(null)
