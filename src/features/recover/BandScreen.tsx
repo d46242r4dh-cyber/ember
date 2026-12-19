@@ -322,7 +322,7 @@ function SyncCard({ mode, state, sync }: { mode: string | null; state: BandState
           <p className="t-muted">Download what the band recorded since the last sync. Sleep, strain and recovery are worked out from it.</p>
         )}
         <Button variant="primary" block onClick={() => void actions.syncNow()}>
-          {summary && !sync.message.startsWith('Trial download') ? 'Sync again' : 'Sync history'}
+          {summary && sync.outcome !== 'dry-run' ? 'Sync again' : 'Sync history'}
         </Button>
         <div className="stack stack--tight">
           <Button block onClick={() => void actions.syncNow({ dryRun: true })}>

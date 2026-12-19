@@ -119,6 +119,8 @@ export interface SyncView {
   from: number | null
   to: number | null
   message: string
+  /** How the last download ended, in the band client's words (complete, caught-up, dry-run, cancelled, quiet, ...). */
+  outcome?: string | null
 }
 
 export interface SyncSummary {
@@ -134,25 +136,40 @@ const SYNC_TROUBLE = /dropped|damaged|could not save|went quiet|did not send|sto
  * where it helps, the band module's own sentence underneath. Null while a
  * download runs and before the first one.
  */
+/** For a caller that has only the sentence: the kind of ending it describes. */
+function outcomeOfSentence(message: string): string | null {
+  if (message.startsWith('Up to date')) return 'complete'
+  if (message.startsWith('Trial download')) return 'dry-run'
+  return SYNC_TROUBLE.test(message) ? 'quiet' : null
+}
+
 export function syncSummary(sync: SyncView): SyncSummary | null {
   if (sync.running || !sync.message) return null
   const records = isNum(sync.records) ? Math.max(0, Math.round(sync.records)) : 0
-  if (sync.message.startsWith('Up to date')) {
-    if (records > 0 && isNum(sync.from) && isNum(sync.to)) {
-      const range = formatRange(sync.from, sync.to)
-      return {
-        tone: 'good',
-        title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}. Sleep and recovery are updated.`,
-        detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.`,
+  const outcome = sync.outcome ?? outcomeOfSentence(sync.message)
+  const sentence = (prefix: RegExp) => sync.message.replace(prefix, '').replace(/^./, (c) => c.toUpperCase())
+  switch (outcome) {
+    case 'complete':
+    case 'caught-up': {
+      if (records > 0 && isNum(sync.from) && isNum(sync.to)) {
+        const range = formatRange(sync.from, sync.to)
+        return {
+          tone: 'good',
+          title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}. Sleep and recovery are updated.`,
+          detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.`,
+        }
       }
+      return { tone: 'info', title: 'Already up to date.', detail: sentence(/^Up to date:\s*/) }
     }
-    return { tone: 'info', title: 'Already up to date.', detail: sync.message.replace(/^Up to date:\s*/, '').replace(/^./, (c) => c.toUpperCase()) }
+    case 'dry-run':
+      return { tone: 'good', title: 'The trial download worked.', detail: sentence(/^Trial download:\s*/) }
+    case 'cancelled':
+    case 'refused':
+    case null:
+      return { tone: 'info', title: sync.message }
+    default:
+      return { tone: 'warn', title: 'The download did not finish.', detail: sync.message }
   }
-  if (sync.message.startsWith('Trial download')) {
-    return { tone: 'good', title: 'The trial download worked.', detail: sync.message.replace(/^Trial download:\s*/, '').replace(/^./, (c) => c.toUpperCase()) }
-  }
-  if (SYNC_TROUBLE.test(sync.message)) return { tone: 'warn', title: 'The download did not finish.', detail: sync.message }
-  return { tone: 'info', title: sync.message }
 }
 
 /** "1,240 records, Fri 14:00 to Sat 09:30" while a download runs. */

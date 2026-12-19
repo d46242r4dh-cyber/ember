@@ -132,6 +132,13 @@ describe('the band in words', () => {
     expect(trial?.title).toBe('The trial download worked.')
     expect(trial?.detail).toMatch(/^600 records received and saved\. Nothing was confirmed to the band/)
 
+    // The band client says how a download ended; the sentence is then only shown, never read.
+    expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'link-lost' })?.tone).toBe('warn')
+    expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'damaged' })?.title).toBe('The download did not finish.')
+    expect(syncSummary({ running: false, records: 40, from, to: from + 40_000, message: 'Reworded entirely.', outcome: 'cancelled' })).toEqual({ tone: 'info', title: 'Reworded entirely.' })
+    expect(syncSummary({ running: false, records: 266_400, from, to, message: 'Reworded entirely.', outcome: 'complete' })?.title).toBe('Downloaded 3 days, 2 hours. Sleep and recovery are updated.')
+    expect(syncSummary({ running: false, records: 12, from, to: from + 12_000, message: 'Reworded entirely.', outcome: 'dry-run' })?.title).toBe('The trial download worked.')
+
     expect(syncSummary({ running: true, records: 5, from, to, message: 'Asking the band for its history…' })).toBeNull()
     expect(syncSummary({ running: false, records: 0, from: null, to: null, message: '' })).toBeNull()
   })

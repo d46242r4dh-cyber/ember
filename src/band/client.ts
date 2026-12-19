@@ -84,6 +84,8 @@ export interface SyncProgress {
   remaining: SyncRemaining | null
   /** A plain sentence about where the download stands or how it ended. */
   message: string
+  /** How the last download ended; null while one runs and before the first. Screens branch on this, not on the sentence. */
+  outcome: SyncOutcome | null
 }
 
 export type SyncOutcome =
@@ -263,7 +265,7 @@ interface SyncSession {
   lastRecordUnix: number
 }
 
-const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '' }
+const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -1223,7 +1225,7 @@ export class BandClient {
     if (this.syncing) return this.syncing
     const refusal = this.syncRefusal()
     if (refusal) {
-      this.setProgress({ ...IDLE_PROGRESS, message: refusal })
+      this.setProgress({ ...IDLE_PROGRESS, message: refusal, outcome: 'refused' })
       return Promise.resolve({ outcome: 'refused', records: 0, batches: 0, bytes: 0, from: null, to: null, minutes: 0, days: [], message: refusal })
     }
     const run = this.runSync(options).finally(() => {
@@ -1560,7 +1562,7 @@ export class BandClient {
     const p = this.progress
     const message = session.failure?.message ?? this.outcomeMessage(outcome, p.records)
     this.note(`download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows`)
-    this.setProgress({ running: false, message, remaining: finished && outcome !== 'quiet' ? null : p.remaining })
+    this.setProgress({ running: false, message, outcome, remaining: finished && outcome !== 'quiet' ? null : p.remaining })
     if (epoch === this.epoch && this.currentState === 'syncing') this.setState(outcome === 'ack-failed' ? 'disconnected' : 'ready', outcome === 'ack-failed' ? message : null)
     return { outcome, records: p.records, batches: p.batches, bytes: p.bytes, from: this.progress.from, to: this.progress.to, minutes: totals.minutes, days: totals.days, message }
   }
