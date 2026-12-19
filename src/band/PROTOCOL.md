@@ -672,7 +672,9 @@ established [C]. How Ember uses it: 5.3.
 
 **An unacknowledged HISTORY_END is sent again** every 2.5 s, four times, each time as a new
 frame (new band-side counter and time) with the same token and count [A: owner log, three
-transfers]. What the band does next is in 5.4.
+transfers]. What the band does next is in 5.4. A token need not be new: at the live end of the
+history the next batch can end in the same page and carry the same token (5.5) [C: Ember's
+simulator; not yet seen on a real band].
 
 ### 4.3 Live heart rate (type 40)
 
@@ -963,7 +965,7 @@ Whenever Ember asks again, it first waits out the band-busy time (5.5).
 | Situation | Value | From |
 |---|---|---|
 | Idle watchdog during a transfer, re-armed by every frame of type 47, 48, 49, 50, 56 | 60 s, counted only once the HISTORY_START has arrived (20 s cut sessions short) | A: NOOP |
-| Band re-sends an unacknowledged HISTORY_END | every 2.5 s (2.47 to 2.52 s), four times, each a new frame with the same token and count; then it leaves the transfer 12.5 s after the first END. Ignore repeats of a token already handled in this transfer. A copy of an earlier transfer's END that arrives late, after the request but before this transfer's HISTORY_START, does not count: notifications on `data` arrive in order, so everything after the START is this transfer's, and the band serves an unacknowledged batch again with the same token | A: owner log, firmware 50.41.1.0, three transfers; B: OpenStrap/edge; C: Ember for the late copy |
+| Band re-sends an unacknowledged HISTORY_END | every 2.5 s (2.47 to 2.52 s), four times, each a new frame with the same token and count; then it leaves the transfer 12.5 s after the first END. Ignore repeats of a token already handled in this transfer, but never an END that closes a batch whose HISTORY_START came after it: the band repeats an END only until it starts the next batch, and at the live end of the history a short next batch can end in the same page (about 15 s of recording, 6.7) and so carry the same token. Taking that END for a repeat left the batch unconfirmed and the download waiting for the idle watchdog, round after round. A copy of an earlier transfer's END that arrives late, after the request but before this transfer's HISTORY_START, does not count: notifications on `data` arrive in order, so everything after the START is this transfer's, and the band serves an unacknowledged batch again with the same token | A: owner log, firmware 50.41.1.0, three transfers; B: OpenStrap/edge; C: Ember for the late copy and the same token |
 | **Band busy** after a transfer that left an END unacknowledged (dry run, damaged, saving failed, cancelled, caught up, link lost, handed to another page) | until the first unacknowledged END + 14 s; if no END arrived, the START + 15 s; if no START arrived, the request + 15 s. No request, keep-alive or other command before then, not even live heart rate off on Disconnect; kept across a reconnect, whose handshake waits for it before the hello and again before each later command. Shared with the other pages of the browser (6.1): a page writes the time when it asks, when a START or END arrives, after each acknowledgement and when a transfer ends without one, and clears it at HISTORY_COMPLETE; another page reads at most 15 s of it. A page that takes the band from a tab that was downloading counts it as busy for 15 s | C: Ember, with 1.5 to 2 s of margin over A: owner log (exit 12.50 to 12.52 s after the first END; START to END at most 0.51 s) |
 | Handshake still waiting for the band | after 30 s of waiting (twice the longest band-busy time) the handshake stops without a write and closes the link; the screen says the band is still busy with an earlier transfer and to tap Reconnect a minute later. While it waits, the screen shows the seconds left | C: Ember |
 | A stray history frame (a repeated END, an END without its START, a record or metadata outside a download) | busy until at least its arrival + 4 s (the band leaves 2.5 s after its last repeat) | C: Ember, from A: owner log |
@@ -979,6 +981,7 @@ Whenever Ember asks again, it first waits out the band-busy time (5.5).
 | Reply to an alarm command (66, 67, 69) | one write, never sent again; 10 s, then "unknown" (never "accepted") | C: Ember |
 | Test buzz (19) | PENDING first (interim); the final reply within 15 s, otherwise "sent, but the band didn't confirm the buzz" | A for PENDING [NOOP]; C for the figure |
 | Quiet before an alarm command | no history frame for 5 s, and the band-busy time over | C: Ember |
+| This device's storage during a download (saving a batch, reading the newest stored minute, storing the decoded readings, working out the health numbers, pruning) | 30 s each (time the page spent suspended not counted); then Ember waits for it no more in that download. A save that did not finish is never acknowledged: the download ends `save-failed`, says this device's storage stopped answering, and the band keeps the batch. Readings not stored in time are decoded from the raw frames the next time Ember opens, and the ending says so. Stop, a lost link, another tab taking the band and the page closing end the download at once; a save still under way gets 1 s more, and nothing is acknowledged after it | C: Ember |
 
 A command that comes back FAILURE or UNSUPPORTED is not retried with the same bytes.
 
@@ -986,7 +989,7 @@ All of Ember's values are in `DEFAULT_TIMINGS` (`client.ts`): `busyAfterEndMs` 1
 `busyAfterStartMs` 15 000, `busyAfterRequestMs` 15 000, `strayFrameBusyMs` 4000,
 `startWatchdogMs` 6000, `quietRetryMs` 1500, `maxRequests` 3, `lastRequestAfterMs` 15 000,
 `historyIdleMs` 60 000, `keepAliveMs` 60 000, `alarmReplyMs` 10 000, `buzzReplyMs` 15 000,
-`alarmQuietMs` 5000. The band-busy times run on the monotonic clock;
+`alarmQuietMs` 5000, `storageWaitMs` 30 000. The band-busy times run on the monotonic clock;
 the time shared with other pages is wall-clock milliseconds in localStorage
 (`ember-band:busy-until:<band id>`; never for the built-in simulator, which each page has its own of).
 `dump.test.ts` replays the owner log's timing with synthetic frames and the simulator's model
@@ -1249,7 +1252,8 @@ connection, and the first of each version, are logged with their readings.
   band check runs, the page reports band work (`src/app/work.ts`), and an app update waits with
   "Wait for the band to finish, then update". The report ends on every way out: finished,
   failed, cancelled, link lost, the band taken by another tab, and at once on pagehide
-  [C: Ember tests].
+  [C: Ember tests]. A download ends even when this device's storage stops answering (5.5), so a
+  page shown again from the back-forward cache reports nothing [C: Ember tests].
 
 ## 7. Where sources disagreed, and what this module does
 

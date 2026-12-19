@@ -13,6 +13,7 @@ import { BandLog } from './log'
 import { SimTransport } from './sim'
 import type { SimOptions } from './sim'
 import * as store from './store'
+import type { RecomputeFn } from './store'
 import type { NotifyHandler, SubscribeOptions, Transport, TransportRole } from './transport'
 
 const FAST: BandTimings = {
@@ -123,7 +124,7 @@ interface Rig {
 
 const open: BandClient[] = []
 
-function rig(simOptions: SimOptions = {}, options: { fakeIngest?: boolean; storage?: Partial<BandStorage>; clock?: () => number } = {}): Rig {
+function rig(simOptions: SimOptions = {}, options: { fakeIngest?: boolean; storage?: Partial<BandStorage>; clock?: () => number; timings?: Partial<BandTimings>; recompute?: RecomputeFn } = {}): Rig {
   const clock = options.clock ?? (() => T0)
   const sim = new SimTransport({ now: clock, historySeconds: HISTORY_SECONDS, liveIntervalMs: 15, batchDelayMs: 0, endRepeatMs: 40, ...simOptions })
   const spy = new SpyTransport(sim)
@@ -142,7 +143,7 @@ function rig(simOptions: SimOptions = {}, options: { fakeIngest?: boolean; stora
   const client = new BandClient({
     now: clock,
     log,
-    timings: FAST,
+    timings: { ...FAST, ...options.timings },
     storage,
     ingest: options.fakeIngest
       ? async (samples, src) => {
@@ -150,9 +151,11 @@ function rig(simOptions: SimOptions = {}, options: { fakeIngest?: boolean; stora
           return { minutes: 0, from: 0, to: 0, days: [] }
         }
       : ingestSamples,
-    recompute: async (days) => {
-      recomputed.push([...days])
-    },
+    recompute:
+      options.recompute ??
+      (async (days) => {
+        recomputed.push([...days])
+      }),
   })
   const states: BandState[] = []
   const progress: SyncProgress[] = []
@@ -530,6 +533,29 @@ describe('history download', () => {
     expect(r.client.state).toBe('ready')
   })
 
+  it('acknowledges a short last batch whose end carries the same token as the batch before it', async () => {
+    // At the live end of the history the band sends a short last batch; when it ends in the same
+    // flash page as the batch before it, its end has the same token. It is that batch's own end, not
+    // a repeat: the band repeats an end only until the next HISTORY_START (PROTOCOL.md 5.5).
+    // The simulator's pages are 14 s: start 7 s into one, and let 1 s pass once the first batch is acknowledged.
+    const t = (Math.floor(T0 / 14_000) * 14 + 7) * 1000
+    let spy: SpyTransport | undefined
+    const clock = () => t + (spy?.events.some((e) => e.startsWith('ack:')) ? 1000 : 0)
+    const r = rig({ historySeconds: 56, recordsPerBatch: 56 }, { clock })
+    spy = r.spy
+    await r.client.connect(r.spy)
+    const result = await r.client.syncNow()
+    expect(result.outcome).toBe('complete')
+    expect(result.records).toBe(57)
+    const acks = r.spy.events.filter((e) => e.startsWith('ack:'))
+    expect(acks).toHaveLength(2)
+    expect(acks[1]).toBe(acks[0])
+    // No wait for the idle watchdog, and no second request.
+    expect(notes(r.log)).not.toMatch(/repeat of the end of batch|ending this transfer/)
+    expect(r.sim.historyRequests).toHaveLength(1)
+    expect(r.sim.backlogSeconds).toBe(0)
+  })
+
   it('stops without acknowledging when a batch cannot be saved', async () => {
     const r = rig({}, { storage: { writeRawChunk: () => Promise.reject(new Error('QuotaExceededError')) } })
     await r.client.connect(r.spy)
@@ -583,6 +609,90 @@ describe('history download', () => {
     const text = notes(r.log)
     expect(text.match(/first history record of version 18 on this connection, \d+ bytes \(readings left out; the detailed log keeps them\)/g)).toHaveLength(1)
     expect(text.match(/first history record of version 24 on this connection/g)).toHaveLength(1)
+  })
+})
+
+describe("a download ends whatever this device's storage does", () => {
+  const never = <T,>(): Promise<T> => new Promise<T>(() => undefined)
+
+  /** writeRawChunk that works `n` times, then never finishes (IndexedDB that stopped answering). */
+  function savesThenHangs(n: number): { writeRawChunk: BandStorage['writeRawChunk']; calls: () => number } {
+    let calls = 0
+    const writeRawChunk: BandStorage['writeRawChunk'] = (...args) => {
+      calls += 1
+      return calls > n ? never() : store.writeRawChunk(...args)
+    }
+    return { writeRawChunk, calls: () => calls }
+  }
+
+  it('a save that never finishes: the download stops after storageWaitMs, says why, and acknowledges nothing after it', async () => {
+    const hang = savesThenHangs(1)
+    const r = rig({}, { storage: { writeRawChunk: hang.writeRawChunk }, timings: { storageWaitMs: 300 } })
+    await r.client.connect(r.spy)
+    const result = await r.client.syncNow()
+    expect(result.outcome).toBe('save-failed')
+    expect(result.message).toMatch(/storage stopped answering/)
+    expect(result.message).toMatch(/band still holds it/)
+    expect(r.spy.events.filter((e) => e.startsWith('ack:'))).toHaveLength(1)
+    expect(r.sim.backlogSeconds).toBe(HISTORY_SECONDS - 56)
+    expect(r.client.sync.running).toBe(false)
+    expect(r.client.state).toBe('ready')
+  })
+
+  for (const [exit, outcome] of [
+    ['Stop is tapped', 'cancelled'],
+    ['the link drops', 'link-lost'],
+    ['another tab takes the band', 'handed-over'],
+  ] as const) {
+    it(`a save that never finishes, then ${exit}: the download ends at once (${outcome}) and acknowledges nothing more`, async () => {
+      const hang = savesThenHangs(1)
+      const r = rig({}, { storage: { writeRawChunk: hang.writeRawChunk }, timings: { storageWaitMs: 5000 } })
+      await r.client.connect(r.spy)
+      const download = r.client.syncNow()
+      await until(() => hang.calls() >= 2)
+      const started = Date.now()
+      if (exit === 'Stop is tapped') await r.client.cancelSync()
+      else if (exit === 'the link drops') r.sim.dropLink()
+      else r.client.release('handed-over')
+      const result = await download
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(result.outcome).toBe(outcome)
+      expect(r.client.sync.running).toBe(false)
+      expect(r.spy.events.filter((e) => e.startsWith('ack:'))).toHaveLength(1)
+    })
+  }
+
+  it('reading the newest stored minute never answers: the download goes on after storageWaitMs, and Stop before then ends it at once', async () => {
+    const r = rig({}, { storage: { loadHistoryTail: () => never() }, timings: { storageWaitMs: 300 } })
+    await r.client.connect(r.spy)
+    const result = await r.client.syncNow()
+    expect(result.outcome).toBe('complete')
+    expect(r.sim.backlogSeconds).toBe(0)
+    expect(result.message).toMatch(/^Downloaded .* This device took too long to store part of it, so some readings may appear only after Ember is opened again\.$/)
+    await r.client.disconnect()
+
+    const s = rig({}, { storage: { loadHistoryTail: () => never() }, timings: { storageWaitMs: 5000 } })
+    await s.client.connect(s.spy)
+    const download = s.client.syncNow()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const started = Date.now()
+    await s.client.cancelSync()
+    expect((await download).outcome).toBe('cancelled')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(s.sim.historyRequests).toHaveLength(0)
+  })
+
+  it('working out the health numbers never answers: the download ends after storageWaitMs and says so', async () => {
+    let hang = true
+    const r = rig({}, { recompute: async () => (hang ? never() : undefined), timings: { storageWaitMs: 300 } })
+    await r.client.connect(r.spy)
+    const result = await r.client.syncNow()
+    // Disconnecting stores the live readings and works the numbers out again: not part of this test.
+    hang = false
+    expect(result.outcome).toBe('complete')
+    expect(result.message).toMatch(/^Downloaded .* This device took too long to store part of it/)
+    expect(r.client.sync.running).toBe(false)
+    expect(notes(r.log)).toMatch(/working out the health numbers: this device's storage did not answer within 0 s/)
   })
 })
 

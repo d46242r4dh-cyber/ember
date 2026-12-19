@@ -450,11 +450,17 @@ export interface BandTimings {
   alarmQuietMs?: number
   /** The band check waits this long after the handshake for live heart rate to arrive. Default 15 s (CHECK_LIVE_MS). */
   checkLiveMs?: number
+  /**
+   * Longest wait for this device's storage during a download (a save, reading the newest stored
+   * minute, the decoded samples, the recompute, pruning); then Ember waits for it no more. Default 30 s.
+   */
+  storageWaitMs?: number
 }
 
 const DEFAULT_ALARM_REPLY_MS = 10_000
 const DEFAULT_BUZZ_REPLY_MS = 15_000
 const DEFAULT_ALARM_QUIET_MS = 5000
+const DEFAULT_STORAGE_WAIT_MS = 30_000
 
 export const DEFAULT_TIMINGS: BandTimings = {
   replyMs: 5000,
@@ -477,6 +483,7 @@ export const DEFAULT_TIMINGS: BandTimings = {
   alarmReplyMs: DEFAULT_ALARM_REPLY_MS,
   buzzReplyMs: DEFAULT_BUZZ_REPLY_MS,
   alarmQuietMs: DEFAULT_ALARM_QUIET_MS,
+  storageWaitMs: DEFAULT_STORAGE_WAIT_MS,
 }
 
 /** The storage functions the client uses; replaceable in tests. */
@@ -512,6 +519,13 @@ export const CLOCK_TOLERANCE_SECONDS = 5
 export const LIVE_SERIES_MS = 5 * 60_000
 /** Raw frames stored as 'probe' per connection are capped at this many bytes. */
 const PROBE_CAP_BYTES = 2_000_000
+/** A save this device's storage did not finish within storageWaitMs: nothing after it was confirmed to the band. */
+const STORAGE_STOPPED =
+  "This device's storage stopped answering while Ember saved what the band sent, so the download stopped before the band was told to let go of it. Nothing is lost: the band still holds it. Close Ember, open it again and sync."
+/** After Stop, a lost link, another tab taking the band or the page closing, a save still under way has this long to finish before the download ends without it. */
+const STOP_SAVE_GRACE_MS = 1000
+/** Added to how a download ended when storing its readings, or working out the health numbers, took longer than storageWaitMs. */
+const STORAGE_SLOW = ' This device took too long to store part of it, so some readings may appear only after Ember is opened again.'
 const MAX_ROUNDS = 2000
 const TRY_AGAIN =
   'Quit the official WHOOP app completely (it holds the band even in the background), hold the band close to this device, switch Bluetooth off and on, and connect again. If the band has been lying unused, put it on its charger for a minute first.'
@@ -645,6 +659,10 @@ interface SyncSession {
   pageHidden: boolean
   /** The browser refused to keep the screen on during this download (noteWakeLock). */
   wakeLockRefused: boolean
+  /** Called when the download is stopped from outside (Stop, link lost, another tab took the band, page closing): runSync then waits for a save still under way only STOP_SAVE_GRACE_MS more. */
+  stop: () => void
+  /** This device's storage did not answer within storageWaitMs during this download. */
+  storageLate: boolean
 }
 
 const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null, wait: null, waitedMs: 0, requests: 0, nightReady: false, automatic: false }
@@ -1453,6 +1471,7 @@ export class BandClient {
       session.failure ??= why === 'handed-over'
         ? { outcome: 'handed-over', message: 'Another Ember tab took over the band, so this download stopped. Everything received so far is saved; the band keeps the rest for the next download.' }
         : { outcome: 'link-lost', message: 'The page was closed during the download. Everything received so far is saved, and the next sync continues where the band left off.' }
+      session.stop()
       this.finishRound(session, session.failure.outcome)
     }
     if (!busy) return
@@ -1486,7 +1505,10 @@ export class BandClient {
     if (state === 'connecting' || state === 'handshaking') this.failure = { code: 'disconnected', stage: state === 'connecting' ? 'link' : 'handshake', message: lost }
     if (closeLink && transport) void transport.disconnect().catch(() => undefined)
     const session = this.session
-    if (session) this.finishRound(session, 'link-lost')
+    if (session) {
+      session.stop()
+      this.finishRound(session, 'link-lost')
+    }
     this.emit('linkLost', { working: state === 'ready' || state === 'syncing', syncing: wasSyncing })
     void this.endSession().then(() => {
       // A connection started meanwhile (a quiet reconnect) is not this one's to end.
@@ -2726,6 +2748,8 @@ export class BandClient {
     const session = this.session
     if (!session || session.cancelled) return
     session.cancelled = true
+    // A save still under way is not waited for, and nothing more is acknowledged (runSync).
+    session.stop()
     // While the download is still waiting to ask for the first time in this round there is nothing to stop.
     if (session.phase !== 'waiting' || session.requests > 0) await this.abortTransfer('the download was cancelled')
     this.finishRound(session, 'cancelled')
@@ -2820,18 +2844,46 @@ export class BandClient {
     this.note(`keeping ${batch.frames.length} frames without acknowledging: ${why}`)
     session.saveChain = session.saveChain.then(async () => {
       const id = await this.saveBatch(session, batch)
-      if (id !== null) this.queueIngest(session, batch, id)
+      if (id !== null && this.session === session) this.queueIngest(session, batch, id)
     })
   }
 
-  /** Writes a batch to rawChunks. Resolves with the chunk id once the write has completed, or null when it failed. */
+  /**
+   * Waits for one step of this device's storage during a download, at most storageWaitMs (time the
+   * page spent suspended is not counted): IndexedDB can stop answering, and a download must end.
+   * Resolves { late: true } when the step took longer (it may still finish on its own); passes a
+   * rejection on.
+   */
+  private storageStep<T>(session: SyncSession, step: Promise<T>, what: string): Promise<{ late: false; value: T } | { late: true }> {
+    const ms = this.deps.timings.storageWaitMs ?? DEFAULT_STORAGE_WAIT_MS
+    let timer: PatientTimer | undefined
+    const late = new Promise<{ late: true }>((resolve) => {
+      timer = patientTimeout(
+        () => {
+          session.storageLate = true
+          this.note(`${what}: this device's storage did not answer within ${Math.round(ms / 1000)} s; Ember stopped waiting for it`)
+          resolve({ late: true })
+        },
+        ms,
+        this.deps.now,
+      )
+    })
+    return Promise.race([step.then((value) => ({ late: false as const, value })), late]).finally(() => timer?.cancel())
+  }
+
+  /** Writes a batch to rawChunks. Resolves with the chunk id once the write has completed, or null when it failed or did not finish in time. */
   private async saveBatch(session: SyncSession, batch: Batch): Promise<number | null> {
     const id = (this.transport ?? this.lastTransport)?.id
     if (!id || session.failure?.outcome === 'save-failed') return null
     try {
-      const chunkId = await this.deps.storage.writeRawChunk(id, 'history', batch.frames.map((frame) => frame.bytes), this.deps.now())
-      if (this.clockOffset !== 0) await this.deps.storage.noteClockOffset(id, chunkId, this.clockOffset)
-      return chunkId
+      const saved = await this.storageStep(session, this.deps.storage.writeRawChunk(id, 'history', batch.frames.map((frame) => frame.bytes), this.deps.now()), 'saving a batch')
+      const noted = saved.late || this.clockOffset === 0 ? saved : await this.storageStep(session, this.deps.storage.noteClockOffset(id, saved.value, this.clockOffset), "noting the band clock's offset")
+      if (saved.late || noted.late) {
+        // Not known to be stored: never acknowledged. The band keeps the batch.
+        session.failure ??= { outcome: 'save-failed', message: STORAGE_STOPPED }
+        return null
+      }
+      return saved.value
     } catch (error) {
       this.note(`saving a batch failed: ${detailOf(error)}`)
       session.failure = {
@@ -2844,8 +2896,11 @@ export class BandClient {
 
   private onBatchEnd(session: SyncSession, end: HistoryEndMeta, frame: Frame): void {
     const token = bytesToHex(end.token)
-    if (session.handled.has(token) || session.strays.has(token)) {
-      // The band sends an unanswered end again about every 2.5 s (PROTOCOL.md 5.5).
+    // The band sends an unanswered end again about every 2.5 s, and only until the next HISTORY_START
+    // (PROTOCOL.md 5.5): an end that closes a batch started in this transfer is that batch's own end,
+    // even with the token of the batch before it (two batches at the live end of the history can end
+    // in the same flash page).
+    if (!session.batch?.started && (session.handled.has(token) || session.strays.has(token))) {
       this.strayFrame()
       this.note(`repeat of the end of batch ${token}; already being handled`, TRAFFIC)
       return
@@ -2896,6 +2951,8 @@ export class BandClient {
     session.saveChain = session.saveChain.then(async () => {
       // 1. Save. Nothing below runs until the write has completed.
       const chunkId = await this.saveBatch(session, batch)
+      // The download ended while the save waited (Stop, link lost, another tab, page closing): nothing more is done with this batch.
+      if (this.session !== session) return
       if (chunkId === null) {
         await this.abortTransfer('saving failed')
         this.finishRound(session, 'save-failed')
@@ -2976,6 +3033,8 @@ export class BandClient {
 
   private queueIngest(session: SyncSession, batch: Batch, chunkId: number): void {
     session.ingestChain = session.ingestChain.then(async () => {
+      // The download ended without waiting for this (its storage stopped answering): it no longer counts.
+      if (this.session !== session) return
       const decoded = decodeHistoryFrames(batch.frames, this.parseOptions())
       let fresh = 0
       for (const key of decoded.keys) {
@@ -3130,6 +3189,12 @@ export class BandClient {
     const t = this.deps.timings
     const epoch = this.epoch
     const startedAt = this.deps.now()
+    let stop: () => void = () => undefined
+    const stopped = new Promise<void>((resolve) => {
+      stop = resolve
+    })
+    // Stop, a lost link, another tab or the page closing: a save still under way is waited for only this much longer.
+    const saveGrace = stopped.then(() => sleep(STOP_SAVE_GRACE_MS))
     const session: SyncSession = {
       epoch,
       dryRun: options.dryRun === true,
@@ -3168,6 +3233,8 @@ export class BandClient {
       automatic: options.automatic === true,
       pageHidden: !this.pageVisible,
       wakeLockRefused: false,
+      stop,
+      storageLate: false,
     }
     this.session = session
     this.progress = { ...IDLE_PROGRESS, running: true, message: 'Asking the band for its history…', automatic: session.automatic }
@@ -3177,16 +3244,18 @@ export class BandClient {
     let outcome: SyncOutcome = 'link-lost'
     try {
       // The newest stored minute is completed, not overwritten, by what arrives now.
-      session.batcher.seed(await this.deps.storage.loadHistoryTail(transport.id, this.parseOptions()).catch(() => []))
+      const newest = this.deps.storage.loadHistoryTail(transport.id, this.parseOptions()).catch(() => [])
+      const tail = await this.storageStep(session, Promise.race([newest, stopped.then(() => [])]), 'reading the newest stored minute')
+      session.batcher.seed(tail.late ? [] : tail.value)
       const wait = t.preHistoryMs - (startedAt - this.handshakeDoneAt)
       if (wait > 0) await sleep(wait)
       for (let round = 0; round < MAX_ROUNDS; round++) {
         if (epoch !== this.epoch || session.cancelled) {
-          outcome = session.cancelled ? 'cancelled' : 'link-lost'
+          outcome = session.failure?.outcome ?? (session.cancelled ? 'cancelled' : 'link-lost')
           break
         }
         outcome = await this.runRound(session, wire)
-        await session.saveChain
+        await Promise.race([session.saveChain, saveGrace])
         if (session.failure) {
           outcome = session.failure.outcome
           break
@@ -3215,22 +3284,30 @@ export class BandClient {
       outcome = session.failure.outcome
     }
 
-    await session.saveChain.catch(() => undefined)
-    await session.ingestChain.catch((error: unknown) => this.note(`decoding stopped: ${detailOf(error)}`))
+    await Promise.race([session.saveChain.catch(() => undefined), saveGrace])
+    await this.storageStep(
+      session,
+      session.ingestChain.catch((error: unknown) => this.note(`decoding stopped: ${detailOf(error)}`)),
+      'storing the decoded history',
+    )
     this.session = null
-    try {
-      await session.batcher.flush(true)
-    } catch (error) {
-      this.note(`could not store decoded samples: ${detailOf(error)}; the raw frames are kept and will be decoded again later`)
+    // Storage that stopped answering is not waited for again: what was saved raw is decoded the next time Ember opens.
+    if (!session.storageLate) {
+      try {
+        await this.storageStep(session, session.batcher.flush(true), 'storing the decoded samples')
+      } catch (error) {
+        this.note(`could not store decoded samples: ${detailOf(error)}; the raw frames are kept and will be decoded again later`)
+      }
     }
     const totals = session.batcher.totals
     let nightReady = false
     try {
-      if (totals.days.length > 0) {
-        const recomputed = await this.deps.recompute(totals.days, this.deps.now())
+      if (totals.days.length > 0 && !session.storageLate) {
+        const recomputed = await this.storageStep(session, this.deps.recompute(totals.days, this.deps.now()), 'working out the health numbers')
         // "Last night" is the night that ended today, by this device's calendar.
         const today = toISODate(this.deps.now())
-        nightReady = typeof recomputed === 'object' && recomputed !== null && Array.isArray(recomputed.nights) && recomputed.nights.includes(today)
+        const nights = recomputed.late ? null : recomputed.value
+        nightReady = typeof nights === 'object' && nights !== null && Array.isArray(nights.nights) && nights.nights.includes(today)
       }
     } catch (error) {
       this.note(`recomputing health numbers failed: ${detailOf(error)}`)
@@ -3246,7 +3323,9 @@ export class BandClient {
     if (session.lastRecordUnix > 0) patch.lastRecordTs = session.lastRecordUnix
     patch.lastDownload = { outcome, at: endedAt, records: p.records, ...(session.automatic ? { automatic: true } : {}) }
     this.updateDevice(patch)
-    await this.deps.storage.pruneRawChunks(this.deps.now()).catch((error: unknown) => this.note(`pruning raw frames failed: ${detailOf(error)}`))
+    if (!session.storageLate) {
+      await this.storageStep(session, this.deps.storage.pruneRawChunks(this.deps.now()), 'pruning raw frames').catch((error: unknown) => this.note(`pruning raw frames failed: ${detailOf(error)}`))
+    }
 
     if (session.unknownRecords > 0) {
       this.note(`${session.unknownRecords} records had a layout Ember does not know; their raw frames are kept`)
@@ -3270,7 +3349,7 @@ export class BandClient {
       overflowed: session.overflows > 0,
       nightReady,
     })
-    const message = (session.failure?.message ?? ending) + waited
+    const message = (session.failure?.message ?? ending) + (session.storageLate && !session.failure ? STORAGE_SLOW : '') + waited
     this.note(
       `download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows${p.waitedMs > 0 ? `, waited ${(p.waitedMs / 1000).toFixed(1)} s for the band` : ''}${session.automatic ? ', automatic' : ''}${session.pageHidden ? ', page hidden during it' : ''}${nightReady ? ", last night's sleep finished" : ''}`,
     )

@@ -67,6 +67,9 @@ interface Rig {
   work: WorkTrace
   /** From now on every raw-frame save fails, as on a full disk. */
   failSaves: () => void
+  /** From now on no raw-frame save ever finishes, as when IndexedDB stops answering; and how many have started since. */
+  hangSaves: () => void
+  hung: () => number
 }
 
 function simOptions(extra: SimOptions = {}): SimOptions {
@@ -97,6 +100,8 @@ function rig(options: { band?: FakeRealBand; sim?: SimOptions; registry?: boolea
   const band = options.band ?? new FakeRealBand(simOptions(options.sim))
   const page = new FakeTab('aaaa')
   let saving = true
+  let hanging = false
+  let hung = 0
   let c: BandController | null = null
   const { work, report } = tracer(() => c)
   const controllerOptions: BandControllerOptions = {
@@ -113,7 +118,13 @@ function rig(options: { band?: FakeRealBand; sim?: SimOptions; registry?: boolea
       recompute: async () => undefined,
       storage: {
         saveDevice: store.saveDevice,
-        writeRawChunk: (...args: Parameters<typeof store.writeRawChunk>) => (saving ? store.writeRawChunk(...args) : Promise.reject(new Error('QuotaExceededError'))),
+        writeRawChunk: (...args: Parameters<typeof store.writeRawChunk>) => {
+          if (hanging) {
+            hung += 1
+            return new Promise<number>(() => undefined)
+          }
+          return saving ? store.writeRawChunk(...args) : Promise.reject(new Error('QuotaExceededError'))
+        },
         loadHistoryTail: store.loadHistoryTail,
         pruneRawChunks: store.pruneRawChunks,
         noteClockOffset: store.noteClockOffset,
@@ -131,6 +142,10 @@ function rig(options: { band?: FakeRealBand; sim?: SimOptions; registry?: boolea
     failSaves: () => {
       saving = false
     },
+    hangSaves: () => {
+      hanging = true
+    },
+    hung: () => hung,
   }
 }
 
@@ -214,6 +229,7 @@ interface Ending {
   how: string
   band?: (options: SimOptions) => FakeRealBand
   sim?: SimOptions
+  timings?: Partial<BandTimings>
   /** Starts the download, and whatever ends it; resolves once it has ended. */
   run: (r: Rig) => Promise<unknown>
 }
@@ -255,6 +271,27 @@ const ENDINGS: Ending[] = [
       await r.c.actions.syncNow()
     },
   },
+  {
+    outcome: 'save-failed',
+    how: "this device's storage stops answering during a save",
+    timings: { storageWaitMs: 300 },
+    run: async (r) => {
+      r.hangSaves()
+      await r.c.actions.syncNow()
+    },
+  },
+  {
+    outcome: 'cancelled',
+    how: 'the person cancels it while a save never finishes',
+    sim: LONG,
+    run: async (r) => {
+      const { ended } = await downloading(r)
+      r.hangSaves()
+      await until(() => r.hung() > 0)
+      await r.c.actions.cancelSync()
+      await ended
+    },
+  },
   { outcome: 'ack-failed', how: 'the band refuses the acknowledgements', sim: { faults: { failAckWrites: 2 } }, run: (r) => r.c.actions.syncNow() },
   { outcome: 'damaged', how: 'every batch arrives damaged', band: (o) => new OverflowingBand(o), run: (r) => r.c.actions.syncNow() },
 ]
@@ -263,7 +300,7 @@ describe('band work while downloading', () => {
   for (const ending of ENDINGS) {
     it(`is reported while the download runs and ends with it when ${ending.how} (${ending.outcome})`, async () => {
       const options = simOptions(ending.sim)
-      const r = rig({ band: ending.band?.(options) ?? new FakeRealBand(options) })
+      const r = rig({ band: ending.band?.(options) ?? new FakeRealBand(options), ...(ending.timings ? { timings: ending.timings } : {}) })
       await r.c.actions.connect()
       await idle(r)
       const before = r.work.opened
@@ -343,6 +380,24 @@ describe('band work while downloading', () => {
     await sleep(50)
     expect(r.work.open).toBe(0)
     expect(r.work.opened).toBe(2)
+  })
+
+  it('ends with a download whose save never finishes when the page goes into the back-forward cache, and is not reported again when it is shown', async () => {
+    const r = rig({ sim: LONG })
+    await r.c.actions.connect()
+    await idle(r)
+    const { ended } = await downloading(r)
+    r.hangSaves()
+    await until(() => r.hung() > 0)
+    r.page.pageHide(true)
+    expect(r.work.open).toBe(0)
+    // The download ends without waiting for the save, so the page shown again has nothing to report.
+    await ended
+    expect(r.c.client.sync.running).toBe(false)
+    expect(r.c.client.work.download).toBe(false)
+    r.page.pageShow(true)
+    await sleep(50)
+    expect(r.work.open).toBe(0)
   })
 
   it('holds an app update while the band downloads, in the app registry, and lets it go after', async () => {
