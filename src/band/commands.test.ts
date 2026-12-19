@@ -17,7 +17,6 @@ import {
   reportVersion,
   safeCommand,
   setClock,
-  setHrBroadcast,
   setRealtimeHr,
   startHistory,
 } from './commands'
@@ -65,7 +64,8 @@ describe('WHOOP 5.0 builders reproduce the research-built frames', () => {
     expectVector(getClock('whoop5', 9), 'aa0108000001e67123090b00883de67f', built5)
     expectVector(getClock('whoop5', 10, { variant: 'new' }), 'aa0108000001e671230a930155b33fb3', built5)
     expectVector(setClock('whoop5', 11, 1780916382000, { variant: 'new' }), 'aa0110000001e0d1230b92019ea0266a00000000def8a89a', built5)
-    expectVector(getAdvertisingName('whoop5', 12), 'aa0108000001e671230c8d0138f0f363', built5)
+    // GET_ADVERTISING_NAME (141) left the WHOOP 5.0 allowlist: body 01 is reported to reboot the band.
+    expect(() => getAdvertisingName('whoop5', 12)).toThrow(CommandRefusedError)
   })
 })
 
@@ -77,8 +77,8 @@ describe('WHOOP 4.0 builders reproduce computed and captured frames', () => {
     expectVector(reportVersion('whoop4', 0), 'aa0800a8230007000b4982dc', built4)
     expectVector(setClock('whoop4', 0, 1700000000000), 'aa10005723000a00f153650000000000b9269d7a', built4)
     expectVector(getClock('whoop4', 0), 'aa0800a823000b0007063770', built4)
-    expectVector(setHrBroadcast('whoop4', 0, true), 'aa0800a823000e01d4c2477a', built4)
-    expectVector(setHrBroadcast('whoop4', 0, false), 'aa0800a823000e0042f2400d', built4)
+    // TOGGLE_GENERIC_HR_PROFILE (14) left the allowlist: it changes a stored setting.
+    expect(() => buildCommand('whoop4', Cmd.TOGGLE_GENERIC_HR_PROFILE, 0, [0x01])).toThrow(CommandRefusedError)
     expectVector(abortHistory('whoop4', 0), 'aa0800a82300140099086dbd', built4)
     expectVector(startHistory('whoop4', 0), 'aa0800a8230016001b6a5b8f', built4)
     expectVector(ackHistory('whoop4', 0, { token: hexToBytes('c7b6000010000000') }), 'aa10005723001701c7b60000100000009e22aca5', built4)
@@ -220,12 +220,9 @@ describe('allowlist', () => {
         abortHistory(generation, next()),
         setRealtimeHr(generation, next(), true),
         setRealtimeHr(generation, next(), false),
-        setHrBroadcast(generation, next(), true),
-        setHrBroadcast(generation, next(), false),
-        getAdvertisingName(generation, next()),
       )
     }
-    all.push(reportVersion('whoop4', 77), getClock('whoop5', 78, { variant: 'new' }), setClock('whoop5', 79, now, { variant: 'new' }))
+    all.push(reportVersion('whoop4', 77), getClock('whoop5', 78, { variant: 'new' }), setClock('whoop5', 79, now, { variant: 'new' }), getAdvertisingName('whoop4', 80))
 
     // every allowlist entry is exercised for every generation it lists
     const exercised = new Set(all.map((c) => `${c.generation}:${c.cmd}`))
@@ -303,6 +300,22 @@ describe('allowlist', () => {
     }
   })
 
+  it('refuses GET_ADVERTISING_NAME on a WHOOP 5.0 and TOGGLE_GENERIC_HR_PROFILE everywhere (PROTOCOL.md 3.2)', () => {
+    // brennenawana/openwhoop's WHOOP 5.0 note: body 01 reboots the band, body 00 is refused. Ember does not need the name.
+    for (const body of [[0x01], [0x00], []]) {
+      expect(() => buildCommand('whoop5', Cmd.GET_ADVERTISING_NAME, 1, body)).toThrow(/do-not-send list: .*reboots the band/)
+    }
+    expect(safeCommand('whoop5', Cmd.GET_ADVERTISING_NAME)).toBeUndefined()
+    expect(() => getAdvertisingName('whoop5', 1)).toThrow(/do-not-send/)
+    // A stored setting: the band keeps it across connections.
+    for (const generation of GENERATIONS) {
+      expect(safeCommand(generation, Cmd.TOGGLE_GENERIC_HR_PROFILE)).toBeUndefined()
+      for (const body of [[0x00], [0x01]]) expect(() => buildCommand(generation, Cmd.TOGGLE_GENERIC_HR_PROFILE, 1, body)).toThrow(/do-not-send list: a stored setting/)
+    }
+    // The WHOOP 4.0 name request (76) stays allowed: it is read-only and seen in a real capture.
+    expect(getAdvertisingName('whoop4', 0).cmd).toBe(Cmd.GET_ADVERTISING_NAME_HARVARD)
+  })
+
   it('refuses a safe opcode with a body of the wrong shape', () => {
     expect(() => buildCommand('whoop5', Cmd.TOGGLE_REALTIME_HR, 1, [2])).toThrow(CommandRefusedError)
     expect(() => buildCommand('whoop5', Cmd.SEND_HISTORICAL_DATA, 1, [1])).toThrow(CommandRefusedError)
@@ -323,7 +336,7 @@ describe('allowlist', () => {
 
   it('names what each allowed command does to the band', () => {
     const persistent = SAFE_COMMANDS.filter((c) => c.effect === 'persistent').map((c) => c.cmd)
-    expect(persistent.sort((a, b) => a - b)).toEqual([Cmd.SET_CLOCK, Cmd.TOGGLE_GENERIC_HR_PROFILE, Cmd.HISTORICAL_DATA_RESULT, Cmd.SET_CLOCK_NEW])
+    expect(persistent.sort((a, b) => a - b)).toEqual([Cmd.SET_CLOCK, Cmd.HISTORICAL_DATA_RESULT, Cmd.SET_CLOCK_NEW])
     expect(new Set(SAFE_COMMANDS.map((c) => c.cmd)).size).toBe(SAFE_COMMANDS.length)
     expect(getDataRange('whoop5', 1).reply).toBe('pending-then-response')
   })

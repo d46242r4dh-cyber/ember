@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { AUTO_FAILED, AUTO_NEEDS_TAP, HANDED_OVER } from '@/band/client'
+import { NOT_ENABLED_HERE } from '@/band/transport'
 import { MINUTE_MS, addDays, startOfDayMs } from '@/lib/dates'
 import { heartZones, timeInZones } from '@/lib/health/zones'
 import type { DailyHealth, HrMinute, ISODate } from '@/lib/types'
 import {
+  bandStatusLine,
+  connectingText,
   dayBounds,
   dayHeart,
   effectLabel,
@@ -14,17 +18,26 @@ import {
   heartDomain,
   hoursClock,
   liveLine,
+  logPrivacyLine,
   lowestSustainedHr,
   mainSleep,
   nightTimeline,
+  planBandScreen,
   recoveryBreakdown,
   supportOverride,
+  syncHeadline,
   syncProgressLine,
+  syncStopLabel,
   syncSummary,
+  tappedButtons,
   trend,
   trendSpan,
+  trialDownload,
   zoneBands,
   zoneSegments,
+  type BandScreenFacts,
+  type BandScreenPlan,
+  type BandTexts,
 } from './logic'
 
 const DAY: ISODate = '2026-06-10'
@@ -80,8 +93,8 @@ describe('time in words', () => {
   it('prints hours and download time left', () => {
     expect(hoursClock(432)).toBe('7:12')
     expect(hoursClock(Number.NaN)).toBe('0:00')
-    expect(formatEta(42)).toBe('about 40 s left')
-    expect(formatEta(600)).toBe('about 10 min left')
+    expect(formatEta(42)).toBe('about 40\u00a0s left')
+    expect(formatEta(600)).toBe('about 10\u00a0min left')
     expect(formatEta(0)).toBe('almost done')
     expect(formatEta(null)).toBe('')
     expect(formatEta(Number.NaN)).toBe('')
@@ -139,6 +152,16 @@ describe('the band in words', () => {
     expect(syncSummary({ running: false, records: 266_400, from, to, message: 'Reworded entirely.', outcome: 'complete' })?.title).toBe('Downloaded 3 days, 2 hours. Sleep and recovery are updated.')
     expect(syncSummary({ running: false, records: 12, from, to: from + 12_000, message: 'Reworded entirely.', outcome: 'dry-run' })?.title).toBe('The trial download worked.')
 
+    // The band answered but never started (three requests): what was seen, and no claim about why.
+    const noStart = syncSummary({ running: false, records: 0, from: null, to: null, message: 'The band answered but did not start sending history, 3 times.', outcome: 'no-start' })
+    expect(noStart).toEqual({ tone: 'warn', title: 'The band did not start sending history.', detail: 'The band answered but did not start sending history, 3 times.' })
+    expect(syncSummary({ running: false, records: 300, from, to: from + 300_000, message: 'Reworded entirely.', outcome: 'no-start' })?.title).toBe('The download did not finish.')
+    expect(syncSummary({ running: false, records: 0, from: null, to: null, message: 'The band answered but did not start sending history, 3 times.' })?.tone).toBe('warn')
+    // A download that had to wait for the band says so.
+    const waited = syncSummary({ running: false, records: 266_400, from, to, message: 'Up to date: 266,400 records downloaded.', outcome: 'complete', waitedMs: 11_600 })
+    expect(waited?.detail).toMatch(/^266,400 records, .+\. The band was still finishing an earlier transfer, so Ember waited 12\u00a0s before asking\.$/)
+    expect(syncSummary({ running: false, records: 266_400, from, to, message: 'Up to date.', outcome: 'complete', waitedMs: 200 })?.detail).not.toMatch(/waited/)
+
     expect(syncSummary({ running: true, records: 5, from, to, message: 'Asking the band for its history…' })).toBeNull()
     expect(syncSummary({ running: false, records: 0, from: null, to: null, message: '' })).toBeNull()
   })
@@ -147,6 +170,259 @@ describe('the band in words', () => {
     expect(syncProgressLine({ running: true, records: 0, from: null, to: null, message: '' })).toBe('Waiting for the first records')
     expect(syncProgressLine({ running: true, records: 1240, from: T0, to: T0 + 3_600_000, message: '' })).toMatch(/^1,240 records, .+ to .+/)
     expect(syncProgressLine({ running: true, records: 1, from: null, to: null, message: '' })).toBe('1 record')
+  })
+
+  it('says what a running download waits for', () => {
+    const waiting = { running: true, records: 0, from: null, to: null, message: '' }
+    expect(syncProgressLine({ ...waiting, wait: { reason: 'band-busy', seconds: 12 } })).toBe('Waiting for the band to finish an earlier transfer, about 12\u00a0s')
+    expect(syncProgressLine({ ...waiting, wait: { reason: 'no-start', seconds: 2 } })).toBe('The band has not started sending; asking again in about 2\u00a0s')
+    expect(syncProgressLine({ ...waiting, records: 560, wait: { reason: 'band-busy', seconds: 9 } })).toBe('Waiting for the band to finish an earlier transfer, about 9\u00a0s; 560 records so far')
+    // Not waiting (any more): the records as before.
+    expect(syncProgressLine({ ...waiting, records: 1, wait: null })).toBe('1 record')
+    expect(syncProgressLine({ ...waiting, running: false, records: 1, wait: { reason: 'band-busy', seconds: 3 } })).toBe('1 record')
+  })
+
+  it('heads a running download by what it is doing, with Cancel until history arrives', () => {
+    const running = { running: true, records: 0, from: null, to: null, message: '' }
+    expect(syncHeadline({ ...running, wait: { reason: 'band-busy', seconds: 12 } })).toBe('Waiting for the band')
+    expect(syncHeadline({ ...running, wait: { reason: 'no-start', seconds: 2 } })).toBe('Asking the band again')
+    expect(syncHeadline({ ...running, records: 40 })).toBe('Downloading')
+    expect(syncHeadline({ ...running, running: false, wait: { reason: 'band-busy', seconds: 3 } })).toBe('Downloading')
+    expect(syncStopLabel({ ...running, wait: { reason: 'band-busy', seconds: 12 } })).toBe('Cancel')
+    expect(syncStopLabel({ ...running, records: 600 })).toBe('Stop')
+  })
+
+  it('does not ask a connected screen to reconnect after Ember reconnected by itself', () => {
+    const lost = { running: false, records: 1240, from: T0, to: T0 + 3_600_000, message: 'The connection dropped during the download. 1240 records received so far are saved. Hold the band close and reconnect.', outcome: 'link-lost' }
+    expect(syncSummary(lost)?.tone).toBe('warn')
+    const calm = syncSummary(lost, { connected: true })
+    expect(calm).toEqual({ tone: 'info', title: 'The download was interrupted.', detail: '1,240 records received before it stopped are saved, and the band keeps the rest. Tap Sync again to continue.' })
+    expect(syncSummary({ ...lost, records: 0 }, { connected: true })?.detail).toBe('The band keeps everything it holds. Tap Sync again to continue.')
+    expect(tappedButtons(calm?.detail)).toEqual(['Sync again'])
+  })
+
+  it('offers the trial download only on an idle full connection', () => {
+    expect(trialDownload({ state: 'ready', mode: 'full', running: false })).toEqual({ enabled: true, reason: null })
+    expect(trialDownload({ state: 'syncing', mode: 'full', running: true }).enabled).toBe(false)
+    expect(trialDownload({ state: 'ready', mode: 'full', running: true }).reason).toMatch(/current download/)
+    expect(trialDownload({ state: 'disconnected', mode: null, running: false }).reason).toBe('Connect to your band first.')
+    // Says what the mode is, not the opposite (the card beside it reads Listen-only).
+    expect(trialDownload({ state: 'ready', mode: 'listen', running: false }).reason).toBe('Not available in listen-only mode, which asks the band for nothing.')
+    expect(trialDownload({ state: 'ready', mode: 'heart-rate', running: false }).reason).toMatch(/live heart rate only/)
+  })
+
+  it('says what the diagnostics log holds, with and without the detailed log', () => {
+    expect(logPrivacyLine(false)).toMatch(/serial number\. History appears only as counts and times, without readings/)
+    expect(logPrivacyLine(false)).not.toMatch(/detailed log is on/)
+    expect(logPrivacyLine(true)).toMatch(/detailed log is on, so the first history records of each connection appear with their heart-rate readings/)
+    for (const on of [false, true]) expect(logPrivacyLine(on)).toMatch(/Nothing from your profile is included\.$/)
+  })
+
+  it('puts a line under the band on the Recover tab', () => {
+    const base = { state: 'disconnected' as const, reconnecting: false, otherTab: false, ago: '3 h ago' }
+    expect(bandStatusLine({ ...base, state: 'ready' })).toBe('Connected, synced 3 h ago')
+    expect(bandStatusLine({ ...base, state: 'syncing', ago: '' })).toBe('Connected, not synced yet')
+    expect(bandStatusLine({ ...base, reconnecting: true })).toBe('Reconnecting')
+    expect(bandStatusLine({ ...base, reconnecting: true, state: 'handshaking' })).toBe('Reconnecting')
+    expect(bandStatusLine({ ...base, state: 'connecting' })).toBe('Connecting')
+    expect(bandStatusLine({ ...base, otherTab: true })).toBe('In use in another Ember tab')
+    expect(bandStatusLine(base)).toBe('Synced 3 h ago')
+    expect(bandStatusLine({ ...base, ago: '' })).toBe('Not synced yet')
+  })
+})
+
+describe('the band screen', () => {
+  const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE }
+  const IDLE: BandScreenFacts = {
+    supported: true,
+    state: 'disconnected',
+    error: null,
+    device: 'real',
+    owner: 'none',
+    otherTabDownloading: false,
+    auto: { running: false, reason: null, message: null },
+  }
+  const plan = (facts: Partial<BandScreenFacts>) => planBandScreen({ ...IDLE, ...facts }, TEXTS)
+  const labels = (p: BandScreenPlan) => p.buttons.map((b) => b.label)
+  const main = (p: BandScreenPlan) => p.buttons.filter((b) => b.main).map((b) => b.label)
+  const LOST = 'The connection to the band was lost. Hold the band close to this device and tap Reconnect.'
+  const BUSY_REFUSAL = 'Another Ember tab is downloading history from the band (240 records so far). Let it finish there, or tap Use the band here to stop it.'
+  const CHOOSER_ONLY = 'This tab cannot reach the band without the device chooser. Tap Connect and choose the band.'
+  const NEEDS_TAP = AUTO_NEEDS_TAP
+  const ATTEMPTS = 'Ember tried to reconnect by itself 3 times in 10 minutes. Tap Reconnect to try again.'
+
+  it('finds the buttons a sentence names', () => {
+    expect(tappedButtons(LOST)).toEqual(['Reconnect'])
+    expect(tappedButtons(BUSY_REFUSAL)).toEqual(['Use the band here'])
+    expect(tappedButtons('Tap the Connect button yourself (the browser only allows it from a tap).')).toEqual(['Connect'])
+    expect(tappedButtons(NOT_ENABLED_HERE)).toEqual(['Connect'])
+    expect(tappedButtons('Connecting to the band. Tap Reconnect, or tap Connect.')).toEqual(['Reconnect', 'Connect'])
+    expect(tappedButtons(null)).toEqual([])
+  })
+
+  it('shows a connected band with nothing to tap to connect', () => {
+    for (const state of ['ready', 'syncing'] as const) {
+      const p = plan({ state, auto: { running: true, reason: null, message: null } })
+      expect(p.view).toBe('connected')
+      expect(p.buttons).toEqual([])
+      expect(p.problem).toBeNull()
+    }
+  })
+
+  it('says Reconnecting, with no Reconnect button, while Ember reconnects by itself', () => {
+    for (const state of ['disconnected', 'connecting', 'handshaking'] as const) {
+      const p = plan({ state, auto: { running: true, reason: null, message: null } })
+      expect(p.view).toBe('reconnecting')
+      expect(p.buttons).toEqual([])
+      expect(p.problem).toBeNull()
+      expect(p.checklist).toBe(false)
+    }
+    expect(connectingText('disconnected', true)).toEqual({ title: 'Reconnecting to your band', detail: 'Looking for your band. Keep it close to this device.' })
+    expect(connectingText('connecting', true)?.title).toBe('Reconnecting to your band')
+    expect(connectingText('handshaking', true)?.detail).toBe('Greeting the band. A few seconds.')
+    expect(connectingText('requesting', false)?.title).toBe('Choose your band in the list')
+    expect(connectingText('idle', false)).toBeNull()
+    expect(plan({ state: 'connecting' }).view).toBe('connecting')
+  })
+
+  it('says plainly that another tab has the band, with Use the band here as the only main action', () => {
+    const idle = plan({ owner: 'other-tab', error: HANDED_OVER })
+    expect(idle.view).toBe('other-tab')
+    expect(idle.otherTab?.title).toBe('Another Ember tab has the band')
+    expect(idle.otherTab?.text).toBe('Only one Ember tab can use the band at a time. Switch to that tab, or tap Use the band here to move the band to this tab.')
+    expect(idle.problem).toBeNull()
+    expect(labels(idle)).toEqual(['Use the band here'])
+    expect(idle.checklist).toBe(false)
+
+    const downloading = plan({ owner: 'other-tab', otherTabDownloading: true, error: BUSY_REFUSAL, auto: { running: false, reason: 'other-tab', message: 'Another Ember tab has the band.' } })
+    expect(downloading.otherTab?.text).toMatch(/^That tab is downloading history from the band\. If you tap Use the band here, that download stops; everything it received so far is kept/)
+    expect(downloading.problem).toBeNull()
+    expect(labels(downloading)).toEqual(['Use the band here'])
+
+    // Use the band here could not reach the band without the chooser: say so, and offer Connect below it.
+    const chooser = plan({ owner: 'other-tab', error: CHOOSER_ONLY, state: 'idle' })
+    expect(chooser.problem).toEqual({ tone: 'info', title: 'Not connected', text: CHOOSER_ONLY, steps: false })
+    expect(chooser.buttons).toEqual([
+      { action: 'use-here', label: 'Use the band here', main: true },
+      { action: 'connect', label: 'Connect', main: false },
+    ])
+
+    // An older failure of this tab is not news while another tab has the band.
+    expect(plan({ owner: 'other-tab', error: LOST }).problem).toBeNull()
+    expect(plan({ owner: 'other-tab', state: 'error', error: 'The band did not answer.' }).problem).toBeNull()
+  })
+
+  it('keeps a failed automatic reconnect calm: Reconnect, without the list of things to try', () => {
+    const p = plan({ error: AUTO_FAILED })
+    expect(p.view).toBe('not-connected')
+    expect(p.problem).toEqual({ tone: 'info', title: 'Not connected', text: AUTO_FAILED, steps: false })
+    expect(main(p)).toEqual(['Reconnect'])
+    expect(labels(p)).toEqual(['Reconnect', 'Connect', 'Try with a simulated band'])
+    expect(p.checklist).toBe(true)
+
+    // The browser refused the morning's automatic reconnect for lack of a tap: Reconnect works from
+    // a tap without the chooser, so it is the main button, and nothing else needs trying.
+    const tap = plan({ error: AUTO_NEEDS_TAP, auto: { running: false, reason: 'needs-tap', message: AUTO_NEEDS_TAP } })
+    expect(tap.problem).toEqual({ tone: 'info', title: 'Not connected', text: AUTO_NEEDS_TAP, steps: false })
+    expect(main(tap)).toEqual(['Reconnect'])
+    expect(tap.note).toBeNull()
+  })
+
+  it('explains a lost connection and a failed handshake with the things to try', () => {
+    const lost = plan({ error: LOST })
+    expect(lost.problem).toMatchObject({ tone: 'warn', title: 'The connection was lost', steps: true })
+    expect(main(lost)).toEqual(['Reconnect'])
+    expect(lost.checklist).toBe(false)
+
+    const failed = plan({ state: 'error', error: 'The band did not answer the handshake.' })
+    expect(failed.problem).toMatchObject({ tone: 'critical', title: 'The band did not finish connecting', steps: true })
+    expect(labels(failed)).toContain('Disconnect')
+  })
+
+  it('turns an out-of-date sentence about another tab into what to tap now', () => {
+    expect(plan({ error: HANDED_OVER }).problem).toEqual({ tone: 'info', title: 'Not connected', text: 'Another Ember tab had the band. Tap Reconnect to use it here.', steps: false })
+    const sample = plan({ device: 'sample', error: BUSY_REFUSAL })
+    expect(sample.problem?.text).toBe('Another Ember tab had the band. Tap Connect to use it here.')
+    expect(main(sample)).toEqual(['Connect'])
+  })
+
+  it('says why Ember will not reconnect by itself, and promotes the button that works', () => {
+    const noList = plan({ auto: { running: false, reason: 'no-getDevices', message: 'This browser cannot find the band again by itself. Tap Reconnect.' } })
+    expect(noList.note).toBe('This browser cannot find the band again by itself after the page is reloaded. Tap Connect and choose it from the list.')
+    expect(labels(noList)).toEqual(['Connect', 'Try with a simulated band'])
+    expect(main(noList)).toEqual(['Connect'])
+
+    const notGranted = plan({ auto: { running: false, reason: 'not-granted', message: 'x' } })
+    expect(notGranted.note).toMatch(/Tap Connect and choose the band\.$/)
+    expect(labels(notGranted)).not.toContain('Reconnect')
+
+    const off = plan({ auto: { running: false, reason: 'off', message: 'Automatic reconnect is off until you connect again.' } })
+    expect(off.note).toBe('Automatic reconnect is off for this band until you connect to it by hand.')
+    expect(main(off)).toEqual(['Reconnect'])
+
+    const needsTap = plan({ auto: { running: false, reason: 'needs-tap', message: NEEDS_TAP } })
+    expect(needsTap.note).toBe(NEEDS_TAP)
+    expect(main(needsTap)).toEqual(['Reconnect'])
+
+    const notEnabled = plan({ auto: { running: false, reason: 'needs-tap', message: NOT_ENABLED_HERE } })
+    expect(main(notEnabled)).toEqual(['Connect'])
+    expect(labels(notEnabled)).toEqual(['Connect', 'Reconnect', 'Try with a simulated band'])
+
+    expect(plan({ auto: { running: false, reason: 'attempts-used', message: ATTEMPTS } }).note).toBe(ATTEMPTS)
+    expect(plan({ owner: 'none', auto: { running: false, reason: 'other-tab', message: 'Another Ember tab has the band.' } }).note).toMatch(/Tap Reconnect to use the band here\.$/)
+    // A problem on screen already says what to do.
+    expect(plan({ error: AUTO_FAILED, auto: { running: false, reason: 'attempts-used', message: ATTEMPTS } }).note).toBeNull()
+    // Nothing to say about a band Ember never reconnects to by itself.
+    expect(plan({ device: 'sample', auto: { running: false, reason: 'no-band', message: 'x' } }).note).toBeNull()
+    expect(plan({ device: null, auto: { running: false, reason: 'no-band', message: 'x' } }).note).toBeNull()
+  })
+
+  it('never reconnects the sample band of the demo data', () => {
+    const p = plan({ device: 'sample', auto: { running: false, reason: 'no-band', message: 'x' } })
+    expect(labels(p)).toEqual(['Connect', 'Try with a simulated band'])
+    expect(main(p)).toEqual(['Connect'])
+    expect(labels(plan({ device: null }))).toEqual(['Connect', 'Try with a simulated band'])
+    // Without Bluetooth only the simulator is left.
+    expect(plan({ device: 'sample', supported: false }).buttons).toEqual([{ action: 'simulator', label: 'Try with a simulated band', main: false }])
+  })
+
+  it('names the simulated band where a sentence says Reconnect', () => {
+    const p = plan({ device: 'simulator', error: LOST })
+    expect(labels(p)).toEqual(['Reconnect the simulated band', 'Connect'])
+    expect(p.problem?.text).toBe('The connection to the band was lost. Hold the band close to this device and tap Reconnect the simulated band.')
+    // A browser without Bluetooth still reconnects the simulator.
+    expect(plan({ device: 'simulator', supported: false }).buttons).toEqual([{ action: 'reconnect', label: 'Reconnect the simulated band', main: true }])
+  })
+
+  it('shows every button a sentence on the screen names, and one main action', () => {
+    const errors = [null, LOST, AUTO_FAILED, AUTO_NEEDS_TAP, HANDED_OVER, BUSY_REFUSAL, CHOOSER_ONLY, NOT_ENABLED_HERE, 'There is no band to reconnect to yet. Tap Connect and choose your band.', 'No band was chosen. Hold the band close and tap Connect again.']
+    const reasons = [null, 'no-band', 'off', 'no-getDevices', 'not-granted', 'needs-tap', 'other-tab', 'attempts-used'] as const
+    const messages: Record<string, string> = { 'needs-tap': NEEDS_TAP, 'attempts-used': ATTEMPTS }
+    let checked = 0
+    for (const device of ['real', 'simulator', 'sample', null] as const) {
+      for (const owner of ['none', 'other-tab'] as const) {
+        for (const state of ['idle', 'disconnected', 'error'] as const) {
+          for (const error of errors) {
+            for (const reason of reasons) {
+              for (const supported of [true, false]) {
+                const p = plan({ device, owner, state, error, supported, auto: { running: false, reason, message: reason ? (messages[reason] ?? null) : null } })
+                const shown = [p.problem?.text, p.note, p.otherTab?.text]
+                for (const name of shown.flatMap((text) => tappedButtons(text))) {
+                  // "Reconnect the simulated band" is named in full where the screen shows that label.
+                  const ok = p.buttons.some((b) => b.label === name || b.label.startsWith(`${name} `))
+                  if (supported) expect(ok, `${name} in ${JSON.stringify(shown)} with ${labels(p).join(', ')}`).toBe(true)
+                }
+                if (p.view === 'other-tab') expect(main(p)).toEqual(['Use the band here'])
+                if (p.buttons.some((b) => b.action === 'connect' || b.action === 'reconnect' || b.action === 'use-here')) expect(main(p)).toHaveLength(1)
+                if (labels(p).includes('Reconnect the simulated band')) expect(shown.join(' ')).not.toMatch(/tap Reconnect(?! the simulated band)/i)
+                checked++
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(1000)
   })
 })
 

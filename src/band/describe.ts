@@ -110,9 +110,12 @@ function describeMany(frames: readonly Frame[], options: ParseOptions): string {
       time = parsed.time
     }
     counts.set(label, (counts.get(label) ?? 0) + 1)
+    // Records do not arrive in time order (a version 26 record comes 40 to 45 s after the version
+    // 18 records it covers, the owner's log): the span is the earliest to the latest time.
     if (time?.plausible) {
-      first ??= time
-      last = time
+      const at = time.unix + time.subsec / 32768
+      if (!first || at < first.unix + first.subsec / 32768) first = time
+      if (!last || at > last.unix + last.subsec / 32768) last = time
     }
   }
   const span = first && last ? `, ${clock(first)} to ${clock(last)}` : ''

@@ -4,19 +4,61 @@
  * BandController owns the shared BandClient and keeps one immutable snapshot of everything a
  * screen shows. useBand() subscribes to it through useSyncExternalStore, so calling the hook
  * from many components costs one subscription each and no extra work in the client.
+ *
+ * The controller also decides when this page may use the band (owner.ts: one Ember tab owns
+ * the band) and reconnects by itself where the browser allows it: when the page opens, when it
+ * becomes visible or is shown again from the back-forward cache, and once, quietly, after the
+ * link drops. It never opens the device chooser by itself and never connects the simulator by
+ * itself; Disconnect and Forget switch the automatic reconnect off for that band until the
+ * person connects by hand again.
  */
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { ingestSamples, recomputeHealth } from '@/lib/health/store'
+import { getKv, setKv } from '@/lib/settings'
 import type { BandDevice } from '@/lib/types'
-import { BandClient } from './client'
-import type { BandClientDeps, BandMode, BandState, ConnectOptions, LiveReading, SyncOptions, SyncProgress } from './client'
-import { bandLog, exportLog } from './log'
+import { AUTO_NEEDS_TAP, BandClient } from './client'
+import type { BandClientDeps, BandEvents, BandMode, BandState, ConnectVia, LiveReading, SyncOptions, SyncProgress } from './client'
+import { bandLog } from './log'
+import type { BandLog } from './log'
+import { BandOwnership, browserOwnershipEnv } from './owner'
+import type { BandOwner, OwnershipEnv } from './owner'
 import { SimTransport } from './sim'
 import type { SimOptions } from './sim'
-import { forgetDevice, hasRealDevice, listDevices, noteSimulatedRange, purgeSimulatedData, reprocessRawChunks } from './store'
+import { forgetDevice, hasRealDevice, isRealDevice, listDevices, noteSimulatedRange, preferredDevice, purgeSimulatedData, reprocessRawChunks } from './store'
 import type { IngestFn, RecomputeFn, ReprocessResult } from './store'
 import { SIM_DEVICE_ID, TransportError, WebBluetoothTransport, detectSupport, supportMessage } from './transport'
-import type { SupportHint, Transport } from './transport'
+import type { RememberResult, SupportHint, Transport } from './transport'
+
+/** Why Ember cannot reconnect by itself right now; the screen then offers Reconnect and says why. */
+export type AutoBlock =
+  /** No real band is stored on this device (the simulator and the sample band never count). */
+  | 'no-band'
+  /** The person tapped Disconnect or Forget; it stays off until they connect by hand again. */
+  | 'off'
+  /** This browser cannot reach a band at all. */
+  | 'unsupported'
+  /** This browser cannot list the bands it allowed (no getDevices), so only the chooser can find the band. */
+  | 'no-getDevices'
+  /** The browser does not list the stored band among the allowed ones (none, or only others). */
+  | 'not-granted'
+  /** The browser refused without a tap (a SecurityError, Bluetooth not switched on for this site, pairing refused). */
+  | 'needs-tap'
+  /** Another Ember tab has the band, or took it from this tab. */
+  | 'other-tab'
+  /** Three automatic attempts in ten minutes were used. */
+  | 'attempts-used'
+
+export interface AutoReconnectStatus {
+  /** True while Ember is reconnecting by itself; the screen can say "Reconnecting to your band". The error is held back meanwhile. */
+  running: boolean
+  /** Whether Ember can reconnect to the stored band by itself; when false, `reason` and `message` say why and the person taps Reconnect. */
+  possible: boolean
+  reason: AutoBlock | null
+  /** A plain sentence for `reason`, or null. */
+  message: string | null
+  /** False after Disconnect or Forget for the stored band, until the person connects by hand again. */
+  enabled: boolean
+}
 
 /** Everything a screen reads. Replaced as a whole on every change; never changed in place. */
 export interface BandSnapshot {
@@ -24,9 +66,9 @@ export interface BandSnapshot {
   supported: boolean
   supportHint: SupportHint
   state: BandState
-  /** A plain sentence, or null. */
+  /** A plain sentence, or null. Held back while an automatic reconnect runs; shown if it fails. */
   error: string | null
-  /** The connected band, or the one last used on this device. */
+  /** The connected band, or the one last used on this device (a real band before the simulator or the sample band). */
   device: BandDevice | null
   live: LiveReading | null
   /** About the last five minutes of live heart rate, oldest first. */
@@ -38,6 +80,17 @@ export interface BandSnapshot {
   mode: BandMode | null
   /** Something worth telling the person that is not a failure, or null. */
   notice: string | null
+  /**
+   * Which page has the band: 'this-tab' while this page connects or is connected to a real
+   * band, 'other-tab' when another Ember tab has it (or took it from this one), 'none' otherwise.
+   */
+  owner: BandOwner
+  /** True while another Ember tab is downloading history; this tab then waits, or takes over with useBandHere(). */
+  otherTabDownloading: boolean
+  /** Automatic reconnect: whether it is running, whether it can run, and why not. */
+  auto: AutoReconnectStatus
+  /** True when the detailed log (Advanced) is on: the log then keeps history records with their readings. */
+  detailedLog: boolean
 }
 
 export interface BandActions {
@@ -47,6 +100,7 @@ export interface BandActions {
   connectSimulator(options?: SimOptions): Promise<void>
   /** Connects again to the last band, without the picker where the browser allows it. Call it from a tap. */
   reconnect(): Promise<void>
+  /** Disconnects, and switches automatic reconnect off for this band until the person connects by hand again. */
   disconnect(): Promise<void>
   /** Downloads history. Resolves when the download has ended; progress is in `sync`. */
   syncNow(options?: SyncOptions): Promise<void>
@@ -54,7 +108,7 @@ export interface BandActions {
   cancelSync(): Promise<void>
   /** Opens the picker and connects without asking the band for anything; for troubleshooting. Call it from a tap. */
   listenOnly(): Promise<void>
-  /** The diagnostics log as one block of text to copy or share. */
+  /** The diagnostics log of every tab as one block of text to copy or share. */
   exportLog(): string
   /** Decodes every stored raw frame again (after an app update that fixed a decoder). */
   reprocess(): Promise<ReprocessResult>
@@ -62,10 +116,52 @@ export interface BandActions {
   forget(): Promise<void>
   /** Looks again at whether this browser can reach a band: a Bluetooth extension can be switched on while the page is open. */
   recheckSupport(): void
+  /**
+   * Takes the band from another Ember tab, even one that is downloading (that tab stops at once,
+   * acknowledges nothing more and keeps what it stored), and connects here without the chooser.
+   * Call it from a tap.
+   */
+  useBandHere(): Promise<void>
+  /** Switches the detailed log (Advanced) on or off. Off by default; kept on this device only. */
+  setDetailedLog(on: boolean): void
 }
 
+/** The page events the controller follows. */
+export type PageEvent = 'visible' | 'hidden' | 'pageshow' | 'pagehide'
+
+/** The page's visibility and its show and hide events; the browser's own by default, a fake in tests. */
+export interface PageEnv {
+  visible(): boolean
+  /** Calls `handler` on the event (`persisted`: pageshow or pagehide with the back-forward cache); returns the unsubscribe function. */
+  on(event: PageEvent, handler: (persisted: boolean) => void): () => void
+}
+
+/** Where each band's automatic-reconnect switch is kept: the kv table (band:auto:<id>) by default. */
+export interface AutoStore {
+  /** The switch for one band: true, false, or null when it was never set (which counts as on). */
+  get(deviceId: string): Promise<boolean | null>
+  set(deviceId: string, on: boolean, now: number): Promise<void>
+}
+
+/** Waits and limits of automatic reconnect (h-sync-review.md 4.1). */
+export interface AutoTimings {
+  /** After a dropped link, wait this long first, so the late link-lost report and the page becoming visible do not race. */
+  linkLostWaitMs: number
+  /** How long the client may take to finish up after a dropped link before the quiet attempt gives up. */
+  settleMs: number
+  maxAttempts: number
+  windowMs: number
+  /** Least time between attempts: before the first, the second and the third of a window. */
+  gapsMs: readonly number[]
+}
+
+export const DEFAULT_AUTO_TIMINGS: AutoTimings = { linkLostWaitMs: 2000, settleMs: 20_000, maxAttempts: 3, windowMs: 10 * 60_000, gapsMs: [0, 20_000, 120_000] }
+
+/** What starts an automatic reconnect. */
+export type AutoTrigger = 'page-open' | 'visible' | 'pageshow' | 'link-lost'
+
 export interface BandControllerOptions {
-  /** Passed to the BandClient the controller makes (timings, log, clock); its ingest is always the controller's own. */
+  /** Passed to the BandClient the controller makes (timings, log, clock); its ingest and owner are always the controller's own. */
   clientDeps?: Partial<BandClientDeps>
   /** For tests: what the browser supports. */
   support?: SupportHint
@@ -73,20 +169,123 @@ export interface BandControllerOptions {
   pick?: () => Promise<Transport>
   /** For tests: skip reading the database when the first subscriber arrives. */
   autoStart?: boolean
+  /** For tests: the page's visibility and its show and hide events. */
+  page?: PageEnv
+  /** For tests: the locks, the channel and the visibility of the one-owner rule. Null switches the rule off (every page may use the band). */
+  ownership?: OwnershipEnv | null
+  /** For tests: how a band this browser already allowed is found without the chooser. */
+  remembered?: (device: BandDevice) => Promise<RememberResult>
+  /** For tests: where each band's automatic-reconnect switch is kept. */
+  autoStore?: AutoStore
+  /** For tests: shorter waits and other limits for automatic reconnect. */
+  autoTimings?: Partial<AutoTimings>
+}
+
+const AUTO_KEY_PREFIX = 'band:auto:'
+
+const kvAutoStore: AutoStore = {
+  get: async (deviceId) => {
+    const value = await getKv<unknown>(AUTO_KEY_PREFIX + deviceId, null)
+    return typeof value === 'object' && value !== null && typeof (value as { on?: unknown }).on === 'boolean' ? (value as { on: boolean }).on : null
+  },
+  set: (deviceId, on, now) => setKv(AUTO_KEY_PREFIX + deviceId, { on, changedAt: now }),
+}
+
+function browserPage(): PageEnv {
+  return {
+    visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+    on: (event, handler) => {
+      if (event === 'visible' || event === 'hidden') {
+        if (typeof document === 'undefined') return () => undefined
+        const listener = (): void => {
+          if ((document.visibilityState === 'visible') === (event === 'visible')) handler(false)
+        }
+        document.addEventListener('visibilitychange', listener)
+        return () => document.removeEventListener('visibilitychange', listener)
+      }
+      if (typeof window === 'undefined') return () => undefined
+      const listener = (e: PageTransitionEvent): void => handler(e.persisted === true)
+      window.addEventListener(event, listener)
+      return () => window.removeEventListener(event, listener)
+    },
+  }
+}
+
+const AUTO_MESSAGES: Readonly<Record<Exclude<AutoBlock, 'unsupported' | 'needs-tap'>, string>> = {
+  'no-band': 'Ember reconnects by itself only to a band you connected before. Tap Connect and choose your band.',
+  off: 'Automatic reconnect is off until you connect again.',
+  'no-getDevices': 'This browser cannot find the band again by itself. Tap Reconnect.',
+  'not-granted': 'This browser no longer lists the band as allowed for Ember, so it cannot reconnect by itself. Tap Connect and choose the band.',
+  'other-tab': 'Another Ember tab has the band.',
+  'attempts-used': 'Ember tried to reconnect by itself 3 times in 10 minutes. Tap Reconnect to try again.',
+}
+
+const NEEDS_TAP = AUTO_NEEDS_TAP
+
+const CANNOT_FIND_AGAIN = 'This browser cannot find the band again by itself after the page was reloaded. Tap Connect and choose it from the list.'
+
+/** Why this page did not get the band, as a TransportError the client shows like any failed connection. */
+function refusal(result: { why: 'busy'; records: number } | { why: 'in-use' }, attempting: string): TransportError {
+  const message =
+    result.why === 'busy'
+      ? `Another Ember tab is downloading history from the band (${result.records} records so far). Let it finish there, or tap Use the band here to stop it.`
+      : 'Another Ember tab is using the band. Use that tab, or tap Use the band here.'
+  return new TransportError('not-owner', attempting, message, `another tab: ${result.why}`)
+}
+
+function rememberNote(found: RememberResult): string {
+  switch (found.reason) {
+    case 'id':
+      return `remembered bands: ${found.granted ?? '?'} granted, stored band found`
+    case 'name':
+      return `remembered bands: ${found.granted ?? '?'} granted, stored band found by its name; the device id changed`
+    case 'no-getDevices':
+      return 'remembered bands: this browser cannot list them (no getDevices)'
+    case 'none-granted':
+      return 'remembered bands: 0 granted, stored band not found'
+    case 'no-match':
+      return `remembered bands: ${found.granted ?? '?'} granted, stored band not found`
+    case 'error':
+      return `remembered bands: getDevices failed (${found.error ?? 'Error'})`
+  }
+}
+
+function errorName(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'name' in error ? String((error as { name: unknown }).name) : 'Error'
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function sameAuto(a: AutoReconnectStatus, b: AutoReconnectStatus): boolean {
+  return a.running === b.running && a.possible === b.possible && a.reason === b.reason && a.message === b.message && a.enabled === b.enabled
 }
 
 /** The shared client plus the snapshot the hook serves. */
 export class BandController {
   readonly client: BandClient
   readonly actions: BandActions
+  /** This page's claim on the band (owner.ts). */
+  readonly ownership: BandOwnership
+  private readonly log: BandLog
+  private readonly page: PageEnv
   private readonly listeners = new Set<() => void>()
+  private readonly unlisten: (() => void)[] = []
   private readonly pick: () => Promise<Transport>
   private readonly recompute: RecomputeFn
+  private readonly findRemembered: (device: BandDevice) => Promise<RememberResult>
+  private readonly autoStore: AutoStore
+  private readonly autoTimings: AutoTimings
+  /** The clock of the log notes (the client's, so that test logs stay in order). */
+  private readonly logNow: () => number
   private snapshot: BandSnapshot
   private stored: BandDevice | null = null
   private notice: string | null = null
   private localError: string | null = null
   private started: boolean
+  /** True once start() has read the stored band: automatic reconnect waits for it. */
+  private loaded = false
   /** For tests: the support hint given to the constructor, which no later look at the browser replaces. */
   private readonly fixedSupport: SupportHint | undefined
   /** True while the simulator is connected next to a real band's data: its samples are shown, not stored. */
@@ -94,6 +293,30 @@ export class BandController {
   /** The screen wake lock held while history downloads, where the browser has one. */
   private screenLock: WakeLockSentinel | null = null
   private screenWanted = false
+  private screenNoted = false
+  /** Each band's automatic-reconnect switch, as last read or set; missing means not read yet (counts as on). */
+  private readonly autoFlags = new Map<string, boolean>()
+  /** The automatic attempt under way, or null. */
+  private autoRun: Promise<void> | null = null
+  /** Bumped by every tap that connects or disconnects, so an automatic attempt that is waiting gives up. */
+  private autoToken = 0
+  /** The autoToken the attempt under way started with: once a tap or a hand-over bumped it, the attempt is no longer shown. */
+  private autoRunToken = -1
+  /** When this page's automatic attempts started, for the budget. */
+  private autoAttempts: number[] = []
+  /** Set for the rest of the page's life when an automatic attempt met something only the person can fix. */
+  private autoBlocked: { reason: AutoBlock; message: string } | null = null
+  /** The band went to another tab: this page waits for a tap instead of taking it back by itself. */
+  private lostToOtherTab = false
+  /** The tapped connection attempt under way, or null. */
+  private manualRun: Promise<void> | null = null
+  private hiddenAt: number | null = null
+  private hiddenNoted = false
+  private downloadAnnounced = false
+  /** A working link dropped while the page was hidden: the quiet reconnect waits for the page to be visible. */
+  private linkLostPending = false
+  /** Mounted components that show live heart rate (wantLive). */
+  private liveWants = 0
 
   constructor(options: BandControllerOptions = {}) {
     const ingest: IngestFn = async (samples, src) => {
@@ -106,7 +329,33 @@ export class BandController {
       return result
     }
     this.recompute = options.clientDeps?.recompute ?? recomputeHealth
-    this.client = new BandClient({ ...options.clientDeps, ingest, recompute: this.recompute })
+    this.log = options.clientDeps?.log ?? bandLog
+    this.logNow = options.clientDeps?.now ?? (() => Date.now())
+    this.page = options.page ?? browserPage()
+    this.findRemembered = options.remembered ?? ((device) => WebBluetoothTransport.remembered(device.id, device.name))
+    this.autoStore = options.autoStore ?? kvAutoStore
+    this.autoTimings = { ...DEFAULT_AUTO_TIMINGS, ...options.autoTimings }
+    const env = options.ownership === undefined ? browserOwnershipEnv(this.log.tabId) : options.ownership
+    this.ownership = new BandOwnership(env ? { ...env, tabId: env.tabId ?? this.log.tabId } : null, {
+      lost: () => this.onOwnershipLost(),
+      asked: () => this.onOwnershipAsked(),
+      changed: () => {
+        this.refresh()
+        // Another tab started, ended or handed over a connection, and stored its log as it did.
+        void this.log.refresh()
+      },
+      note: (text) => this.note(text),
+    })
+    this.client = new BandClient({
+      ...options.clientDeps,
+      ingest,
+      recompute: this.recompute,
+      // The simulator needs no claim on the band; a real band is written to only by its owner.
+      owner: {
+        owns: (transport) => transport.generation === 'sim' || this.ownership.isOwner(),
+        confirm: (transport) => transport.generation === 'sim' || this.ownership.confirm(),
+      },
+    })
     this.pick = options.pick ?? (() => WebBluetoothTransport.request())
     this.started = options.autoStart === false
     this.fixedSupport = options.support
@@ -123,38 +372,51 @@ export class BandController {
       sync: this.client.sync,
       mode: this.client.mode,
       notice: this.client.notice,
+      owner: 'none',
+      otherTabDownloading: false,
+      auto: { running: false, possible: false, reason: 'no-band', message: AUTO_MESSAGES['no-band'], enabled: true },
+      detailedLog: this.log.detailed,
     }
     const refresh = () => this.refresh()
-    this.client.on('state', () => this.holdScreen())
-    // A wake lock ends whenever the page is hidden, so it is asked for again when the page is back.
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => this.holdScreen())
-    // On an iPhone, Bluetooth comes from a Safari extension the person sets up in another app and
-    // then comes back from; a page restored from the back-forward cache keeps its old answer too.
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') this.recheckSupport()
-      })
-    }
-    if (typeof window !== 'undefined') window.addEventListener('pageshow', () => this.recheckSupport())
+    this.client.on('state', () => {
+      this.holdScreen()
+      this.syncOwnership()
+    })
     this.client.on('state', refresh)
     this.client.on('device', refresh)
     this.client.on('live', refresh)
     this.client.on('battery', refresh)
-    this.client.on('sync', refresh)
+    this.client.on('sync', (progress) => {
+      this.announceDownload(progress)
+      this.refresh()
+    })
+    this.client.on('linkLost', (event) => this.onLinkLost(event))
+    this.updateLiveWanted()
+    this.unlisten.push(
+      this.page.on('visible', () => this.onVisible()),
+      this.page.on('hidden', () => this.onHidden()),
+      this.page.on('pageshow', (persisted) => this.onPageShow(persisted)),
+      this.page.on('pagehide', () => this.onPageHide()),
+    )
     this.actions = {
       connect: () => this.connect({}),
       connectSimulator: (simOptions) => this.connectSimulator(simOptions),
       reconnect: () => this.reconnect(),
-      disconnect: () => this.client.disconnect(),
+      disconnect: () => this.disconnect(),
       syncNow: async (syncOptions) => {
         await this.client.syncNow(syncOptions)
       },
       cancelSync: () => this.client.cancelSync(),
       listenOnly: () => this.connect({ listenOnly: true }),
-      exportLog: () => exportLog(),
+      exportLog: () => this.log.export(Date.now()),
       reprocess: () => reprocessRawChunks({ recompute: this.recompute }),
       forget: () => this.forget(),
       recheckSupport: () => this.recheckSupport(),
+      useBandHere: () => this.useBandHere(),
+      setDetailedLog: (on) => {
+        this.log.setDetailed(on, this.logNow())
+        this.refresh()
+      },
     }
   }
 
@@ -175,20 +437,76 @@ export class BandController {
 
   /**
    * Reads what an earlier visit left: the log, the band last used, and raw frames that were
-   * saved but not decoded (a tab closed in the middle of a download). Runs once, when the
-   * first component subscribes.
+   * saved but not decoded (a tab closed in the middle of a download); then reconnects by itself
+   * where it can. Runs once, when the first component subscribes.
    */
   async start(): Promise<void> {
     this.started = true
     try {
-      await bandLog.load()
+      await this.log.load()
       const devices = await listDevices()
-      this.stored = devices[0] ?? null
-      this.refresh()
-      const pending = await reprocessRawChunks({ onlyUnprocessed: true, recompute: this.recompute })
-      if (pending.chunks > 0) bandLog.note(`start: decoded ${pending.chunks} stored chunks left undecoded by an earlier visit (${pending.records} records)`, Date.now())
+      this.stored = preferredDevice(devices)
+      if (this.stored && isRealDevice(this.stored)) await this.readAutoFlag(this.stored.id)
     } catch (error) {
-      bandLog.note(`start: ${error instanceof Error ? error.message : 'could not read stored band data'}`, Date.now())
+      this.note(`start: ${error instanceof Error ? error.message : 'could not read stored band data'}`)
+    }
+    this.ownership.hello()
+    this.refresh()
+    // Decoded before any new connection, so a new download never races what an earlier one left.
+    try {
+      const pending = await reprocessRawChunks({ onlyUnprocessed: true, recompute: this.recompute })
+      if (pending.chunks > 0) this.note(`start: decoded ${pending.chunks} stored chunks left undecoded by an earlier visit (${pending.records} records)`)
+    } catch (error) {
+      this.note(`start: ${error instanceof Error ? error.message : 'could not decode stored band data'}`)
+    }
+    this.loaded = true
+    // An extension can add Bluetooth to the page after this module was loaded.
+    this.recheckSupport()
+    this.refresh()
+    if (this.mayTryAuto('page-open')) await this.autoReconnect('page-open')
+    else await this.noteRemembered()
+  }
+
+  /**
+   * Says that something on this page shows live heart rate, until the returned function is
+   * called. The live heart-rate keep-alive is sent only while the page is visible and at least
+   * one such screen is mounted (each keep-alive writes console lines into the band's memory,
+   * PROTOCOL.md 3.8). Components use useLiveWanted().
+   */
+  wantLive(): () => void {
+    this.liveWants += 1
+    this.updateLiveWanted()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.liveWants -= 1
+      this.updateLiveWanted()
+    }
+  }
+
+  private updateLiveWanted(): void {
+    this.client.setLiveWanted(this.liveWants > 0 && this.page.visible())
+  }
+
+  /** For tests: stops following the page and closes the hand-over channel. */
+  dispose(): void {
+    for (const stop of this.unlisten.splice(0)) stop()
+    this.ownership.dispose()
+  }
+
+  private note(text: string): void {
+    this.log.note(text, this.logNow())
+  }
+
+  /** At start, when no automatic attempt runs: how many bands this browser allows, for the log (h-sync-review.md 4.8). */
+  private async noteRemembered(): Promise<void> {
+    const device = this.stored
+    if (!device || !isRealDevice(device) || !this.snapshot.supported) return
+    try {
+      this.note(`start: ${rememberNote(await this.findRemembered(device))}`)
+    } catch {
+      // Only a note.
     }
   }
 
@@ -201,11 +519,17 @@ export class BandController {
     if (!this.screenWanted) {
       const lock = this.screenLock
       this.screenLock = null
+      this.screenNoted = false
       if (lock) void lock.release().catch(() => undefined)
       return
     }
     if (this.screenLock || typeof navigator === 'undefined' || typeof document === 'undefined') return
-    if (document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return
+    if (document.visibilityState !== 'visible') return
+    if (!('wakeLock' in navigator)) {
+      if (!this.screenNoted) this.note('screen wake lock: not available in this browser')
+      this.screenNoted = true
+      return
+    }
     navigator.wakeLock.request('screen').then(
       (lock) => {
         if (!this.screenWanted || this.screenLock) {
@@ -213,12 +537,16 @@ export class BandController {
           return
         }
         this.screenLock = lock
+        this.note('screen wake lock: held')
         lock.addEventListener('release', () => {
           if (this.screenLock === lock) this.screenLock = null
         })
       },
       // Low Power Mode and some browsers refuse. The download still runs for as long as the screen stays on.
-      () => undefined,
+      (error: unknown) => {
+        if (!this.screenNoted) this.note(`screen wake lock: refused (${errorName(error)})`)
+        this.screenNoted = true
+      },
     )
   }
 
@@ -227,18 +555,26 @@ export class BandController {
     if (hint === this.snapshot.supportHint) return
     // The sentence that explained why there was no picker no longer describes this browser.
     if (this.localError === supportMessage(this.snapshot.supportHint)) this.localError = null
-    this.snapshot = { ...this.snapshot, supported: hint === 'ok', supportHint: hint, error: this.client.error ?? this.localError }
-    for (const listener of [...this.listeners]) listener()
+    this.snapshot = { ...this.snapshot, supported: hint === 'ok', supportHint: hint }
+    this.refresh(true)
   }
 
-  private refresh(): void {
+  private refresh(force = false): void {
     const c = this.client
     const device = c.device ?? (c.state === 'idle' || c.state === 'disconnected' || c.state === 'error' ? this.stored : null)
     if (c.device) this.stored = c.device
     const s = this.snapshot
     const notice = c.notice ?? this.notice
-    const error = c.error ?? this.localError
+    // While Ember reconnects by itself, the sentence about the lost link waits: it shows only if the attempt fails.
+    const masked = this.autoActive() && (c.state === 'idle' || c.state === 'disconnected' || c.state === 'error') && !c.linkOpen
+    const error = masked ? null : (c.error ?? this.localError)
+    const owner = this.ownership.owner()
+    const otherTabDownloading = this.ownership.otherTab()?.downloading === true
+    const fresh = this.autoStatus()
+    const auto = sameAuto(s.auto, fresh) ? s.auto : fresh
+    const detailedLog = this.log.detailed
     if (
+      !force &&
       s.state === c.state &&
       s.error === error &&
       s.device === device &&
@@ -247,15 +583,62 @@ export class BandController {
       s.battery === c.battery &&
       s.sync === c.sync &&
       s.mode === c.mode &&
-      s.notice === notice
+      s.notice === notice &&
+      s.owner === owner &&
+      s.otherTabDownloading === otherTabDownloading &&
+      s.auto === auto &&
+      s.detailedLog === detailedLog
     ) {
       return
     }
-    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, mode: c.mode, notice }
+    this.snapshot = { ...s, state: c.state, error, device, live: c.live, liveSeries: c.liveSeries, battery: c.battery, sync: c.sync, mode: c.mode, notice, owner, otherTabDownloading, auto, detailedLog }
     for (const listener of [...this.listeners]) listener()
   }
 
-  private async connect(options: ConnectOptions): Promise<void> {
+  // -------------------------------------------------------------- connecting by hand
+
+  /** Runs a tapped connection attempt; afterwards the band's automatic reconnect is on if it reached a real band. */
+  private async manual(run: () => Promise<unknown>): Promise<void> {
+    const previous = this.stored && isRealDevice(this.stored) ? this.stored.id : null
+    // run() is called in this same turn: a picker inside it still counts as opened from the tap.
+    const attempt = (async () => {
+      await run()
+    })()
+    this.manualRun = attempt
+    try {
+      await attempt
+    } finally {
+      if (this.manualRun === attempt) this.manualRun = null
+      const transport = this.client.knownTransport
+      if (this.client.state === 'ready' && transport && transport.id !== SIM_DEVICE_ID && transport.generation !== 'sim') {
+        // Connecting by hand switches automatic reconnect on for this band, and clears a block a tap has fixed.
+        this.autoBlocked = null
+        await this.writeAutoFlag(transport.id, true)
+        // Connecting another band switches it off for the one before.
+        if (previous && previous !== transport.id) await this.writeAutoFlag(previous, false)
+      }
+      this.syncOwnership()
+      this.refresh()
+    }
+  }
+
+  /** Gets the band for this page, or puts the reason in front of the person and resolves false. */
+  private async claim(take = false): Promise<boolean> {
+    const result = await this.ownership.acquire({ take })
+    if (result.ok) {
+      this.noteClaim(result.how)
+      return true
+    }
+    await this.client.connectVia(() => Promise.reject(refusal(result, 'connecting to the band')))
+    return false
+  }
+
+  private noteClaim(how: 'free' | 'already' | 'handed-over' | 'taken' | 'unguarded'): void {
+    if (how === 'handed-over') this.note('band: the other Ember tab handed the band over')
+    if (how === 'taken') this.note('band: this tab took the band')
+  }
+
+  private async connect(options: { listenOnly?: boolean }): Promise<void> {
     if (!this.snapshot.supported) {
       // No picker to open: say why, in the place a screen already shows.
       this.localError = supportMessage(this.snapshot.supportHint)
@@ -265,18 +648,32 @@ export class BandController {
     this.localError = null
     this.notice = null
     this.simDry = false
+    this.lostToOtherTab = false
+    this.stopAuto()
     // The picker is opened in this same turn, before anything is awaited: browsers only allow it straight from a tap.
-    await this.client.connectVia(async () => {
-      const transport = await this.pick()
-      // A real band is about to deliver real data: simulated minutes must be gone before it does.
-      await purgeSimulatedData(this.recompute).catch(() => undefined)
-      return transport
-    }, options)
+    await this.manual(() =>
+      this.client.connectVia(
+        async () => {
+          const transport = await this.pick()
+          // Only one Ember tab talks to the band: the chooser comes first (it needs the tap), the claim right after.
+          const owned = await this.ownership.acquire()
+          if (!owned.ok) throw refusal(owned, 'connecting to the band')
+          this.noteClaim(owned.how)
+          // A real band is about to deliver real data: simulated minutes must be gone before it does.
+          await purgeSimulatedData(this.recompute).catch(() => undefined)
+          // Another tab may have taken the band meanwhile.
+          if (!this.ownership.isOwner()) throw refusal({ why: 'in-use' }, 'connecting to the band')
+          return transport
+        },
+        { listenOnly: options.listenOnly, via: 'chooser' },
+      ),
+    )
   }
 
   private async connectSimulator(options: SimOptions = {}): Promise<void> {
     this.localError = null
     this.notice = null
+    this.stopAuto()
     this.simDry = await hasRealDevice().catch(() => true)
     if (this.simDry) this.notice = 'Demo band: its heart rate is shown here but not saved, because this device already holds data from a real band.'
     await this.client.connect(new SimTransport(options))
@@ -284,38 +681,435 @@ export class BandController {
   }
 
   private async reconnect(): Promise<void> {
-    if (this.client.knownTransport) {
-      await this.client.reconnect()
+    // A quiet reconnect is already under way: let it finish first.
+    if (this.autoRun) {
+      await this.autoRun
+      if (this.client.state === 'ready' || this.client.state === 'syncing') return
+    }
+    this.localError = null
+    this.lostToOtherTab = false
+    this.stopAuto()
+    const known = this.client.knownTransport
+    if (known) {
+      if (known.generation === 'sim' || known.id === SIM_DEVICE_ID) {
+        await this.client.reconnect()
+        return
+      }
+      await this.manual(async () => {
+        if (!(await this.claim())) return
+        await this.client.reconnect({ via: 'same-page' })
+      })
       return
     }
     const device = this.stored
-    if (device?.id === SIM_DEVICE_ID || device?.generation === 'sim') {
+    if (device?.id === SIM_DEVICE_ID) {
       await this.connectSimulator()
       return
     }
-    if (device && this.snapshot.supported) {
-      // Only some browsers can find a band again after a reload; elsewhere the picker has to be shown.
-      const remembered = await WebBluetoothTransport.remembered(device.id)
-      if (remembered) {
-        await this.client.connect(remembered)
-        return
-      }
-      await this.client.connectVia(() => Promise.reject(new TransportError('cancelled', 'reconnecting', 'This browser cannot find the band again by itself after the page was reloaded. Tap Connect and choose it from the list.')))
+    // The sample band of demo data is never connected to: without a real band, Reconnect is Connect.
+    if (device && isRealDevice(device) && this.snapshot.supported) {
+      await this.manual(async () => {
+        // Only some browsers can find a band again after a reload; elsewhere the picker has to be shown.
+        const found = await this.findRemembered(device)
+        this.note(`reconnect: ${rememberNote(found)}`)
+        if (!found.transport) {
+          await this.client.connectVia(() => Promise.reject(new TransportError('cancelled', 'reconnecting', CANNOT_FIND_AGAIN)))
+          return
+        }
+        if (!(await this.claim())) return
+        await purgeSimulatedData(this.recompute).catch(() => undefined)
+        if (!this.ownership.isOwner()) {
+          await this.client.connectVia(() => Promise.reject(refusal({ why: 'in-use' }, 'reconnecting')))
+          return
+        }
+        await this.client.connect(found.transport, { via: 'remembered' })
+      })
       return
     }
     await this.connect({})
   }
 
+  private async useBandHere(): Promise<void> {
+    if (this.autoRun) await this.autoRun
+    this.localError = null
+    this.lostToOtherTab = false
+    this.stopAuto()
+    const known = this.client.knownTransport
+    const device = this.stored
+    await this.manual(async () => {
+      // Taking the band would only stop the other tab if this one then cannot reach it: find it first.
+      let transport: Transport | null = known && known.generation !== 'sim' && known.id !== SIM_DEVICE_ID ? known : null
+      let via: ConnectVia = 'same-page'
+      if (!transport && device && isRealDevice(device) && this.snapshot.supported) {
+        const found = await this.findRemembered(device)
+        this.note(`use the band here: ${rememberNote(found)}`)
+        transport = found.transport
+        via = 'remembered'
+      }
+      if (!transport) {
+        await this.client.connectVia(() => Promise.reject(new TransportError('cancelled', 'taking the band over', 'This tab cannot reach the band without the device chooser. Tap Connect and choose the band.')))
+        return
+      }
+      if (!(await this.claim(true))) return
+      await purgeSimulatedData(this.recompute).catch(() => undefined)
+      if (!this.ownership.isOwner()) {
+        await this.client.connectVia(() => Promise.reject(refusal({ why: 'in-use' }, 'taking the band over')))
+        return
+      }
+      await this.client.connect(transport, { via })
+    })
+  }
+
+  private async disconnect(): Promise<void> {
+    this.stopAuto()
+    // The band this page uses, or else the stored one: automatic reconnect stays off for it until the person connects by hand.
+    const known = this.client.knownTransport
+    const id = known ? (known.id !== SIM_DEVICE_ID && known.generation !== 'sim' ? known.id : null) : this.stored && isRealDevice(this.stored) ? this.stored.id : null
+    if (id) {
+      await this.writeAutoFlag(id, false)
+      this.note('disconnect: automatic reconnect is off for this band until it is connected by hand')
+    }
+    await this.client.disconnect()
+    this.syncOwnership()
+    this.refresh()
+  }
+
   private async forget(): Promise<void> {
+    this.stopAuto()
     const id = this.client.device?.id ?? this.stored?.id
     await this.client.forget()
+    await this.ownership.release()
     this.stored = null
     this.notice = null
+    if (id && id !== SIM_DEVICE_ID) await this.writeAutoFlag(id, false)
     if (id === SIM_DEVICE_ID) await purgeSimulatedData(this.recompute)
     else if (id) await forgetDevice(id)
     const devices = await listDevices().catch(() => [])
-    this.stored = devices[0] ?? null
+    this.stored = preferredDevice(devices)
+    if (this.stored && isRealDevice(this.stored)) await this.readAutoFlag(this.stored.id)
     this.refresh()
+  }
+
+  // -------------------------------------------------------------- one tab owns the band
+
+  /** Lets go of the lock once this page neither connects nor is connected to a real band. */
+  private syncOwnership(): void {
+    if (!this.ownership.holds() || this.manualRun || this.autoRun) return
+    const c = this.client
+    const transport = c.knownTransport
+    const active = c.linkOpen || c.state === 'connecting' || c.state === 'handshaking' || c.state === 'ready' || c.state === 'syncing'
+    if (active && transport && transport.id !== SIM_DEVICE_ID && transport.generation !== 'sim') return
+    void this.ownership.release()
+  }
+
+  /** Another tab took the band: stop at once, write nothing more, and wait for a tap here. */
+  private onOwnershipLost(): void {
+    this.lostToOtherTab = true
+    this.stopAuto()
+    this.client.release('handed-over')
+    this.refresh()
+  }
+
+  /** Another tab asks for the band: keep it while downloading, else hand it over without writing anything. */
+  private onOwnershipAsked(): { busy: true; records: number } | { busy: false } {
+    const sync = this.client.sync
+    if (sync.running) {
+      this.note(`band: another Ember tab asked for the band; this tab is downloading (${sync.records} records so far) and keeps it`)
+      return { busy: true, records: sync.records }
+    }
+    this.note('band: another Ember tab asked for the band; handing it over')
+    this.lostToOtherTab = true
+    this.stopAuto()
+    this.client.release('handed-over')
+    this.refresh()
+    return { busy: false }
+  }
+
+  private announceDownload(progress: SyncProgress): void {
+    if (progress.running === this.downloadAnnounced) return
+    this.downloadAnnounced = progress.running
+    this.ownership.announce(progress.running, progress.records)
+  }
+
+  // -------------------------------------------------------------- automatic reconnect
+
+  private async readAutoFlag(deviceId: string): Promise<void> {
+    try {
+      const on = await this.autoStore.get(deviceId)
+      if (on !== null) this.autoFlags.set(deviceId, on)
+    } catch {
+      // Unknown counts as on.
+    }
+  }
+
+  private async writeAutoFlag(deviceId: string, on: boolean): Promise<void> {
+    this.autoFlags.set(deviceId, on)
+    try {
+      await this.autoStore.set(deviceId, on, Date.now())
+    } catch {
+      // Kept for this page at least.
+    }
+  }
+
+  private attemptsInWindow(now: number): number[] {
+    return this.autoAttempts.filter((t) => now - t < this.autoTimings.windowMs)
+  }
+
+  /** Why Ember cannot reconnect by itself now, regardless of the moment; null when it can. */
+  private autoBlock(now: number): { reason: AutoBlock; message: string } | null {
+    const device = this.stored
+    if (!device || !isRealDevice(device)) return { reason: 'no-band', message: AUTO_MESSAGES['no-band'] }
+    if (!this.snapshot.supported) return { reason: 'unsupported', message: supportMessage(this.snapshot.supportHint) }
+    if (this.autoFlags.get(device.id) === false) return { reason: 'off', message: AUTO_MESSAGES.off }
+    if (this.autoBlocked) return this.autoBlocked
+    if (this.lostToOtherTab || this.ownership.otherTab()?.downloading === true) return { reason: 'other-tab', message: AUTO_MESSAGES['other-tab'] }
+    if (this.attemptsInWindow(now).length >= this.autoTimings.maxAttempts) return { reason: 'attempts-used', message: AUTO_MESSAGES['attempts-used'] }
+    return null
+  }
+
+  private autoStatus(): AutoReconnectStatus {
+    const block = this.autoBlock(Date.now())
+    const device = this.stored
+    return {
+      running: this.autoActive(),
+      possible: block === null,
+      reason: block?.reason ?? null,
+      message: block?.message ?? null,
+      enabled: !device || this.autoFlags.get(device.id) !== false,
+    }
+  }
+
+  /** True when nothing is connected, connecting or still finishing up. */
+  private clientIdle(): boolean {
+    const c = this.client
+    return (c.state === 'idle' || c.state === 'disconnected' || c.state === 'error') && !c.linkOpen && !c.sync.running
+  }
+
+  /** Whether an automatic attempt may start now. A dropped link is checked again once the client has settled. */
+  private mayTryAuto(trigger: AutoTrigger): boolean {
+    if (!this.loaded || this.autoRun || this.manualRun || !this.page.visible()) return false
+    const now = Date.now()
+    const block = this.autoBlock(now)
+    if (block) {
+      if (trigger === 'page-open' || trigger === 'link-lost') this.note(`auto-reconnect (${trigger}): not trying (${block.reason})`)
+      return false
+    }
+    if (trigger !== 'link-lost' && !this.clientIdle()) return false
+    const recent = this.attemptsInWindow(now)
+    const last = recent[recent.length - 1]
+    const gap = this.autoTimings.gapsMs[recent.length] ?? 0
+    if (last !== undefined && now - last < gap) {
+      this.note(`auto-reconnect (${trigger}): not trying, the last attempt was ${Math.round((now - last) / 1000)} s ago`)
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Reconnects to the stored real band by itself where the browser allows it: never with the
+   * device chooser, never to the simulator or the sample band, only in a tab that owns or can
+   * own the band, at most 3 attempts in 10 minutes. Called on page open, when the page becomes
+   * visible or is shown from the back-forward cache, and after a working link drops (then once,
+   * quietly: the lost-link sentence shows only if the attempt fails). Resolves when the attempt,
+   * if any, has ended; never rejects.
+   */
+  autoReconnect(trigger: AutoTrigger): Promise<void> {
+    if (this.autoRun) return this.autoRun
+    if (!this.mayTryAuto(trigger)) return Promise.resolve()
+    const token = this.autoToken
+    const run = this.runAuto(trigger, token)
+      .catch((error: unknown) => this.note(`auto-reconnect (${trigger}): stopped by an unexpected error (${errorName(error)})`))
+      .finally(() => {
+        if (this.autoRun === run) this.autoRun = null
+        this.syncOwnership()
+        this.refresh()
+      })
+    this.autoRun = run
+    this.autoRunToken = token
+    this.refresh()
+    return run
+  }
+
+  /** True while an automatic attempt is under way and no tap or hand-over has stopped it. */
+  private autoActive(): boolean {
+    return this.autoRun !== null && this.autoRunToken === this.autoToken
+  }
+
+  /**
+   * A tap, a hand-over or the page closing: an automatic attempt that is waiting gives up, and a
+   * pending one is dropped. The screen stops showing it at once; a step it already started (a
+   * link being opened) ends on its own, and its link is closed when it opens.
+   */
+  private stopAuto(): void {
+    this.autoToken += 1
+    this.linkLostPending = false
+    this.refresh()
+  }
+
+  private blockAuto(reason: AutoBlock, message: string): void {
+    this.autoBlocked = { reason, message }
+    this.note(`auto-reconnect: stopped for this page (${reason}); a tap on Reconnect is needed`)
+  }
+
+  /** Resolves true once the client is idle (a dropped link finishes storing first), false after `ms`. */
+  private settled(ms: number): Promise<boolean> {
+    if (this.clientIdle()) return Promise.resolve(true)
+    return new Promise<boolean>((resolve) => {
+      const stops: (() => void)[] = []
+      const finish = (value: boolean): void => {
+        clearTimeout(timer)
+        for (const stop of stops) stop()
+        resolve(value)
+      }
+      const timer = setTimeout(() => finish(this.clientIdle()), ms)
+      const check = (): void => {
+        if (this.clientIdle()) finish(true)
+      }
+      stops.push(this.client.on('state', check), this.client.on('sync', check))
+    })
+  }
+
+  /**
+   * After an automatic attempt whose link dropped, or whose handles went stale, on the way (the
+   * first write meeting "Extension reconnecting - please retry"): waits as the link-lost path
+   * does, then says whether one more quiet attempt may run in the same run. It counts against the
+   * budget, and the lost-link sentence shows only if that attempt fails too.
+   */
+  private async mayTryOnceMore(trigger: AutoTrigger, token: number): Promise<boolean> {
+    const failure = this.client.lastFailure
+    // A handshake that failed on a link that is still open says so on screen, as before.
+    if (failure?.code !== 'disconnected' || this.client.linkOpen) return false
+    const t = this.autoTimings
+    const live = (): boolean => token === this.autoToken && this.manualRun === null
+    this.note(`auto-reconnect (${trigger}): the link dropped during the attempt (${failure.stage}); trying once more`)
+    await sleep(t.linkLostWaitMs)
+    if (!live() || !(await this.settled(t.settleMs))) return false
+    const now = Date.now()
+    if (!live() || !this.page.visible() || !this.clientIdle() || !this.ownership.isOwner()) return false
+    const block = this.autoBlock(now)
+    if (block) {
+      this.note(`auto-reconnect (${trigger}): not trying once more (${block.reason})`)
+      return false
+    }
+    this.autoAttempts.push(now)
+    this.note(`auto-reconnect (${trigger}): attempt ${this.attemptsInWindow(now).length} of ${t.maxAttempts} in ${Math.round(t.windowMs / 60_000)} minutes`)
+    return true
+  }
+
+  private async runAuto(trigger: AutoTrigger, token: number): Promise<void> {
+    const t = this.autoTimings
+    const live = (): boolean => token === this.autoToken && this.manualRun === null
+    if (trigger === 'link-lost') {
+      // A visibilitychange and the late link-lost report must not race; the client also stores what it has first.
+      await sleep(t.linkLostWaitMs)
+      if (!live()) return
+      if (!(await this.settled(t.settleMs))) {
+        this.note(`auto-reconnect (${trigger}): the connection did not finish closing; not trying`)
+        return
+      }
+    }
+    const now = Date.now()
+    const device = this.stored
+    if (!live() || !this.page.visible() || !this.clientIdle() || !device || this.autoBlock(now)) return
+    this.autoAttempts.push(now)
+    this.note(`auto-reconnect (${trigger}): attempt ${this.attemptsInWindow(now).length} of ${t.maxAttempts} in ${Math.round(t.windowMs / 60_000)} minutes`)
+    const owned = await this.ownership.acquire()
+    if (!owned.ok) {
+      this.note(`auto-reconnect (${trigger}): ${owned.why === 'busy' ? 'another Ember tab is downloading from the band' : 'another Ember tab has the band'}; not taking it`)
+      return
+    }
+    if (!live()) return
+    // The band this page used before can be reached again through its own device object, which
+    // every browser allows; only after a reload does the browser have to list it (getDevices).
+    // connect() looks up services and subscribes afresh either way: old handles are never reused.
+    const known = this.client.knownTransport
+    let transport: Transport | null = null
+    if (known && known.generation !== 'sim' && known.id !== SIM_DEVICE_ID && known.id === device.id) {
+      transport = known
+      this.note(`auto-reconnect (${trigger}): reconnecting to the band this page used before`)
+    } else {
+      let found: RememberResult
+      try {
+        found = await this.findRemembered(device)
+      } catch (error) {
+        found = { transport: null, reason: 'error', granted: null, error: errorName(error) }
+      }
+      this.note(`auto-reconnect (${trigger}): ${rememberNote(found)}`)
+      if (found.reason === 'name') this.note('auto-reconnect: matched by name; the device id changed')
+      if (found.reason === 'no-getDevices') this.blockAuto('no-getDevices', AUTO_MESSAGES['no-getDevices'])
+      else if (found.reason === 'none-granted' || found.reason === 'no-match') this.blockAuto('not-granted', AUTO_MESSAGES['not-granted'])
+      transport = found.transport
+    }
+    if (!transport || !live()) return
+    await purgeSimulatedData(this.recompute).catch(() => undefined)
+    // Another tab may have asked for the band meanwhile, or the person tapped something.
+    if (!live() || !this.ownership.isOwner() || !this.clientIdle()) return
+    this.simDry = false
+    let state = await this.client.connect(transport, { via: 'automatic' })
+    if (state !== 'ready' && (await this.mayTryOnceMore(trigger, token))) state = await this.client.connect(transport, { via: 'automatic' })
+    if (state === 'ready') {
+      this.note(`auto-reconnect (${trigger}): connected`)
+      return
+    }
+    const failure = this.client.lastFailure
+    this.note(`auto-reconnect (${trigger}): ended ${state}${failure ? ` (${failure.code}, ${failure.stage})` : ''}`)
+    if (failure && (failure.code === 'needs-tap' || failure.code === 'security' || failure.code === 'cancelled' || failure.code === 'unsupported')) {
+      this.blockAuto('needs-tap', failure.code === 'needs-tap' ? failure.message : NEEDS_TAP)
+    }
+  }
+
+  // -------------------------------------------------------------- the page
+
+  private connectionActive(): boolean {
+    const s = this.client.state
+    return s === 'connecting' || s === 'handshaking' || s === 'ready' || s === 'syncing'
+  }
+
+  private onLinkLost(event: BandEvents['linkLost']): void {
+    if (!event.working) return
+    // A hidden page tries once it is visible again (a dropped link is often reported just before).
+    if (this.page.visible()) void this.autoReconnect('link-lost')
+    else this.linkLostPending = true
+  }
+
+  private onHidden(): void {
+    this.updateLiveWanted()
+    this.hiddenAt = Date.now()
+    this.ownership.pageHidden()
+    this.hiddenNoted = this.connectionActive()
+    if (this.hiddenNoted) this.note(this.client.state === 'syncing' ? 'page hidden during download' : 'page hidden while connected')
+    // So other tabs, and an export from another tab, have this page's newest entries.
+    void this.log.flush()
+  }
+
+  private onVisible(): void {
+    this.updateLiveWanted()
+    if (this.hiddenNoted && this.hiddenAt !== null) this.note(`page visible again after ${Math.round((Date.now() - this.hiddenAt) / 1000)} s`)
+    this.hiddenAt = null
+    this.hiddenNoted = false
+    this.ownership.pageVisible()
+    // A wake lock ends whenever the page is hidden, so it is asked for again when the page is back.
+    this.holdScreen()
+    // On an iPhone, Bluetooth comes from a Safari extension the person sets up in another app and then comes back from.
+    this.recheckSupport()
+    void this.log.refresh()
+    const trigger = this.linkLostPending ? 'link-lost' : 'visible'
+    this.linkLostPending = false
+    void this.autoReconnect(trigger)
+  }
+
+  private onPageShow(persisted: boolean): void {
+    // A page restored from the back-forward cache keeps its old answer about Bluetooth.
+    this.recheckSupport()
+    if (persisted) void this.autoReconnect('pageshow')
+  }
+
+  /** The page is going away (or into the back-forward cache): close the link at once without writing, and let go of the band. */
+  private onPageHide(): void {
+    this.stopAuto()
+    this.client.release('page-closing')
+    void this.ownership.release()
+    void this.log.flush()
   }
 }
 
@@ -329,6 +1123,14 @@ export const band = new BandController()
 export function useBand(): BandSnapshot & BandActions {
   const snapshot = useSyncExternalStore(band.subscribe, band.getSnapshot, band.getSnapshot)
   return useMemo(() => ({ ...snapshot, ...band.actions }), [snapshot])
+}
+
+/**
+ * For a component that shows live heart rate: while it is mounted (and `active`) and the page is
+ * visible, the band's live heart rate is kept armed. Without one, no keep-alive is sent.
+ */
+export function useLiveWanted(active = true): void {
+  useEffect(() => (active ? band.wantLive() : undefined), [active])
 }
 
 /**

@@ -4,19 +4,22 @@ import { band, useBandValue } from '@/band'
 import type { BandDevice } from '@/lib/types'
 import { formatNumber } from '@/lib/units'
 import { Button, Card, Meter, useToast } from '@/ui'
-import { formatAgo, formatEta, syncProgressLine, syncSummary } from './logic'
+import { bandStatusLine, formatAgo, formatEta, syncHeadline, syncProgressLine, syncSummary } from './logic'
 import { useNow } from './parts'
 
 /**
  * The line at the top of the Recover tab once a band is known: when it last
  * synced, with "Sync now" while connected or "Connect" when not, and the
- * download's progress while one runs.
+ * download's progress while one runs. While Ember reconnects by itself, or
+ * another Ember tab has the band, the line says so and offers no button.
  */
 export function BandStatus({ known }: { known: BandDevice | undefined }) {
   const state = useBandValue((s) => s.state)
   const mode = useBandValue((s) => s.mode)
   const sync = useBandValue((s) => s.sync)
   const current = useBandValue((s) => s.device)
+  const reconnecting = useBandValue((s) => s.auto.running)
+  const otherTab = useBandValue((s) => s.owner === 'other-tab' && s.supported)
   const now = useNow()
   const toast = useToast()
   const device = current ?? known
@@ -29,38 +32,32 @@ export function BandStatus({ known }: { known: BandDevice | undefined }) {
 
   const syncNow = async () => {
     await band.actions.syncNow()
-    const summary = syncSummary(band.getSnapshot().sync)
+    const summary = syncSummary(band.getSnapshot().sync, { connected: true })
     if (!summary) return
     if (summary.tone === 'warn') toast('The download did not finish. Open the band screen to see why.', { kind: 'error', action: { label: 'Open', onClick: () => navigate('/recover/band') } })
     else toast(summary.title)
   }
 
   if (sync.running) {
-    const fraction = sync.remaining?.fraction
-    const eta = formatEta(sync.remaining?.seconds)
+    const waiting = sync.wait !== null
+    const fraction = waiting ? undefined : sync.remaining?.fraction
+    const eta = waiting ? '' : formatEta(sync.remaining?.seconds)
+    const headline = syncHeadline(sync)
     return (
       <Card>
         <div className="stack stack--tight">
           <div className="split">
-            <span className="recover-band__name grow">Downloading history</span>
+            <span className="recover-band__name grow">{headline === 'Downloading' ? 'Downloading history' : headline}</span>
             <span className="t-small t-muted t-num">{fraction !== undefined ? `${formatNumber(fraction * 100)} %` : ''}</span>
           </div>
-          <Meter label="History downloaded" value={fraction ?? 0} target={1} color="var(--ember)" valueText={fraction !== undefined ? `${Math.round(fraction * 100)} percent` : 'Starting'} />
+          <Meter label="History downloaded" value={fraction ?? 0} target={1} color="var(--ember)" valueText={waiting ? 'Waiting' : fraction !== undefined ? `${Math.round(fraction * 100)} percent` : 'Starting'} />
           <span className="t-small t-muted t-num">{[syncProgressLine(sync), eta].filter(Boolean).join(', ')}</span>
         </div>
       </Card>
     )
   }
 
-  const line = connected
-    ? ago
-      ? `Connected, synced ${ago}`
-      : 'Connected, not synced yet'
-    : busy
-      ? 'Connecting'
-      : ago
-        ? `Synced ${ago}`
-        : 'Not synced yet'
+  const line = bandStatusLine({ state, reconnecting, otherTab, ago })
 
   return (
     <Card>
@@ -75,11 +72,11 @@ export function BandStatus({ known }: { known: BandDevice | undefined }) {
           </span>
         </button>
         {connected && mode === 'full' ? (
-          <Button size="sm" variant="primary" onClick={() => void syncNow()}>
+          <Button size="sm" variant="primary" className="recover-tap" onClick={() => void syncNow()}>
             Sync now
           </Button>
-        ) : !connected ? (
-          <Button size="sm" loading={busy} onClick={() => navigate('/recover/band')}>
+        ) : !connected && !reconnecting && !otherTab ? (
+          <Button size="sm" className="recover-tap" loading={busy} onClick={() => navigate('/recover/band')}>
             Connect
           </Button>
         ) : null}

@@ -2,8 +2,9 @@
 
 This file is the reference for the connection and sync code. It describes what the pure
 protocol core in this folder builds and decodes, and the order in which a client has to talk
-to the band. Nobody working on Ember has had a band in hand: everything here comes from
-reading other people's projects. Read the evidence tags before trusting a line.
+to the band. Until December 2026 everything here came from reading other people's projects.
+Since then one log of Ember talking to a real WHOOP 5.0 (the "owner log", section 0) has
+confirmed some statements and corrected others. Read the evidence tags before trusting a line.
 
 Researched November to December 2026. Firmware changes can make any of it stale.
 
@@ -23,6 +24,13 @@ Every statement or table row ends with a tag in square brackets: level, then sou
 
 Sources are named by repository (list with licences in section 9). "Ember tests" means the
 statement is checked by the unit tests in this folder against the vectors in `testdata/`.
+
+**[A: owner log]** is the diagnostics log Ember exported on the owner's iPhone (Safari with the
+beacio extension) during one evening in December 2026, with the band's own console text that
+came back inside its downloads. One WHOOP 5.0 on firmware 50.41.1.0, several Ember tabs open at
+once. The log holds health data and identifiers, so it stays private and is not in the
+repository: this file quotes only counts and durations from it, never frames, times of day,
+identifiers or readings. Tests reproduce its timing with synthetic frames (`dump.test.ts`).
 
 ### Words
 
@@ -55,17 +63,22 @@ group. Roles [A: NOOP for WHOOP 5.0; A4: whoomp, OpenStrap for WHOOP 4.0]:
 | `commandResponse` (…0003) | COMMAND_RESPONSE (36) | |
 | `events` (…0004) | EVENT (48) | |
 | `data` (…0005) | REALTIME_DATA (40), HISTORICAL_DATA (47), METADATA (49, 56), CONSOLE_LOGS (50); EVENT (48) can show up here during a history transfer | Live type-40 packets are on …0005 [A: mihirsavadi]. |
-| `diagnostics` (…0007) | Firmware crash and diagnostic chunks | Not decoded. A failed subscription here must not abort the connection [B: NOOP]. |
+| `diagnostics` (…0007) | Firmware crash and diagnostic chunks | Not decoded, not stored, contents never logged (6.6). A failed subscription here must not abort the connection [B: NOOP]. |
 
 **Route by packet type, never by characteristic.** [A: NOOP routes this way; the band has been
 seen sending events on the data characteristic.] Use one `Deframer` per notify characteristic:
 a frame never continues on another characteristic [B: all clients reassemble per characteristic].
 
 Subscribe order: `commandResponse`, `events`, `data`, `diagnostics`
-(`notifyCharacteristics(generation)`). NOOP subscribes all of them before the first write and
-subscribes again after the hello write has been acknowledged, because a band refuses
-subscriptions made before the link is encrypted [A: NOOP]. whoof subscribes data, responses,
-events [B: whoof, untested on a WHOOP 5.0]. The order is not known to matter [C].
+(`notifyCharacteristics(generation)`). Ember subscribes all of them before the hello write and
+again after the hello write has been acknowledged. On the owner's band, through beacio on an
+iPhone, no subscription was refused and every characteristic delivered [A: owner log].
+Sources differ on the first round: NOOP's current source does not subscribe the WHOOP 5.0 / MG
+characteristics before the hello at all, because on a link that is not yet encrypted the band
+refuses them and, in one owner's report, that wedged the bond; it subscribes once the hello
+write is confirmed [A: NOOP]. goose and LeonardSEO subscribe first, then write the hello [A].
+whoof subscribes data, responses, events [B: whoof, untested on a WHOOP 5.0]. The order
+within a round is not known to matter [C].
 
 ### 1.2 Standard services
 
@@ -188,6 +201,9 @@ random chunking, injected garbage and single-bit damage.
   `aa0108000001e67123019101363e5c8d` is the one every working client writes first [A: NOOP, mihirsavadi, goose].
 - A COMMAND_RESPONSE has its own band-side counter in inner byte 1 and echoes the command's
   seq in inner byte 3. Match replies on **(opcode, origin seq)** (`ParsedResponse.cmd`, `.originSeq`) [A: NOOP real replies].
+  The band-side counter is one sequence for every client on the link, so gaps in it show which
+  replies a page missed [A: owner log]. Two pages that both send commands can pick the same seq
+  and take each other's replies; Ember lets one page at a time use the band (6.1).
 - Inner byte 1 of every other packet from the band is a band-side counter, except on
   HISTORICAL_DATA where it is the record version [A].
 
@@ -221,15 +237,13 @@ every body that is not exactly the listed shape, by throwing `CommandRefusedErro
 | 7 | REPORT_VERSION_INFO | 4.0 | `00` | read | `reportVersion` |
 | 10 | SET_CLOCK | both | `[u32 unix seconds][00 00 00 00]` | persistent | `setClock` |
 | 11 | GET_CLOCK | both | `00` (or nothing) | read | `getClock` |
-| 14 | TOGGLE_GENERIC_HR_PROFILE | both | `01` on, `00` off | persistent | `setHrBroadcast` |
 | 20 | ABORT_HISTORICAL_TRANSMITS | both | `00` | session | `abortHistory` |
 | 22 | SEND_HISTORICAL_DATA | both | `00` | session | `startHistory` |
 | 23 | HISTORICAL_DATA_RESULT | both | `01` + 8-byte token | persistent | `ackHistory` |
 | 26 | GET_BATTERY_LEVEL | both | `00` | read | `getBatteryLevel` |
 | 34 | GET_DATA_RANGE | both | `00` | read | `getDataRange` |
 | 35 | GET_HELLO_HARVARD | 4.0 | `00` | read | `hello` |
-| 76 | GET_ADVERTISING_NAME_HARVARD | 4.0 | `00` | read | `getAdvertisingName` |
-| 141 | GET_ADVERTISING_NAME | 5.0 | `01` | read | `getAdvertisingName` |
+| 76 | GET_ADVERTISING_NAME_HARVARD | 4.0 | `00` | read | `getAdvertisingName` (WHOOP 4.0 only) |
 | 145 | GET_HELLO | 5.0 | `01` | read | `hello` |
 | 146 | SET_CLOCK_NEW | 5.0 | `01` + `[u32 seconds][u16 sub-seconds]` | persistent | `setClock(…, { variant: 'new' })` |
 | 147 | GET_CLOCK_NEW | 5.0 | `01` | read | `getClock(…, { variant: 'new' })` |
@@ -237,11 +251,26 @@ every body that is not exactly the listed shape, by throwing `CommandRefusedErro
 `DO_NOT_SEND` names the commands that exist and must never be written, with the reason:
 firmware load and install (both generations' sets), reboot and power cycle, FORCE_TRIM (the
 official "erase device" and pointer reset), SET_READ_POINTER, FORGET_BONDS, ship mode, sensor
-and gauge calibration, stored settings, renaming, alarms and haptics, the permanent raw-data
-toggles, certificate and lock commands, raw sensor floods, and ENTER_HIGH_FREQ_SYNC (after
-which one project saw history stop arriving [A: NOOP]). No source publishes an opcode for ship
-mode (only events 37 to 39 show the state exists), so that row has `cmd: null`; it is
-unreachable because every opcode off the allowlist is refused.
+and gauge calibration, stored settings (TOGGLE_GENERIC_HR_PROFILE included), renaming, alarms
+and haptics, the permanent raw-data toggles, certificate and lock commands, raw sensor floods,
+ENTER_HIGH_FREQ_SYNC (after which one project saw history stop arriving [A: NOOP]), and
+GET_ADVERTISING_NAME (141) on a WHOOP 5.0. No source publishes an opcode for ship mode (only
+events 37 to 39 show the state exists), so that row has `cmd: null`; it is unreachable because
+every opcode off the allowlist is refused.
+
+Taken off the allowlist in December 2026 (Ember tests: `commands.test.ts`, "refuses
+GET_ADVERTISING_NAME on a WHOOP 5.0 and TOGGLE_GENERIC_HR_PROFILE everywhere"):
+
+- **141 GET_ADVERTISING_NAME, WHOOP 5.0, any body.** A WHOOP 5.0 project notes that body `01`
+  reboots the band and body `00` is refused with "unsupported revision" [B: brennenawana/openwhoop,
+  a note in its WHOOP 5.0 command code; no other source shows a safe body]. A reboot during a
+  transfer is exactly what this module must never cause, and Ember does not need the name: the
+  device picker shows it. `getAdvertisingName` builds only the WHOOP 4.0 command (76); for a
+  WHOOP 5.0 it throws `CommandRefusedError`.
+- **14 TOGGLE_GENERIC_HR_PROFILE, both generations.** It changes a setting the band keeps
+  (3.9), and the safety rules allow no command that changes stored settings. Ember reads the
+  standard broadcast when the band sends it and never needs to switch it; the `setHrBroadcast`
+  builder is gone.
 
 ### 3.3 Hello
 
@@ -266,6 +295,10 @@ current time; no real hello reply is in the test vectors because it holds a seri
 
 The WHOOP 5.0 tail is only read when the body is at least 104 bytes. The whole `body` of a
 hello response is in `ParsedResponse.body`: do not write it to logs or to a shared export.
+On the owner's band the firmware, battery, clock, on-wrist and broadcast fields decoded to
+plausible values [A: owner log, firmware 50.41.1.0]. The first hello after a reconnect once got
+PENDING and no final reply within 5 s; the second attempt was answered at once [A: owner log],
+so Ember tries the hello twice.
 
 WHOOP 4.0 firmware comes from `REPORT_VERSION_INFO (7)`: body `[0] revision`, then two versions
 of four u32 each, main processor at 1 and Bluetooth processor at 17 (`VersionReply.harvard`,
@@ -309,13 +342,20 @@ Evidence and choices:
   (five zeros, a sub-second count, a single `01`); only the five-zero form is shown acknowledged.
 - `clockOffsetFor(bandUnix, phoneUnix)` gives the seconds to add to a lost clock's timestamps;
   pass it as `ParseOptions.clockOffsetSeconds`. It returns 0 for a plausible band clock.
+- **Sub-seconds count when comparing.** GET_CLOCK (11) is answered on firmware 50.41.1.0. With
+  its sub-second word the owner's band clock was about 0.4 s ahead of the phone; comparing whole
+  seconds only, Ember had logged it 0.3 s behind [A: owner log]. Ember compares
+  `seconds + sub-seconds / 32768` with the phone and sets the clock only when they differ by
+  more than 5 s (Ember tests).
 
 ### 3.5 Battery
 
 - `GET_BATTERY_LEVEL (26)` body `00`. WHOOP 4.0 reply: u16, tenths of a percent [A4: whoomp,
   openwhoop]. WHOOP 5.0 reply: whole percent in the first byte; the one real reply available
   reads 47 on firmware 50.38.1.0 [A: NOOP], which as tenths would be 4.7 %. `BatteryReply.raw`
-  keeps the number as sent. One reply is thin evidence: see open question 6.
+  keeps the number as sent. On the owner's band the reply's byte equalled the percentage that the
+  hello and the standard battery service gave in the same minute [A: owner log, firmware
+  50.41.1.0], which settles open question 6 for that firmware.
 - The hello reply and BATTERY_LEVEL events (4.1) carry tenths of a percent on both generations.
 - Standard battery service `0x2A19`: one byte, `parseBatteryLevel`.
 
@@ -327,13 +367,15 @@ SUCCESS with a 65-byte body [A: NOOP, real replies from several bands; LeonardSE
 | Body offset | Field | `DataRangeReply` |
 |---|---|---|
 | 0 | revision (1) | `revision` |
-| 1 | ring boundary | |
+| 1 | ring boundary (the band's console calls the same page "boundary") | |
 | 5 | read page | `readPage` |
 | 9 | write page (newest data) | `writePage` |
 | 13 | trim page (oldest data a transfer will serve) | `trimPage` |
 | 17 | wrap count | `wrapCount` |
 | 21 | capacity in pages (131072 on every WHOOP 5.0 seen) | `capacityPages` |
 | 33 | oldest clock, unix seconds | `oldestUnix` |
+| 41 | clock of the trim page: the time of the first record the next transfer serves | |
+| 49 | clock of the read page | |
 | 57 | newest clock, unix seconds | `newestUnix` |
 
 All u32. Backlog as the official app computes it: `write − trim`, wrapping through the capacity
@@ -343,22 +385,51 @@ vectors give 494, 2 and 8 pages]. A page is 4096 bytes [A: LeonardSEO]. Clock wo
 same layout is not established; the same sanity checks decide, and `dataRange` is `undefined`
 when they fail [C].
 
+On the owner's band every field above decoded plausibly, and offsets 1, 41 and 49 mean what the
+table says; 37, 45, 53 and 61 look like the sub-second words of the clocks, 25 and 29 are not
+known [A: owner log, three replies]. A batch left unacknowledged moves the read page but not the
+trim page (read = trim + 1 after a dry run); after a reboot read = trim [A: owner log].
+
 ### 3.7 History commands
 
 - `SEND_HISTORICAL_DATA (22)` body `00`: start or continue sending from the trim position
-  [A: NOOP; A4: OpenStrap capture, blog].
+  [A: NOOP; A4: OpenStrap capture, blog]. HISTORY_START follows 0.05 to 0.12 s later [A: owner
+  log, four transfers]. **A SUCCESS reply does not mean a transfer started**: while the band is
+  still in an earlier transfer (5.4), a SEND gets the same SUCCESS reply and starts nothing; it
+  neither restarts nor lengthens that transfer [A: owner log, three times]. After
+  HISTORY_COMPLETE a new SEND starts at once [A: owner log].
 - `HISTORICAL_DATA_RESULT (23)` body `01` + the 8-byte token of the HISTORY_END (4.2), copied
   unchanged [A: NOOP's acknowledgement frame for token `41b6010010000000` is reproduced byte for
   byte; A4: NOOP and OpenStrap do the same on WHOOP 4.0 bands]. `ackHistory(generation, seq, end)` takes the parsed end and copies
   `end.token`; it never rebuilds the token from numbers. Two projects (whoof, whoomp) send the
   trim page followed by zeros instead; that drops the second word and is not used [B].
-- `ABORT_HISTORICAL_TRANSMITS (20)` body `00`: stops a running transfer and trims nothing [B: NOOP, OpenStrap].
+- `ABORT_HISTORICAL_TRANSMITS (20)` body `00`: trims nothing [B: NOOP, OpenStrap]. It does
+  **not** end the transfer: each time Ember sent it after a dry-run batch, the band still re-sent
+  that batch's HISTORY_END four times and left the transfer only at its usual exit, 12.5 s after
+  the first END [A: owner log, three times; the band's console logged the ABORT each time].
+  Every one of those ABORTs reached the band 0.2 to 0.4 s after the END, when the batch had
+  already been sent, so whether ABORT stops a batch that is still streaming is not shown [C].
+  NOOP and OpenStrap describe it as stopping a running transfer [B]. Ember sends it after a dry
+  run's batch, after a damaged batch, when saving fails and when the person cancels a download
+  that has asked, and in every case then treats the band as busy (5.5).
 
 ### 3.8 Live heart rate
 
 `TOGGLE_REALTIME_HR (3)` body `01` starts REALTIME_DATA (40) packets about once a second on the
-data characteristic, `00` stops them [A: mihirsavadi, NOOP; A4: blog capture]. Turn it off when
-the screen that shows it closes. NOOP sends the "on" again every 30 s as a keep-alive [A].
+data characteristic, `00` stops them [A: mihirsavadi, NOOP; A4: blog capture]. On the owner's
+band live heart rate came both as type-40 packets and on the standard `0x2A37`, one packet a
+second on each [A: owner log]. Ember switches it on once per connection and off before it
+disconnects.
+
+**Keep-alive.** NOOP's 30 s keep-alive re-sends the "on" only to a WHOOP 4.0. On a WHOOP 5.0 / MG
+it sends the toggle once per connection after the hello, afterwards only when the wanted state
+changes, and never while history is downloading [A: NOOP]. Every toggle costs flash and download
+time: the owner's band wrote three console lines for each TOGGLE_REALTIME_HR, and those lines
+came back inside later downloads (55 of the 89 frames of one batch, 144 of the 786 frames of one
+download) [A: owner log]. Ember therefore re-sends the "on" at most every 60 s, and only while a
+visible screen shows live heart rate (`useLiveWanted`), not while the standard broadcast has
+delivered a beat in the last 10 s, and never while the band is busy with a history transfer
+(5.5) [C: Ember].
 
 ### 3.9 Standard heart-rate broadcast
 
@@ -368,13 +439,16 @@ opcode is listed as supported but not demonstrated [B]. Sources disagree about t
 mihirsavadi's WHOOP 5.0 (firmware 50.43.2.0) subscribes to `0x2A37` and stays silent until the
 broadcast is enabled [A], NOOP says live heart rate over `0x2A37` works on an unbonded WHOOP 5.0
 / MG [A]. Both can be true if the setting differs between the two bands (the official app has a
-"HR broadcast" switch). The hello reply's `hrBroadcast` says which state the band is in [B].
-Because it is persistent, only send it when the person asks.
+"HR broadcast" switch). The hello reply's `hrBroadcast` says which state the band is in [B];
+on the owner's WHOOP 5.0 it said "on" and `0x2A37` delivered beats [A: owner log, firmware
+50.41.1.0]. Because the setting is persistent, the toggle is on `DO_NOT_SEND` (3.2): Ember reads
+the broadcast when the band sends it and never changes it.
 
 ### 3.10 Advertising name
 
-WHOOP 4.0 `GET_ADVERTISING_NAME_HARVARD (76)` body `00`; WHOOP 5.0 `GET_ADVERTISING_NAME (141)`
-body `01`. Reply body: `[0] revision, [1] length, [2…] ASCII` [A4: OpenStrap capture; B for WHOOP 5.0].
+WHOOP 4.0 `GET_ADVERTISING_NAME_HARVARD (76)` body `00`. Reply body: `[0] revision, [1] length,
+[2…] ASCII` [A4: OpenStrap capture]. The WHOOP 5.0 request, `GET_ADVERTISING_NAME (141)`, is
+refused: body `01` is reported to reboot the band (3.2).
 
 ## 4. What the band sends
 
@@ -412,9 +486,23 @@ with only the first three bytes exists [B: NOOP synthetic].
 
 HISTORY_END fields: `token` = inner 13..20 exactly as sent; `trimPage` = its first u32 (the page
 the band trims to once acknowledged); `wrapWord` = its second u32 (16, 4, 10, 26 in real frames;
-called a wrap count by LeonardSEO [B]); `packetCount` = u32 at inner 9, the number of frames of
-all types the band sent in this batch (50 to 75 in real frames) [B: OpenStrap/edge compares it
-with what arrived]; `tokenProblem` (see 5.4).
+called a wrap count by LeonardSEO [B]; it equals the data range's wrap count on the owner's band
+[A: owner log]); `packetCount` = u32 at inner 9; `tokenProblem` (see 5.4). HISTORY_START carries
+a time and then three words whose meaning is not known (Ember reads no token or count from it);
+HISTORY_COMPLETE carries a time and no token [A: owner log].
+
+**`packetCount` on WHOOP 5.0** is the number of frames the band sent on the data characteristic
+strictly between this batch's HISTORY_START and its HISTORY_END: history records of every
+version, events and console lines, not the START and END themselves [A: owner log, firmware
+50.41.1.0: true of all 34 batches in the log, 41 to 92 frames each, and summed over one download
+it equals the band's own end-of-transfer statistics]. Metadata frames are never counted. An
+earlier reading of this file ("frames of all types in the batch") left START and END open, and
+the simulator used to count them; both are corrected. On WHOOP 4.0 its meaning is not
+established [C]. How Ember uses it: 5.3.
+
+**An unacknowledged HISTORY_END is sent again** every 2.5 s, four times, each time as a new
+frame (new band-side counter and time) with the same token and count [A: owner log, three
+transfers]. What the band does next is in 5.4.
 
 ### 4.3 Live heart rate (type 40)
 
@@ -426,8 +514,9 @@ band's clock is implausible, in which case stamp `hrRaw` with the phone's time.
 ### 4.4 History records (type 47)
 
 Header, both generations: `[47][version @1][flags @2][index u32 @3][unix u32 @7][sub-seconds u16 @11]`
-[A / A4]. `index` counts records; consecutive records differ by 1. Use `(index, unixRaw)` to
-drop repeats after an interrupted transfer.
+[A / A4]. `index` counts records; consecutive records differ by 1. Use `(version, index,
+unixRaw)` to drop repeats after an interrupted transfer: records of different versions can share
+`(index, unixRaw)` (version 26 below) [A: owner log].
 
 **WHOOP 5.0**
 
@@ -440,6 +529,23 @@ drop repeats after an interrupted transfer.
 | 26 | 88 | compact optical burst, 25 samples | yes, raw only | A: NOOP real frames |
 | 16, 17 | | WHOOP MG ECG | no: `{ unknown: true }` | not attempted |
 | 24, 25 | | not known | no: `{ unknown: true }` | one unverified candidate layout (goose); OpenStrap says its WHOOP 5.0 decoder for them was never built |
+
+Version 18 on firmware 50.41.1.0: the records the owner's log holds in full decode to plausible
+values in every field Ember reads, one record per second with the index rising by 1 [A: owner
+log, six records].
+
+Version 26 in a real download [A: owner log, firmware 50.41.1.0; seen through batch summaries
+and counts only, because no version-26 frame was logged in full]: one download of 810 version-18
+records also carried 40 version-26 records, which together describe one optical burst of about
+40 s. The band wrote them to flash 40 to 45 s after the burst, after newer version-18 records,
+so arrival order is not time order: a summary has to take the earliest and the latest time,
+not the first and the last. Every one of the 40 had an `(index, unixRaw)` already used by a
+version-18 record (850 history frames arrived; keyed on `(index, unixRaw)` alone they counted
+as 810), so a repeat key without the version would drop them. LeonardSEO describes such bursts
+as about 40 s long, about every 19 minutes [B: LeonardSEO]. The layout in the table is not yet
+checked against a real version-26 frame of this firmware: Ember now notes the first record of
+each version on every connection and logs it in full when the detailed log is on, so the next
+shared log can settle it. Version 26 gives no heart-rate sample, so it does not reach minute rows or sleep.
 
 Version 18 fields (inner offsets) [A for heart rate, intervals, baselines, skin temperature raw;
 B for the rest: NOOP, LeonardSEO, OpenStrap]:
@@ -544,7 +650,10 @@ GATT operations in a browser must run one at a time: queue every write and every
 4. `startNotifications()` on `commandResponse`, `events`, `data`, then `diagnostics` (ignore a
    failure on the last). On a link that is not encrypted these calls, or the write in step 5,
    fail with a security error [A: mihirsavadi "Insufficient Authentication"]. That is the
-   bonding wall of section 6.2, not a bug.
+   bonding wall of section 6.2, not a bug. NOOP skips this step on a WHOOP 5.0 / MG and
+   subscribes only in step 6, because a refused early subscription wedged one owner's bond
+   [A: NOOP]; on the owner's band Ember's order worked on every connection in the log (1.1)
+   [A: owner log].
 5. Write `hello('whoop5').bytes` to `commandWrite` **with response**. This write is what makes
    the operating system encrypt the link, reusing an existing bond or starting a pairing
    [A: NOOP]. If the band will not bond, the write fails or the band closes the link a few
@@ -586,21 +695,36 @@ records when it is off the wrist [A4: NOOP].
 The band keeps history in a ring of flash pages and hands it out oldest first, starting at its
 trim position. It sends one batch, waits for the acknowledgement, trims, sends the next.
 
+0. Before asking, make sure the band is not still in an earlier transfer (5.4): a request made
+   then is answered SUCCESS and ignored [A: owner log]. Ember waits until the band-busy time
+   of 5.5 has passed.
 1. Write `startHistory(generation, seq)` with response. A COMMAND_RESPONSE for opcode 22
-   follows on `commandResponse` [B]; do not wait on it, the stream is the confirmation.
+   follows on `commandResponse` [A: owner log]; do not wait on it, and do not trust it: only a
+   HISTORY_START shows the transfer began (3.7). No START within 6 s: ask again (5.5).
 2. On `data`: METADATA **HISTORY_START**. Open a batch: clear the batch buffer and the problem flags.
 3. On `data`: **HISTORICAL_DATA (47)** frames, about 56 per batch on a WHOOP 5.0 in normal
-   recording [A: LeonardSEO: 1 778 209 records in 31 833 batches]. EVENT (48), CONSOLE_LOGS (50)
-   and type 52 frames can be mixed in [A: NOOP]. Append every frame's `bytes` to the batch buffer.
+   recording [A: LeonardSEO: 1 778 209 records in 31 833 batches]; 41 to 92 frames per batch
+   (6 to 60 version-18 records) in the owner's log [A: owner log]. EVENT (48), CONSOLE_LOGS (50)
+   and type 52 frames can be mixed in [A: NOOP; A: owner log for events and console lines].
+   Append every frame that arrives on `data` to the batch buffer, once: an exact repeat of a
+   frame already in the batch (the same bytes) is left out. Frames on the `events`
+   characteristic are live events, not part of the batch, and the band does not count them.
 4. On `data`: METADATA **HISTORY_END** with `token`, `trimPage`, `packetCount`.
 5. Decide whether the batch may be acknowledged. All must hold:
    - the connection that received this end is still the current one (never write a token from an earlier connection) [B: OpenStrap/edge];
-   - no `crc32` problem with `type: 47` and no `timeout` problem since the HISTORY_START (a record was lost: do not acknowledge, the band will send the batch again);
+   - this batch's HISTORY_START arrived in this transfer (an END without its START is stored and never acknowledged);
+   - no deframer problem on `data` since the HISTORY_START: garbage, an unknown format, a `crc32` failure of any packet type, or a `timeout` (something was lost or damaged: do not acknowledge, the band will send the batch again) [C: Ember; the owner log had none in 34 batches];
+   - the phone reported no dropped notification on `data` since the last decision (beacio's overflow event, 6.3) [C: Ember];
+   - WHOOP 5.0: at least `packetCount` distinct frames arrived between START and END (4.2). Fewer is a loss; more is noted and loses nothing [A: owner log for the meaning; C: Ember for the rule]. WHOOP 4.0: a difference is only noted;
    - `end.tokenProblem` is null (5.4);
+   - it is not a dry run (a dry run never acknowledges);
    - the batch's raw frames are **durably stored** (the IndexedDB transaction has completed, not merely been started) [A: NOOP, OpenStrap/edge, mihirsavadi all hold the acknowledgement until storage succeeded].
 6. Write `ackHistory(generation, seq, end)` with response. An END with zero records is
    acknowledged like any other [A: NOOP]. From here the band may discard everything up to `trimPage`.
-7. The band sends the next HISTORY_START. Repeat from 2.
+   On the owner's band Ember wrote the acknowledgement 5 to 15 ms after the END in 30 of 32
+   cases [A: owner log].
+7. The band sends the next HISTORY_START, 0.04 to 0.16 s after the acknowledgement (once
+   0.84 s) [A: owner log]. Repeat from 2.
 8. Finish on any of the endings in 5.4.
 
 What the band does with acknowledged data: it moves its trim position to the token's page and
@@ -612,54 +736,91 @@ frames Ember stored are the only copy. Keep them exportable.
 Things to do while downloading:
 
 - Drop repeats: after an interrupted transfer the band re-sends everything after the last
-  acknowledged batch [A: NOOP]. Key on `(record.header.index, record.header.time.unixRaw)`.
-- Compare the number of frames of all types received since HISTORY_START with `packetCount`.
-  Fewer means something was lost. OpenStrap/edge refuses the acknowledgement once for a
-  shortfall, then accepts, because refusing forever stalled its sync [B]. Treat it as a diagnostic.
+  acknowledged batch [A: NOOP; A: owner log, after a dry run and after a reboot]. Key on
+  `(record.header.version, record.header.index, record.header.time.unixRaw)`: a version-26
+  record shares index and time with the version-18 record of the same second (4.4) [A: owner log].
+- Compare the frames received with `packetCount` (step 5). How others do it: OpenStrap/edge
+  compares the count with every frame of the batch except metadata, one-sided (a surplus
+  passes, because the band can re-deliver frames); its first three attempts demand every frame,
+  from the fourth attempt it tolerates up to two missing frames, attempts 1 to 14 answer the
+  END with a failure result and the 15th aborts, and a 2-minute latch outlasts the band's
+  re-offers [B: OpenStrap/edge]. NOOP does not compare and acknowledges after durable storage
+  [B: NOOP]. Ember never accepts a shortfall on a WHOOP 5.0: the batch is stored, not
+  acknowledged, and the round asks again once the band has left the transfer (5.5), at most
+  twice; then the download ends as damaged and the band keeps the batch. An earlier version of
+  this file said OpenStrap/edge "refuses once, then accepts"; that was wrong.
 - Store raw frames whether or not they decode (`unknown: true` records included).
 - Do not send hello, clock or any other command during the transfer except the acknowledgements
-  (and `abortHistory` if the person cancels) [A4: NOOP].
+  (and `abortHistory` to stop) [A4: NOOP]. That includes the live heart-rate keep-alive and
+  every other page on the same link: on the owner's iPhone another tab's keep-alive reached the
+  band in the middle of a download, and the one slow cycle of that download followed it (cause
+  not proven) [A: owner log]. Ember lets one page use the band (6.1). During a transfer it
+  sends only acknowledgements and ABORT; while the band is busy after one (5.5) it sends
+  nothing at all, the next request included. Disconnect then closes the link without switching
+  live heart rate off (the next handshake sets it again), and a reconnect within the busy time
+  writes nothing, not even the hello, until it has passed [C: Ember].
 
 ### 5.4 How a transfer ends
 
 | What arrives | Meaning | Action |
 |---|---|---|
-| METADATA HISTORY_COMPLETE (3) | Nothing left. On a WHOOP 5.0 it can come while up to about 6 pages are still unsent [B: NOOP]. | Stop. No acknowledgement. |
+| METADATA HISTORY_COMPLETE (3) | Nothing left. On a WHOOP 5.0 it can come while up to about 6 pages are still unsent [B: NOOP]. The band ends the transfer at once; a new request starts a new one at once [A: owner log]. | Stop. No acknowledgement. |
+| HISTORY_END that Ember leaves unacknowledged (dry run, damaged batch, saving failed, cancel, caught up) | The band stays in the transfer: it sends the same END again every 2.5 s, four times, then leaves 12.5 s after the first END (2.5 s after the fourth repeat). Until then a SEND is answered SUCCESS and ignored, and ABORT does not shorten the wait [A: owner log, three transfers: exit 12.50 to 12.52 s after the first END, 12.72 to 13.00 s after the START]. | Store the batch, do not acknowledge, and ask again only after the band-busy time (5.5). |
 | HISTORY_END whose `tokenProblem` is not null: trim word `0xFFFFFFFF` | The band's "no valid page" marker. After a transfer that delivered data it means caught up; on the first batch of a session it means the band holds no history (clock or charge state) [A: NOOP]. | Keep what arrived. **Do not acknowledge.** Stop. |
-| Nothing for 60 s | The band went quiet. Common on a deep backlog: a WHOOP 5.0 often ends a session this way instead of sending COMPLETE [A: NOOP]. | End the session without acknowledging the open batch; it will be sent again. |
-| Link lost | | Same; `Deframer.reset()`; reconnect and start again from 5.1. |
+| Nothing for 60 s after the transfer started | The band went quiet. Common on a deep backlog: a WHOOP 5.0 often ends a session this way instead of sending COMPLETE [A: NOOP]. | End the session without acknowledging the open batch; it will be sent again. |
+| No HISTORY_START within 6 s of a request | The band is still in an earlier transfer, or ignored the request [A: owner log for the first]. | Ask again (5.5), at most 3 requests per round. |
+| A reboot | The band keeps its flash pointers: the next download started at the trim page and served everything never acknowledged; the only gap was the time it was off the wrist [A: owner log, one reboot]. At boot its console printed "BLE: Disabled, Abort Historical." [A: owner log], so a reboot presumably ends a transfer too [C]. | Reconnect and sync again. |
+| Link lost | | Same; `Deframer.reset()`; reconnect and start again from 5.1. The band-busy time still applies after the reconnect: the handshake waits for it before its first write [C: Ember; whether the band leaves a transfer when the link drops is not known]. |
 
-Source disagreement on the second row: NOOP acknowledges an END with trim `0xFFFFFFFF` like any
+Source disagreement on the `0xFFFFFFFF` row: NOOP acknowledges an END with trim `0xFFFFFFFF` like any
 other. This module refuses to build that acknowledgement (`ackHistory` throws,
 `endTokenProblem`), because nothing shows what the band does with an acknowledged marker and
 there is no real page to release. The cost is that a band which sent records in that same batch
 will send them again next time; the repeat filter absorbs that. See open question 7.
 
-After a quiet ending in which the trim page advanced, ask again at once with `startHistory`
-while `pagesBehind` is still large; stop when a session does not advance the trim page
+After a quiet ending in which the trim page advanced, ask again with `startHistory` while
+`pagesBehind` is still large; stop when a session does not advance the trim page
 [A: NOOP's auto-continue]. Otherwise NOOP repeats the download every 15 minutes while connected,
 and the official app every 10 minutes with a GET_DATA_RANGE before each [A: NOOP, LeonardSEO].
+Whenever Ember asks again, it first waits out the band-busy time (5.5).
 
 ### 5.5 Timeouts and retries
 
 | Situation | Value | From |
 |---|---|---|
-| Idle watchdog during a transfer, re-armed by every frame of type 47, 48, 49, 50, 56 | 60 s (20 s cut sessions short) | A: NOOP |
-| Band re-sends an unacknowledged HISTORY_END | about every 2.5 s; ignore repeats of a token already being stored | B: OpenStrap/edge (generation not stated) |
+| Idle watchdog during a transfer, re-armed by every frame of type 47, 48, 49, 50, 56 | 60 s, counted only once the HISTORY_START has arrived (20 s cut sessions short) | A: NOOP |
+| Band re-sends an unacknowledged HISTORY_END | every 2.5 s (2.47 to 2.52 s), four times, each a new frame with the same token and count; then it leaves the transfer 12.5 s after the first END. Ignore repeats of a token already handled in this transfer. A copy of an earlier transfer's END that arrives late, after the request but before this transfer's HISTORY_START, does not count: notifications on `data` arrive in order, so everything after the START is this transfer's, and the band serves an unacknowledged batch again with the same token | A: owner log, firmware 50.41.1.0, three transfers; B: OpenStrap/edge; C: Ember for the late copy |
+| **Band busy** after a transfer that left an END unacknowledged (dry run, damaged, saving failed, cancelled, caught up, link lost, handed to another page) | until the first unacknowledged END + 14 s; if no END arrived, the START + 15 s; if no START arrived, the request + 15 s. No request, keep-alive or other command before then, not even live heart rate off on Disconnect; kept across a reconnect, whose handshake waits for it before the hello | C: Ember, with 1.5 to 2 s of margin over A: owner log (exit 12.50 to 12.52 s after the first END; START to END at most 0.51 s) |
+| A stray history frame (a repeated END, an END without its START, a record or metadata outside a download) | busy until at least its arrival + 4 s (the band leaves 2.5 s after its last repeat) | C: Ember, from A: owner log |
+| **Start watchdog**: no HISTORY_START after a request | 6 s (observed: request to START 0.05 to 0.12 s, acknowledgement to next START at most 0.84 s) | C: Ember, from A: owner log |
+| Asking again after the start watchdog | if a stray END arrived since the request, after the band-busy time; if nothing arrived, after 1.5 s. At most 3 requests per round, the third no earlier than 15 s after the first, so a whole exit window has passed even if its repeats were not seen | C: Ember |
+| Damaged batch (stored, not acknowledged) | ABORT, then ask again after the band-busy time; at most 2 retries, then the download ends as damaged | C: Ember |
 | Acknowledgement write fails | retry up to 3 attempts, 200 / 400 / 600 ms apart, then drop the link and reconnect | B: OpenStrap/edge |
 | Wait before the first SEND_HISTORICAL_DATA | about 1.5 s after the clock and data-range exchange | A: NOOP |
 | Reply to an ordinary command | no source gives a figure; allow 5 s, then treat as unanswered | C: Ember |
 | GET_DATA_RANGE | PENDING first, the answer after; allow 10 s in total | A for the two-step reply; C for the figure |
-| Keep-alive while connected | every 30 s (NOOP re-arms live heart rate and polls battery) | A: NOOP |
+| Keep-alive while connected | NOOP: every 30 s, but it re-sends TOGGLE_REALTIME_HR only to a WHOOP 4.0 (3.8). Ember: at most every 60 s, only while a visible screen shows live heart rate, not while the standard broadcast delivered a beat in the last 10 s, never while the band is busy | A: NOOP; C: Ember; A: owner log for the cost (3.8) |
 | Unfinished frame in the deframer | `partialTimeoutMs` of 2000 to 5000 | C: Ember |
 
 A command that comes back FAILURE or UNSUPPORTED is not retried with the same bytes.
+
+All of Ember's values are in `DEFAULT_TIMINGS` (`client.ts`): `busyAfterEndMs` 14 000,
+`busyAfterStartMs` 15 000, `busyAfterRequestMs` 15 000, `strayFrameBusyMs` 4000,
+`startWatchdogMs` 6000, `quietRetryMs` 1500, `maxRequests` 3, `lastRequestAfterMs` 15 000,
+`historyIdleMs` 60 000, `keepAliveMs` 60 000. The band-busy times run on the monotonic clock.
+`dump.test.ts` replays the owner log's timing with synthetic frames and the simulator's model
+of the transfer (a trial download then a sync 2 s and 12.4 s later, a late copy of the trial's
+END between the next request and its START, a stale END during a new request, a request
+ignored three times, a missing frame, a dropped notification, repeated frames, another page
+taking the band mid-download, Disconnect during or right after a transfer, a reconnect within
+the band-busy time).
 
 ### 5.6 Live heart rate
 
 Either write `setRealtimeHr(generation, seq, true)` and read type-40 packets on `data`
 (needs the encrypted link), or subscribe to the standard `0x2A37` (no bond; may be silent, see
-3.9). Write `setRealtimeHr(…, false)` before disconnecting.
+3.9). Write `setRealtimeHr(…, false)` before disconnecting, unless the band may still be in a
+transfer (5.5): then nothing is written and the link just closes.
 
 ### 5.7 Throughput and how long a download takes
 
@@ -682,11 +843,20 @@ Data volume: version-18 frames alone are 124 B × 86 400 = 10.7 MB a day; the pa
 upper bound at 245 × 4096 B × 24 = 24 MB a day. At 120× that is 15 to 35 kB/s, about two batches
 and two acknowledgement writes per second.
 
-**None of this is measured in a browser.** Web Bluetooth adds a JavaScript event per
-notification and gives no control over MTU or connection interval; expect the same order of
-magnitude on Android Chrome and treat any iPhone figure as unknown [C]. The person has to keep
-the page open and the phone near the band for the whole transfer; a transfer cut short loses
-nothing (5.3) and resumes from the last acknowledged batch.
+Measured in a browser: Safari on an iPhone with the beacio extension, WHOOP 5.0, firmware
+50.41.1.0 [A: owner log, two complete downloads]:
+
+- 613 records in 13 batches in 8.4 s (72 times real time) and 810 records in 19 batches in
+  6.6 s (123 times real time; 133 times over the wall-clock span, which included a gap off the
+  wrist).
+- About one version-18 record per second of wear, about 15 s of wear per flash page, and 145 to
+  162 bytes per record once the events and console lines in the batches are counted.
+- A night of 8 hours therefore takes about 4 to 7 minutes on that phone [C, arithmetic].
+
+Web Bluetooth adds a JavaScript event per notification and gives no control over MTU or
+connection interval; nothing is measured on Android Chrome yet, expect the same order of
+magnitude [C]. The person has to keep the page open and the phone near the band for the whole
+transfer; a transfer cut short loses nothing (5.3) and resumes from the last acknowledged batch.
 
 WHOOP 4.0: NOOP describes sessions of about a minute each, oldest first, needing many sessions
 for a deep backlog [A4]; no rate was measured in the sources read.
@@ -700,6 +870,25 @@ official WHOOP app is running on any phone nearby, even in the background, it ho
 and the device picker shows nothing. The person has to quit the official app completely (or
 switch Bluetooth off on the phone that runs it) [A: NOOP, mihirsavadi]. Staying out of the
 official app also avoids firmware updates, which arrive through it (6.4).
+
+**Several pages on one link.** On an iPhone the beacio extension keeps one link to the band for
+the whole browser, and every tab of the site that connected receives every notification:
+history batches another tab asked for, its command replies, and the repeated ENDs of its
+transfers. Background tabs received them up to about 53 s late [A: owner log, five pages in one
+evening]. Each tab that sent commands made trouble for the others: one tab's keep-alive reached
+the band during another tab's download, one tab's dry run left the band in its transfer so that
+another tab's request was ignored, every tab's keep-alive wrote console lines into flash (3.8),
+and in an earlier download the band logged two acknowledgements for several batches [A: owner log].
+So exactly one page uses the band at a time (`owner.ts`: a Web Lock plus a BroadcastChannel);
+the others neither write nor decode what they overhear, and a page that loses the band stops
+writing at once, acknowledgements included. Ownership is checked immediately before every
+write and again as the write leaves the transport's queue; a page that was hidden asks the lock
+manager at both points, so a write queued before iOS suspended the page cannot go out after
+another tab took the band. The lock manager listing another tab, or no tab at all, as the holder
+of the lock this page was granted counts as lost. A tab that hands the band over says
+"released" only once its lock is free, and the asking tab looks for the free lock for about a
+second more, because a lock manager in another process can still list the lock for a moment
+[C: Ember; Ember tests in `owner.test.ts`, `tabs.test.ts`, `dump.test.ts`].
 
 ### 6.2 Bonding and the encrypted link
 
@@ -733,7 +922,8 @@ official app also avoids firmware updates, which arrive through it (6.4).
 Safari on iOS has no Web Bluetooth of its own [P]. Two things provide the standard API there: a
 Safari web extension (beacio) that adds `navigator.bluetooth` to a normal HTTPS Safari tab on
 iOS 18 and later, and browser apps with their own implementation over CoreBluetooth (Bluefy and
-similar) [P: the extension's SDK documentation; nothing here has been tried on the owner's phone].
+similar) [P: the extension's SDK documentation]. On the owner's iPhone, Safari with beacio
+connected, got the encrypted link, streamed live heart rate and completed downloads [A: owner log].
 
 - The extension does not load in a page opened from the Home Screen as a web app, in a Private
   Browsing tab, or in another iPhone browser, and it has to be allowed for the site. A site that
@@ -743,9 +933,25 @@ similar) [P: the extension's SDK documentation; nothing here has been tried on t
 - iOS suspends a page that is in the background. The extension buffers notifications per tab and
   delivers them in order when the page resumes, so timers must not count the time the page was
   suspended (`patientTimeout` in `client.ts`), and a history download needs the page open and
-  the screen on (`useBand.ts` holds a screen wake lock while one runs) [P].
-- If the browser shares the operating system's bond with the official app, the band may need no
-  new pairing (6.2); this is the first thing to find out on the owner's phone (open question 2).
+  the screen on (`useBand.ts` holds a screen wake lock while one runs) [P]. On the owner's
+  phone a live packet from before a suspension of about 8 minutes arrived when the page came
+  back [A: owner log].
+- The buffer is limited (up to one hour and 16 MB per site in the current implementation). When
+  it has to drop notifications, the extension fires a `beacio:overflow` event on the
+  characteristic, with the number lost in `detail.lostCount` when it knows it [P: beacio SDK
+  documentation]. `transport.ts` passes it on as `onOverflow`; during a download a drop on
+  `data` means the batch cannot be complete, so it is stored and not acknowledged (5.3) [C: Ember].
+- **NetworkError after a suspension.** When the owner's page came back after that suspension, its
+  first write failed with `NetworkError: Extension reconnecting - please retry`, the link
+  dropped about 4 s later, and a new Reconnect worked [A: owner log]. Handles taken before a
+  disconnect fail after a reconnect: get the services and characteristics again after every
+  `gatt.connect()` [P: beacio SDK documentation]. Ember treats that error as a lost link and
+  reconnects with fresh handles. When it hits the first write of an automatic reconnect (the
+  page just opened), that attempt tries once more, quietly, before the screen says the
+  connection was lost [C: Ember].
+- On the owner's phone the hello was answered on every connection in the log, so the browser
+  had the encrypted link; whether iOS asked to pair the first time is not in the log (open
+  question 2) [A: owner log].
 
 ### 6.4 Lapsed membership and firmware
 
@@ -768,6 +974,9 @@ similar) [P: the extension's SDK documentation; nothing here has been tried on t
 - Whether the band keeps recording without a membership: nothing in the sources says it stops;
   recording is done by the band on its own and the app is only a reader [C]. `getDataRange` on
   the owner's band answers it directly: `newestUnix` close to now means it is recording.
+- The owner's band, on firmware **50.41.1.0**, was recording, and served history and live heart
+  rate to Ember [A: owner log]. The log cannot show the state of a membership, so this settles
+  nothing for 50.43.x and later.
 
 ### 6.5 How much the band holds
 
@@ -781,11 +990,24 @@ similar) [P: the extension's SDK documentation; nothing here has been tried on t
 - A band that has been in a drawer since the membership lapsed, uncharged, has an empty battery
   and probably a lost clock: charge it, connect, set the clock (5.1 step 8) and expect old
   records, if any, to carry implausible times.
+- A reboot loses nothing. The owner's band rebooted after three double taps (its events: three
+  DOUBLE_TAP, then BOOT and PAIRING_MODE); at boot it rescanned its flash, and the next download
+  started at the old trim page and served everything never acknowledged, continuous apart from
+  the time the band was off the wrist [A: owner log]. That the band's pairing-mode gesture
+  causes such a reboot is plausible but not shown [C].
 
 ### 6.6 Privacy
 
 A hello reply holds the serial number and device key material; the advertised name holds the
 serial. `describeFrame` never prints them. Do not log `ParsedResponse.body` for opcodes 35 and 145.
+
+The diagnostics characteristic is a leak too. Soon after connecting, the owner's band sent two
+chunks there, 244 and 55 bytes, that are not WHOOP frames; they hold the firmware and hardware
+strings and a long identifier in plain text (their format is not established; one reading is a
+crash-report format) [A: owner log]. Ember never deframes them: the log notes their length
+only, with "contents withheld", and they are not stored. History records are left out of the
+log unless the person switches the detailed log on; then only the first records of each
+connection, and the first of each version, are logged with their readings.
 
 ## 7. Where sources disagreed, and what this module does
 
@@ -799,12 +1021,17 @@ serial. `describeFrame` never prints them. Do not log `ParsedResponse.body` for 
 | Event id width, battery number width | u16 / u32 (OpenStrap) vs u8 / u16 (app-derived schema) | narrow; identical on all real frames | 4.1 |
 | Console text start | after a control byte (real frames) vs first byte (OpenStrap) | skip a leading control byte | 4.5 |
 | WHOOP 4.0 motion words | big-endian / 1875 (openwhoop) vs little-endian / 4096 (OpenStrap, NOOP) | little-endian / 4096 | 4.4 |
-| WHOOP 5.0 battery reply | whole percent (one real reply) vs tenths (WHOOP 4.0 habit) | whole percent | 3.5 |
+| WHOOP 5.0 battery reply | whole percent (one real reply; the owner log agrees) vs tenths (WHOOP 4.0 habit) | whole percent | 3.5 |
 | R-R unit on WHOOP 5.0 | 1/1024 s (standard, first readings) vs ms (measured) | ms | 4.6 |
 | `0x2A37` without a bond | silent until enabled (mihirsavadi) vs works (NOOP) | handle both | 3.9 |
-| Standard broadcast toggle on WHOOP 5.0 | listed vs never demonstrated | allowed, flagged persistent | 3.9 |
+| Standard broadcast toggle | listed for both generations vs a stored setting that reading data never needs | refused (`DO_NOT_SEND`) | 3.2, 3.9 |
+| GET_ADVERTISING_NAME (141) on WHOOP 5.0 | listed with body `01` vs body `01` reboots the band (brennenawana/openwhoop) | refused (`DO_NOT_SEND`) | 3.2, 3.10 |
 | WHOOP 5.0 versions 24 / 25 | one candidate layout (goose) vs "never built" (OpenStrap) | returned as unknown | 4.4 |
-| Subscribe order | responses, events, data (NOOP) vs data, responses, events (whoof) | NOOP's | 1.1 |
+| Subscribe order | before the hello and again after it (goose, LeonardSEO; worked on the owner's band) vs only after the hello on WHOOP 5.0 / MG (NOOP); responses, events, data (NOOP) vs data, responses, events (whoof) | before and after; responses, events, data | 1.1 |
+| ABORT_HISTORICAL_TRANSMITS | stops a running transfer (NOOP, OpenStrap) vs the band stays in the transfer until its exit, 12.5 s after the first unacknowledged END (owner log) | band treated as busy after every ABORT | 3.7, 5.5 |
+| `packetCount` | frames of all types in the batch (OpenStrap/edge, which tolerates two missing from its fourth attempt) vs frames strictly between START and END on the data characteristic (owner log, 34 of 34 batches) | the owner log's meaning; on WHOOP 5.0 a shortfall is never acknowledged | 4.2, 5.3 |
+| Repeat key for history records | `(index, time)` vs `(version, index, time)` (a version-26 record shares index and time with a version-18 one, owner log) | `(version, index, time)` | 4.4, 5.3 |
+| Keep-alive | NOOP re-arms every 30 s (this file's earlier reading) vs NOOP re-arms only a WHOOP 4.0 (its current source) | at most every 60 s, only while a visible screen shows live heart rate | 3.8, 5.5 |
 | Filler R-R of 500 ms | drop (tanarchytan) vs keep | kept; left to analytics | 4.7 |
 
 ## 8. Open questions, by risk
@@ -815,37 +1042,55 @@ Each has the cheapest experiment the owner can run with the band and a diagnosti
    (6.4) Experiment: connect, read the firmware from the hello reply, turn live heart rate on
    for 30 s, then ask for history once. Record: firmware string, whether type-40 packets
    arrive, whether HISTORY_START and type-47 frames arrive, any CONSOLE_LOGS text. Before that,
-   do not open the official app (it may update the firmware).
+   do not open the official app (it may update the firmware). Firmware 50.41.1.0 handed out
+   both [A: owner log]; still open for 50.43.x and later.
 2. **Can a browser on the owner's phone get the encrypted link?** (6.2, 6.3) Experiment: with
    the official app quit, connect and write the hello. Success is a COMMAND_RESPONSE for opcode
    145. On a security error: try once more after putting the band in pairing mode; note exactly
-   which call failed and with what message.
+   which call failed and with what message. Answered for Safari with beacio on the owner's
+   iPhone: yes (6.3) [A: owner log].
 3. **Does the band still hold history, and is it still recording?** Experiment: `getDataRange`;
    `pagesBehind`, `oldestUnix`, `newestUnix` answer it. Reading does not change anything.
+   Answered for the owner's band: yes to both (6.4) [A: owner log].
 4. **Is acknowledging safe to do before the person has decided to leave the official app for
    good?** It is irreversible (5.3). Experiment: none needed; offer a "download without
    acknowledging" dry run first (receive one batch, store it, send `abortHistory` instead of the
-   acknowledgement) and compare the decoded heart rate with what the person remembers.
+   acknowledgement) and compare the decoded heart rate with what the person remembers. Ember
+   offers this as the trial download; afterwards the band stays in its transfer for about 13 s
+   and ignores requests (5.4), which Ember now waits out.
 5. **Clock opcodes on the owner's firmware.** Experiment: `getClock` with both variants; note
-   which answers and with which result code.
-6. **WHOOP 5.0 battery reply unit.** Experiment: compare `getBatteryLevel`'s `raw` with the
-   hello reply's `batteryPercent` and the standard `0x2A19` in the same minute.
+   which answers and with which result code. GET_CLOCK (11) is answered on 50.41.1.0 [A: owner
+   log]; 146 / 147 were not needed and are untried.
+6. **WHOOP 5.0 battery reply unit.** Answered for 50.41.1.0: whole percent (3.5) [A: owner log].
 7. **What follows an unacknowledged END with trim `0xFFFFFFFF`.** Experiment: when one arrives,
    log what the band sends in the next 60 s (COMPLETE, a repeat every 2.5 s, or silence).
-8. **Browser throughput.** Experiment: time one hour of backlog and count frames; compare with 5.7.
-9. **`packetCount` meaning on WHOOP 5.0.** Experiment: log it beside the number of frames of
-   each type received in the batch, for ten batches.
-10. **Standard broadcast toggle on a WHOOP 5.0** (3.9). Experiment: only if the person wants
-    `0x2A37` and it is silent: send `setHrBroadcast(…, true)`, watch for event 24 and for notifications.
+8. **Browser throughput.** Answered for Safari with beacio on an iPhone: 72 to 133 times real
+   time (5.7) [A: owner log]. Still open for Android Chrome.
+9. **`packetCount` meaning on WHOOP 5.0.** Answered for 50.41.1.0: the frames strictly between
+   HISTORY_START and HISTORY_END on the data characteristic (4.2) [A: owner log, 34 batches].
+   Every batch line in the log still shows frames received beside the band's count, so a
+   firmware that counts differently shows up at once. Open for WHOOP 4.0.
+10. **Standard broadcast toggle on a WHOOP 5.0** (3.9). Closed: the toggle changes a stored
+    setting and is refused (3.2). The owner's band had the broadcast on [A: owner log].
 11. **WHOOP 4.0 data-range layout and capacity.** Only with a WHOOP 4.0: log the raw body of a
     GET_DATA_RANGE reply.
 12. **WHOOP 5.0 versions 16, 17, 24, 25.** Count the `unknown` records by version and length
     during a normal download; their raw frames are kept, so a later decoder can read them.
+13. **Version 26 layout on a real frame** (4.4). Experiment: one download with the detailed log
+    on; the first version-26 record is logged in full and can be checked against the table.
+14. **Does ABORT stop a batch that is still streaming?** (3.7) Low risk: Ember treats the band
+    as busy after every ABORT either way.
+15. **Does live heart rate lapse on a WHOOP 5.0 without a keep-alive?** (3.8) NOOP sends no
+    periodic re-arm to a WHOOP 5.0 and reports live data working. Experiment: keep a screen with
+    live heart rate open for 5 minutes and check that type-40 packets keep arriving between
+    re-arms (the log has one line a minute).
 
 ## 9. Sources
 
 Read only; none of their code was run or copied. Byte layouts, numbers and checksums are facts;
 the implementation and the test generator (`testdata/generate.py`) are written independently.
+The owner log is not a repository: it is described in section 0, stays private, and nothing
+from it (frames, identifiers, times, readings) is in this folder.
 
 | Repository | Licence | Used for | Frames in `testdata/` |
 |---|---|---|---|
@@ -857,10 +1102,11 @@ the implementation and the test generator (`testdata/generate.py`) are written i
 | andyguzmaneth/whoop4-ble | MIT | WHOOP 4.0 frames | yes, cited per frame |
 | mihirsavadi/whoop-ble | none stated | bonding wall, Web Bluetooth attempt, live results on firmware 50.43.2.0 | none |
 | jonahgeorge/whoomp and forks | none stated | WHOOP 4.0 over Web Bluetooth, enums | none |
-| openwhoop (several forks) and bWanShiTong's write-up ("blog") | none stated | WHOOP 4.0 captures of the official app, record layouts | none |
+| openwhoop (several forks, brennenawana/openwhoop among them) and bWanShiTong's write-up ("blog") | none stated | WHOOP 4.0 captures of the official app, record layouts; the GET_ADVERTISING_NAME reboot note (brennenawana) | none |
 | b-nnett/goose and forks | none stated | WHOOP 5.0 hello frame, candidate layouts | none |
 | JakeP2400/whoof | MIT | alternative WHOOP 5.0 client (untested on hardware) | none |
-| tanarchytan/whoop-rs | none stated | analysis rules | none |
+| tanarchytan/whoop-rs | PolyForm Noncommercial (its `Cargo.toml`) | analysis rules | none |
+| beacio SDK (ioswebble-sdk) | MIT | iPhone behaviour: notification buffering, the overflow event, stale handles after a reconnect | none |
 | WebBluetoothCG/registries | W3C | GATT blocklist | none |
 
 Vectors that may not be committed are still used: `external.test.ts` runs every research frame

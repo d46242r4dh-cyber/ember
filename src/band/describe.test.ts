@@ -75,6 +75,17 @@ describe('describeFrame', () => {
     expect(describeFrame(damaged)).toBe('gen5 from band: HISTORY v18, 2 records, 14:13:20 to 14:13:20 (+1 damaged or stray stretches)')
   })
 
+  it('spans the earliest to the latest time when records do not arrive in time order', () => {
+    // A version 26 record comes 40 to 45 s after the records it covers (PROTOCOL.md 5.3): the last record is not the newest.
+    const inner = hex5('r18_worn').slice(8, -4)
+    const at = (unix: number) => {
+      const copy = inner.slice()
+      new DataView(copy.buffer).setUint32(7, unix, true)
+      return wrapInner('whoop5', copy, { direction: 'fromBand' })
+    }
+    expect(describeFrame(concatBytes(at(1790000010), at(1790000011), at(1790000000)))).toBe('gen5 from band: HISTORY v18, 3 records, 14:13:20 to 14:13:31')
+  })
+
   it('says so when the bytes are not a frame', () => {
     expect(describeFrame(new Uint8Array(0))).toBe('empty')
     expect(describeFrame(hexToBytes('0102030405'))).toBe('not a WHOOP frame: 5 bytes, no frame start byte')

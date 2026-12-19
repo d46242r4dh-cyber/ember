@@ -12,6 +12,8 @@ import { band } from '@/band'
  * error       the band refuses to pair (the handshake fails)
  * lost        the link drops in the middle of a download
  * silent      the band accepts the connection and never answers
+ * waiting     a trial download, then a download that waits for the band to finish it
+ * no-start    the band answers every history request and never starts sending
  *
  * This module is imported only when import.meta.env.DEV is true (see the two
  * screens), so it is not part of a production build.
@@ -37,6 +39,15 @@ const FIXTURES: Record<string, () => Promise<void>> = {
   },
   silent: async () => {
     await band.actions.connectSimulator({ faults: { silent: true } })
+  },
+  waiting: async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, historySeconds: 6 * 3600, recordsPerBatch: 600 })
+    await band.actions.syncNow({ dryRun: true })
+    void band.actions.syncNow()
+  },
+  'no-start': async () => {
+    await band.actions.connectSimulator({ batteryPct: 82, faults: { ignoreHistoryRequests: 3 } })
+    void band.actions.syncNow()
   },
 }
 

@@ -5,18 +5,26 @@ import { DAY_MS } from '@/lib/dates'
 import { ingestSamples } from '@/lib/health/store'
 import { getKv } from '@/lib/settings'
 import type { BandSample, ISODate } from '@/lib/types'
+import { hexToBytes } from './bytes'
 import { BandClient } from './client'
+import { decodeFrame, wrapInner } from './framing'
+import type { Frame } from './framing'
 import { BandLog } from './log'
 import { SimTransport } from './sim'
 import {
   MinuteBatcher,
+  SAMPLE_DEVICE_ID,
   cleanSample,
   decodeChunk,
+  decodeHistoryFrames,
   forgetDevice,
   hasRealDevice,
+  isRealDevice,
+  listDevices,
   loadHistoryTail,
   markChunksProcessed,
   noteSimulatedRange,
+  preferredDevice,
   pruneRawChunks,
   purgeSimulatedData,
   rawStorageStats,
@@ -24,6 +32,8 @@ import {
   saveDevice,
   writeRawChunk,
 } from './store'
+import whoop5 from './testdata/whoop5-frames.json'
+import type { FrameVector } from './testkit'
 import { SIM_DEVICE_ID } from './transport'
 
 const T0 = new Date(2026, 5, 10, 10, 0, 0).getTime()
@@ -43,7 +53,7 @@ async function download(): Promise<void> {
     now: () => T0,
     log: new BandLog({ persist: false }),
     recompute: async () => undefined,
-    timings: { replyMs: 200, dataRangeMs: 300, historyIdleMs: 300, liveFlushMs: 1000, keepAliveMs: 60_000, preHistoryMs: 0, ackRetryMs: [5], partialFrameMs: 100, probeFlushMs: 20 },
+    timings: { replyMs: 200, dataRangeMs: 300, historyIdleMs: 300, liveFlushMs: 1000, keepAliveMs: 60_000, preHistoryMs: 0, ackRetryMs: [5], partialFrameMs: 100, probeFlushMs: 20, busyAfterEndMs: 250, busyAfterStartMs: 300, busyAfterRequestMs: 300, strayFrameBusyMs: 80, startWatchdogMs: 200, quietRetryMs: 20, maxRequests: 3, lastRequestAfterMs: 300 },
   })
   expect(await client.connect(transport)).toBe('ready')
   expect((await client.syncNow()).outcome).toBe('complete')
@@ -178,6 +188,38 @@ describe('reprocessRawChunks', () => {
     expect(new Set(tail.map((s) => Math.floor(s.ts / 60))).size).toBe(2)
     expect(Math.max(...tail.map((s) => s.ts))).toBe(T0 / 1000 - 1)
   })
+
+  it('finds the newest history for the tail behind newer probe chunks', async () => {
+    await download()
+    const before = await loadHistoryTail('store-band', { nowUnix: NOW / 1000 })
+    expect(before).toHaveLength(65)
+    // Frames Ember could not use, kept after the download.
+    for (let i = 0; i < 8; i++) await writeRawChunk('store-band', 'probe', [FRAME], NOW)
+    expect(await loadHistoryTail('store-band', { nowUnix: NOW / 1000 })).toEqual(before)
+  })
+})
+
+describe('decodeHistoryFrames', () => {
+  const vectors = whoop5.ember as FrameVector[]
+  const innerOf = (name: string) => hexToBytes(vectors.find((v) => v.name === name)?.hex ?? '').slice(8, -4)
+  const frameOf = (inner: Uint8Array, index: number, unix: number): Frame => {
+    const copy = inner.slice()
+    const view = new DataView(copy.buffer)
+    view.setUint32(3, index, true)
+    view.setUint32(7, unix, true)
+    const decoded = decodeFrame('whoop5', wrapInner('whoop5', copy, { direction: 'fromBand' }))
+    if (!decoded.ok) throw new Error(decoded.reason)
+    return decoded.frame
+  }
+
+  it('tells a version 26 record from the version 18 record with the same counter and time', () => {
+    // The owner's band writes both for the same moment (PROTOCOL.md 5.3); only an exact repeat is the same record.
+    const v18 = frameOf(innerOf('r18_worn'), 90_000_000, 1790000000)
+    const v26 = frameOf(innerOf('r26_optical_burst'), 90_000_000, 1790000000)
+    const keys = decodeHistoryFrames([v18, v26, v18]).keys
+    expect(keys).toHaveLength(3)
+    expect(new Set(keys).size).toBe(2)
+  })
 })
 
 describe('simulated data', () => {
@@ -197,5 +239,35 @@ describe('simulated data', () => {
     expect(await db.rawChunks.count()).toBe(0)
     expect(await getKv('band:simRange', 'gone')).toBeNull()
     expect(await purgeSimulatedData(async () => undefined, NOW)).toEqual([])
+  })
+})
+
+describe('device order', () => {
+  it('puts real bands first, then anything not identified, then the simulator and the sample band', async () => {
+    // The sample band of demo data was loaded after the real band was last seen.
+    await saveDevice(SAMPLE_DEVICE_ID, { name: 'Sample band', generation: 'sim', lastSeenAt: NOW })
+    await saveDevice(SIM_DEVICE_ID, { name: 'Demo', generation: 'sim', lastSeenAt: NOW - 1 })
+    await saveDevice('strap-1', { name: 'Heart rate strap', generation: 'hrs', lastSeenAt: T0 - 5_000 })
+    await saveDevice('band-1', { name: 'WHOOP 5AG0000001', generation: 'whoop5', lastSeenAt: T0 })
+    await saveDevice('odd-1', { name: 'Band', generation: 'unknown', lastSeenAt: NOW })
+    const devices = await listDevices()
+    expect(devices.map((d) => d.id)).toEqual(['band-1', 'strap-1', 'odd-1', SAMPLE_DEVICE_ID, SIM_DEVICE_ID])
+    expect(preferredDevice(devices)?.id).toBe('band-1')
+    expect(preferredDevice([...devices].reverse())?.id).toBe('band-1')
+    expect(preferredDevice([])).toBeNull()
+    expect(isRealDevice({ id: 'band-1', generation: 'whoop5' })).toBe(true)
+    expect(isRealDevice({ id: SAMPLE_DEVICE_ID, generation: 'whoop5' })).toBe(false)
+    expect(isRealDevice({ id: 'any', generation: 'sim' })).toBe(false)
+    expect(isRealDevice({ id: 'any', generation: 'unknown' })).toBe(false)
+    expect(await hasRealDevice()).toBe(true)
+  })
+
+  it('takes the sample band out with the simulated data before a real band connects', async () => {
+    await saveDevice(SAMPLE_DEVICE_ID, { name: 'Sample band', generation: 'sim', lastSeenAt: NOW })
+    await saveDevice(SIM_DEVICE_ID, { name: 'Demo', generation: 'sim', lastSeenAt: NOW })
+    await saveDevice('band-1', { name: 'WHOOP 5AG0000001', generation: 'whoop5', lastSeenAt: T0 })
+    expect(await hasRealDevice()).toBe(true)
+    await purgeSimulatedData(async () => undefined, NOW)
+    expect((await listDevices()).map((d) => d.id)).toEqual(['band-1'])
   })
 })

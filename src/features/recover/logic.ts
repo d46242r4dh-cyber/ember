@@ -4,7 +4,10 @@
  * looks like, how the recovery inputs are laid out, and the short sentences
  * about time and downloads. The health maths itself lives in src/lib/health.
  */
+import type { BandState } from '@/band/client'
+import type { BandOwner } from '@/band/owner'
 import type { SupportHint } from '@/band/transport'
+import type { AutoReconnectStatus } from '@/band/useBand'
 import { DAY_MS, HOUR_MS, MINUTE_MS, addDays, startOfDayMs } from '@/lib/dates'
 import { baselineBefore, baselineStage, typicalRange, type Baseline, type BaselineStage, type NightVitals } from '@/lib/health/baselines'
 import { RECOVERY_INTERCEPT, recoveryScore, type RecoveryResult } from '@/lib/health/recovery'
@@ -70,8 +73,9 @@ export function hoursClock(minutes: number): string {
 export function formatEta(seconds: number | null | undefined): string {
   if (!isNum(seconds) || seconds < 0) return ''
   if (seconds < 3) return 'almost done'
-  if (seconds < 50) return `about ${Math.max(5, Math.round(seconds / 5) * 5)} s left`
-  return `about ${Math.max(1, Math.round(seconds / 60))} min left`
+  // A no-break space keeps a number with its unit when the line wraps.
+  if (seconds < 50) return `about ${Math.max(5, Math.round(seconds / 5) * 5)}\u00a0s left`
+  return `about ${Math.max(1, Math.round(seconds / 60))}\u00a0min left`
 }
 
 // ---------------------------------------------------------------- the band in words
@@ -119,8 +123,15 @@ export interface SyncView {
   from: number | null
   to: number | null
   message: string
-  /** How the last download ended, in the band client's words (complete, caught-up, dry-run, cancelled, quiet, ...). */
+  /** How the last download ended, in the band client's words (complete, caught-up, dry-run, cancelled, quiet, no-start, ...). */
   outcome?: string | null
+  /**
+   * Set while a running download waits before asking the band: 'band-busy' while the band is
+   * still in an earlier transfer, 'no-start' before asking again after the band did not start.
+   */
+  wait?: { reason: string; seconds: number } | null
+  /** How long the download waited for the band to finish an earlier transfer, ms. */
+  waitedMs?: number
 }
 
 export interface SyncSummary {
@@ -129,7 +140,7 @@ export interface SyncSummary {
   detail?: string
 }
 
-const SYNC_TROUBLE = /dropped|damaged|could not save|went quiet|did not send|stopped accepting/i
+const SYNC_TROUBLE = /dropped|damaged|could not save|went quiet|did not send|did not start|stopped accepting/i
 
 /**
  * How the last download ended, for the band screen: one plain headline and,
@@ -143,11 +154,17 @@ function outcomeOfSentence(message: string): string | null {
   return SYNC_TROUBLE.test(message) ? 'quiet' : null
 }
 
-export function syncSummary(sync: SyncView): SyncSummary | null {
+export function syncSummary(sync: SyncView, options: { connected?: boolean } = {}): SyncSummary | null {
   if (sync.running || !sync.message) return null
   const records = isNum(sync.records) ? Math.max(0, Math.round(sync.records)) : 0
   const outcome = sync.outcome ?? outcomeOfSentence(sync.message)
   const sentence = (prefix: RegExp) => sync.message.replace(prefix, '').replace(/^./, (c) => c.toUpperCase())
+  // Ember reconnected by itself after the link dropped mid-download: the band module's sentence
+  // ("... hold the band close and reconnect") no longer fits a connected screen.
+  if (options.connected && outcome === 'link-lost') {
+    const got = records > 0 ? `${formatNumber(records)} ${records === 1 ? 'record' : 'records'} received before it stopped ${records === 1 ? 'is' : 'are'} saved, and the band keeps the rest.` : 'The band keeps everything it holds.'
+    return { tone: 'info', title: 'The download was interrupted.', detail: `${got} Tap Sync again to continue.` }
+  }
   switch (outcome) {
     case 'complete':
     case 'caught-up': {
@@ -156,13 +173,15 @@ export function syncSummary(sync: SyncView): SyncSummary | null {
         return {
           tone: 'good',
           title: `Downloaded ${formatSpan(Math.abs(sync.to - sync.from))}. Sleep and recovery are updated.`,
-          detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.`,
+          detail: `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}.${waitedLine(sync.waitedMs)}`,
         }
       }
       return { tone: 'info', title: 'Already up to date.', detail: sentence(/^Up to date:\s*/) }
     }
     case 'dry-run':
       return { tone: 'good', title: 'The trial download worked.', detail: sentence(/^Trial download:\s*/) }
+    case 'no-start':
+      return { tone: 'warn', title: records > 0 ? 'The download did not finish.' : 'The band did not start sending history.', detail: sync.message }
     case 'cancelled':
     case 'refused':
     case null:
@@ -172,12 +191,279 @@ export function syncSummary(sync: SyncView): SyncSummary | null {
   }
 }
 
-/** "1,240 records, Fri 14:00 to Sat 09:30" while a download runs. */
+/** A download that waited for the band says so (the client's own sentence carries the same words). */
+function waitedLine(waitedMs: number | undefined): string {
+  if (!isNum(waitedMs) || waitedMs < 500) return ''
+  return ` The band was still finishing an earlier transfer, so Ember waited ${Math.round(waitedMs / 1000)}\u00a0s before asking.`
+}
+
+/**
+ * "1,240 records, Fri 14:00 to Sat 09:30" while a download runs; while it waits before asking
+ * the band, what it waits for and for about how long.
+ */
 export function syncProgressLine(sync: SyncView): string {
   const records = isNum(sync.records) ? Math.max(0, Math.round(sync.records)) : 0
+  const wait = sync.running ? sync.wait : null
+  if (wait) {
+    const seconds = isNum(wait.seconds) && wait.seconds > 0 ? Math.round(wait.seconds) : null
+    const line =
+      wait.reason === 'no-start'
+        ? `The band has not started sending; asking again${seconds !== null ? ` in about ${seconds}\u00a0s` : ' shortly'}`
+        : `Waiting for the band to finish an earlier transfer${seconds !== null ? `, about ${seconds}\u00a0s` : ''}`
+    return records > 0 ? `${line}; ${formatNumber(records)} ${records === 1 ? 'record' : 'records'} so far` : line
+  }
   if (records === 0) return 'Waiting for the first records'
   const range = formatRange(sync.from, sync.to)
   return `${formatNumber(records)} ${records === 1 ? 'record' : 'records'}${range ? `, ${range}` : ''}`
+}
+
+/** The headline of a running download: what it is doing right now. */
+export function syncHeadline(sync: SyncView): string {
+  const wait = sync.running ? sync.wait : null
+  if (wait?.reason === 'band-busy') return 'Waiting for the band'
+  if (wait?.reason === 'no-start') return 'Asking the band again'
+  return 'Downloading'
+}
+
+/** The button that ends a running download: nothing to stop before the first record, so Cancel; Stop once history arrives. */
+export function syncStopLabel(sync: SyncView): 'Cancel' | 'Stop' {
+  return isNum(sync.records) && sync.records > 0 ? 'Stop' : 'Cancel'
+}
+
+/** Whether the trial download (Advanced) can start now, and if not, why in a few words. */
+export function trialDownload(facts: { state: BandState; mode: string | null; running: boolean }): { enabled: boolean; reason: string | null } {
+  if (facts.running || facts.state === 'syncing') return { enabled: false, reason: 'Available once the current download has ended.' }
+  if (facts.state !== 'ready') return { enabled: false, reason: 'Connect to your band first.' }
+  if (facts.mode === 'listen') return { enabled: false, reason: 'Not available in listen-only mode, which asks the band for nothing.' }
+  if (facts.mode !== 'full') return { enabled: false, reason: 'This device sends live heart rate only.' }
+  return { enabled: true, reason: null }
+}
+
+/** What the shared or copied diagnostics log holds, in one or two sentences under its buttons. */
+export function logPrivacyLine(detailed: boolean): string {
+  const lead = "The log holds what the band sent and what Ember did, and the band's name, which contains its serial number."
+  return detailed
+    ? `${lead} The detailed log is on, so the first history records of each connection appear with their heart-rate readings. Nothing from your profile is included.`
+    : `${lead} History appears only as counts and times, without readings, and live heart rate at most once a minute. Nothing from your profile is included.`
+}
+
+// ---------------------------------------------------------------- the band screen
+
+/** The band the screen shows: a real band, the built-in simulator, the sample band that comes with demo data, or none. */
+export type BandDeviceKind = 'real' | 'simulator' | 'sample'
+
+/** What the band screen is drawn from, as the band controller reports it. */
+export interface BandScreenFacts {
+  /** This browser can reach a band (support hint 'ok'). */
+  supported: boolean
+  state: BandState
+  /** The controller's sentence, or null; it is held back while Ember reconnects by itself. */
+  error: string | null
+  device: BandDeviceKind | null
+  owner: BandOwner
+  otherTabDownloading: boolean
+  auto: Pick<AutoReconnectStatus, 'running' | 'reason' | 'message'>
+}
+
+/** The band module's own sentences the screen recognises. Passed in, so this module stays free of the database. */
+export interface BandTexts {
+  /** AUTO_FAILED: an automatic reconnect did not reach the band. */
+  autoFailed: string
+  /** AUTO_NEEDS_TAP: the browser refused an automatic reconnect because it did not come from a tap. */
+  autoNeedsTap: string
+  /** HANDED_OVER: another Ember tab took the band from this one. */
+  handedOver: string
+  /** NOT_ENABLED_HERE: the iPhone extension is there, but Bluetooth is not switched on for this site. */
+  notEnabled: string
+}
+
+/** The band screen's buttons. The band module's sentences name some of them ("tap Reconnect"), so these labels are fixed. */
+export const BAND_BUTTONS = {
+  reconnect: 'Reconnect',
+  reconnectSim: 'Reconnect the simulated band',
+  connect: 'Connect',
+  useHere: 'Use the band here',
+  simulator: 'Try with a simulated band',
+  disconnect: 'Disconnect',
+} as const
+
+export type BandView = 'connected' | 'reconnecting' | 'connecting' | 'other-tab' | 'not-connected'
+export type BandAction = 'reconnect' | 'connect' | 'use-here' | 'simulator' | 'disconnect'
+
+export interface BandButton {
+  action: BandAction
+  label: string
+  /** The one main action, drawn large in the accent colour; the rest are quieter. */
+  main: boolean
+}
+
+export interface BandProblem {
+  tone: 'critical' | 'warn' | 'info'
+  title: string
+  text: string
+  /** Show the things to try in order: a failure, not a calm "tap Reconnect". */
+  steps: boolean
+}
+
+export interface BandScreenPlan {
+  view: BandView
+  problem: BandProblem | null
+  /** The 'other-tab' view: what the other tab is doing and what Use the band here does. */
+  otherTab: { title: string; text: string } | null
+  /** A calm sentence about reconnecting by itself, shown with the buttons; null when there is nothing to say. */
+  note: string | null
+  /** The main one first. */
+  buttons: BandButton[]
+  /** Show the short "before you connect" checklist. */
+  checklist: boolean
+}
+
+const TAPPED = /\b[Tt]ap (?:the )?(Use the band here|Reconnect|Connect|Sync again|Sync history|Cancel|Stop)\b/g
+
+/** The buttons a sentence tells the person to tap ("Tap Reconnect", "tap the Connect button"), in order, each once. */
+export function tappedButtons(text: string | null | undefined): string[] {
+  const names: string[] = []
+  if (!text) return names
+  for (const match of text.matchAll(TAPPED)) {
+    const name = match[1]
+    if (name && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+/** A sentence about another Ember tab having, or taking, the band. */
+function fromOtherTab(error: string, texts: BandTexts): boolean {
+  return error === texts.handedOver || /^Another Ember tab\b/.test(error)
+}
+
+const OTHER_TAB_TITLE = 'Another Ember tab has the band'
+
+/** What the person reads in place of the band module's sentence, and how loud it is. */
+function bandProblem(facts: BandScreenFacts, error: string, texts: BandTexts, canReconnect: boolean): BandProblem {
+  // Nothing failed but an attempt nobody asked for: a tap on Reconnect is all it takes.
+  if (error === texts.autoFailed || error === texts.autoNeedsTap) return { tone: 'info', title: 'Not connected', text: error, steps: false }
+  // Here no other tab has the band any more (that is the 'other-tab' view): the sentence is out of date.
+  if (fromOtherTab(error, texts)) {
+    return { tone: 'info', title: 'Not connected', text: `Another Ember tab had the band. Tap ${canReconnect ? BAND_BUTTONS.reconnect : BAND_BUTTONS.connect} to use it here.`, steps: false }
+  }
+  if (error === texts.notEnabled) return { tone: 'warn', title: 'Bluetooth is not switched on for this site', text: error, steps: false }
+  if (facts.state === 'error') return { tone: 'critical', title: 'The band did not finish connecting', text: error, steps: true }
+  if (error.startsWith('The connection to the band was lost')) return { tone: 'warn', title: 'The connection was lost', text: error, steps: true }
+  return { tone: 'warn', title: 'Not connected', text: error, steps: true }
+}
+
+/** Why Ember does not reconnect to a real band by itself, when that changes what to tap. */
+function autoNote(facts: BandScreenFacts): string | null {
+  if (facts.device !== 'real' || !facts.supported) return null
+  switch (facts.auto.reason) {
+    case 'off':
+      return 'Automatic reconnect is off for this band until you connect to it by hand.'
+    case 'no-getDevices':
+      // The band module's own sentence says "Tap Reconnect", which after a reload fails the same way.
+      return 'This browser cannot find the band again by itself after the page is reloaded. Tap Connect and choose it from the list.'
+    case 'not-granted':
+      return 'This browser no longer lists the band as allowed for Ember, so it cannot reconnect by itself. Tap Connect and choose the band.'
+    case 'needs-tap':
+    case 'attempts-used':
+      return facts.auto.message
+    case 'other-tab':
+      return 'This tab gave the band to another Ember tab, so it does not reconnect by itself. Tap Reconnect to use the band here.'
+    default:
+      return null
+  }
+}
+
+/**
+ * What the band screen shows, from what the controller reports: which view, the problem to
+ * explain, and the buttons, main one first. Every button a shown sentence names is on the
+ * screen, and nothing contradicts anything else: while Ember reconnects by itself there is no
+ * Reconnect button, and while another tab has the band neither Connect nor Reconnect is the main
+ * action.
+ */
+export function planBandScreen(facts: BandScreenFacts, texts: BandTexts): BandScreenPlan {
+  const plan: BandScreenPlan = { view: 'not-connected', problem: null, otherTab: null, note: null, buttons: [], checklist: false }
+  const { state, error } = facts
+  if (state === 'ready' || state === 'syncing') return { ...plan, view: 'connected' }
+  if (facts.auto.running) return { ...plan, view: 'reconnecting' }
+  if (state === 'requesting' || state === 'connecting' || state === 'handshaking') return { ...plan, view: 'connecting' }
+
+  if (facts.owner === 'other-tab' && facts.supported) {
+    const otherTab = {
+      title: OTHER_TAB_TITLE,
+      text: facts.otherTabDownloading
+        ? 'That tab is downloading history from the band. If you tap Use the band here, that download stops; everything it received so far is kept, and the band keeps the rest for the next sync.'
+        : 'Only one Ember tab can use the band at a time. Switch to that tab, or tap Use the band here to move the band to this tab.',
+    }
+    // The card says what matters here. Only a sentence that asks for the device chooser is added
+    // (Use the band here could not reach the band without it), with the button it names.
+    const named = tappedButtons(error)
+    const problem: BandProblem | null =
+      error !== null && !fromOtherTab(error, texts) && named.includes(BAND_BUTTONS.connect) && !named.includes(BAND_BUTTONS.reconnect)
+        ? { tone: 'info', title: 'Not connected', text: error, steps: false }
+        : null
+    const buttons: BandButton[] = [{ action: 'use-here', label: BAND_BUTTONS.useHere, main: true }]
+    if (problem) buttons.push({ action: 'connect', label: BAND_BUTTONS.connect, main: false })
+    return { ...plan, view: 'other-tab', otherTab, problem, buttons }
+  }
+
+  const real = facts.device === 'real'
+  // Reconnect is known to fail here: after a reload this browser can only find the band through the chooser.
+  const chooserOnly = real && (facts.auto.reason === 'no-getDevices' || facts.auto.reason === 'not-granted')
+  const reconnectLabel = facts.device === 'simulator' ? BAND_BUTTONS.reconnectSim : real && facts.supported && !chooserOnly ? BAND_BUTTONS.reconnect : null
+  let problem = error !== null ? bandProblem(facts, error, texts, reconnectLabel !== null) : null
+  let note = problem === null ? autoNote(facts) : null
+  const named = [...tappedButtons(problem?.text), ...tappedButtons(note)]
+  const connectFirst = facts.supported && named.includes(BAND_BUTTONS.connect) && !named.includes(BAND_BUTTONS.reconnect)
+
+  const buttons: BandButton[] = []
+  const connect: BandButton | null = facts.supported ? { action: 'connect', label: BAND_BUTTONS.connect, main: connectFirst || reconnectLabel === null } : null
+  const reconnect: BandButton | null = reconnectLabel ? { action: 'reconnect', label: reconnectLabel, main: !connectFirst } : null
+  if (connect?.main) buttons.push(connect)
+  if (reconnect) buttons.push(reconnect)
+  if (connect && !connect.main) buttons.push(connect)
+  if (facts.device !== 'simulator') buttons.push({ action: 'simulator', label: BAND_BUTTONS.simulator, main: false })
+  if (state === 'error') buttons.push({ action: 'disconnect', label: BAND_BUTTONS.disconnect, main: false })
+
+  // "Tap Reconnect" names the button as the screen labels it, or Connect where there is no Reconnect.
+  const asShown = (text: string): string =>
+    text.replace(/\b([Tt]ap) Reconnect\b/g, (whole, tap: string) => (reconnectLabel ? `${tap} ${reconnectLabel}` : connect ? `${tap} ${BAND_BUTTONS.connect}` : whole))
+  if (problem) problem = { ...problem, text: asShown(problem.text) }
+  if (note) note = asShown(note)
+
+  return { ...plan, problem, note, buttons, checklist: facts.supported && !problem?.steps }
+}
+
+/** The card shown while a connection is being opened: by hand (the chooser, then the link) or by Ember itself. */
+export function connectingText(state: BandState, automatic: boolean): { title: string; detail: string } | null {
+  if (automatic) {
+    const detail =
+      state === 'connecting'
+        ? 'Opening the connection. This can take up to 20 seconds.'
+        : state === 'handshaking'
+          ? 'Greeting the band. A few seconds.'
+          : 'Looking for your band. Keep it close to this device.'
+    return { title: 'Reconnecting to your band', detail }
+  }
+  switch (state) {
+    case 'requesting':
+      return { title: 'Choose your band in the list', detail: 'The browser is showing nearby devices. If your band is missing, close the official WHOOP app and hold the band close.' }
+    case 'connecting':
+      return { title: 'Opening the connection', detail: 'This can take up to 20 seconds. Keep the band close.' }
+    case 'handshaking':
+      return { title: 'Greeting the band', detail: 'A few seconds, sometimes up to 20 when the band is slow to answer.' }
+    default:
+      return null
+  }
+}
+
+/** The line under the band's name on the Recover tab. `ago` is formatAgo of the last sync, empty when never. */
+export function bandStatusLine(facts: { state: BandState; reconnecting: boolean; otherTab: boolean; ago: string }): string {
+  const { state, ago } = facts
+  if (state === 'ready' || state === 'syncing') return ago ? `Connected, synced ${ago}` : 'Connected, not synced yet'
+  if (facts.reconnecting) return 'Reconnecting'
+  if (state === 'requesting' || state === 'connecting' || state === 'handshaking') return 'Connecting'
+  if (facts.otherTab) return 'In use in another Ember tab'
+  return ago ? `Synced ${ago}` : 'Not synced yet'
 }
 
 // ---------------------------------------------------------------- a night

@@ -154,15 +154,6 @@ export const SAFE_COMMANDS: readonly SafeCommand[] = [
     reply: 'response',
   },
   {
-    cmd: Cmd.TOGGLE_GENERIC_HR_PROFILE,
-    name: 'TOGGLE_GENERIC_HR_PROFILE',
-    generations: BOTH,
-    effect: 'persistent',
-    body: '[01] enable or [00] disable the standard Heart Rate service broadcast (0x2A37); the band remembers it',
-    check: exactly([0x00], [0x01]),
-    reply: 'response',
-  },
-  {
     cmd: Cmd.ABORT_HISTORICAL_TRANSMITS,
     name: 'ABORT_HISTORICAL_TRANSMITS',
     generations: BOTH,
@@ -223,15 +214,6 @@ export const SAFE_COMMANDS: readonly SafeCommand[] = [
     effect: 'read',
     body: '[00]',
     check: exactly([0x00]),
-    reply: 'response',
-  },
-  {
-    cmd: Cmd.GET_ADVERTISING_NAME,
-    name: 'GET_ADVERTISING_NAME',
-    generations: ['whoop5'],
-    effect: 'read',
-    body: '[01]',
-    check: exactly([0x01]),
     reply: 'response',
   },
   {
@@ -349,6 +331,16 @@ export const DO_NOT_SEND: readonly DoNotSendEntry[] = [
   { cmd: Cmd.RUN_HAPTIC_PATTERN_MAVERICK, name: 'RUN_HAPTIC_PATTERN_MAVERICK', reason: 'buzzes the band; not needed to read data' },
   { cmd: Cmd.SELECT_WRIST, name: 'SELECT_WRIST', reason: 'stored wrist setting' },
   { cmd: Cmd.ENTER_HIGH_FREQ_SYNC, name: 'ENTER_HIGH_FREQ_SYNC', reason: 'one project saw history stop arriving after sending it' },
+  {
+    cmd: Cmd.TOGGLE_GENERIC_HR_PROFILE,
+    name: 'TOGGLE_GENERIC_HR_PROFILE',
+    reason: 'a stored setting: switches the standard Heart Rate broadcast on or off and the band keeps it; Ember reads that broadcast but never needs to change it (PROTOCOL.md 3.2)',
+  },
+  {
+    cmd: Cmd.GET_ADVERTISING_NAME,
+    name: 'GET_ADVERTISING_NAME',
+    reason: 'a WHOOP 5.0 project reports that body 01 reboots the band and body 00 is refused; Ember does not need the name (PROTOCOL.md 3.2)',
+  },
 ]
 
 /** Thrown by buildCommand() and the builders when a command or its body is not allowed. Nothing was framed. */
@@ -543,16 +535,10 @@ export function setRealtimeHr(generation: WhoopGeneration, seq: number, on: bool
 }
 
 /**
- * Switches the standard Heart Rate service broadcast (0x2A37) on or off. The band remembers
- * this across connections and reboots, so only send it when the person asks for it.
- * Shown working in official-app captures of a WHOOP 4.0; listed as supported but not
- * demonstrated on a WHOOP 5.0 (see PROTOCOL.md 3.9).
+ * WHOOP 4.0 only: asks for the name the band advertises (GET_ADVERTISING_NAME_HARVARD, 76).
+ * On a WHOOP 5.0 the request (141) is refused: one project reports that it reboots the band
+ * (PROTOCOL.md 3.2), so it throws CommandRefusedError there.
  */
-export function setHrBroadcast(generation: WhoopGeneration, seq: number, on: boolean): BuiltCommand {
-  return buildCommand(generation, Cmd.TOGGLE_GENERIC_HR_PROFILE, seq, [on ? 0x01 : 0x00])
-}
-
-/** Asks for the name the band advertises (the owner may have renamed it). */
 export function getAdvertisingName(generation: WhoopGeneration, seq: number): BuiltCommand {
   return generation === 'whoop5'
     ? buildCommand(generation, Cmd.GET_ADVERTISING_NAME, seq, [0x01])

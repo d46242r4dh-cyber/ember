@@ -1,7 +1,22 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { BatteryCharging, Bluetooth, ChevronDown, ChevronUp, Compass, Copy, ExternalLink, RotateCw, Share2, Smartphone } from 'lucide-react'
 import { goBack, navigate, useRoute } from '@/app/router'
-import { band, bandLog, supportMessage, useBandValue, type BandState, type SupportHint } from '@/band'
+import {
+  AUTO_FAILED,
+  AUTO_NEEDS_TAP,
+  HANDED_OVER,
+  NOT_ENABLED_HERE,
+  SIM_DEVICE_ID,
+  TRIAL_DOWNLOAD_HINT,
+  band,
+  bandLog,
+  isRealDevice,
+  supportMessage,
+  useBandValue,
+  useLiveWanted,
+  type BandState,
+  type SupportHint,
+} from '@/band'
 import { addDays, todayISO } from '@/lib/dates'
 import { restingHrForLoad } from '@/lib/health/baselines'
 import { heartZones, zoneOf } from '@/lib/health/zones'
@@ -10,12 +25,35 @@ import { useDailyHealthBetween } from '@/lib/queries'
 import { useProfile } from '@/lib/settings'
 import type { BandDevice } from '@/lib/types'
 import { formatNumber } from '@/lib/units'
-import { Banner, Button, Card, Figure, ListRow, Meter, Row, Rows, Screen, Section, SettingRow, Spinner, Tag, useConfirm, useToast } from '@/ui'
-import { formatAgo, formatEta, generationLabel, liveLine, nightOf, supportOverride, syncProgressLine, syncSummary } from './logic'
+import { Banner, Button, Card, Figure, ListRow, Meter, Row, Rows, Screen, Section, SettingRow, Spinner, Tag, Toggle, useConfirm, useToast } from '@/ui'
+import {
+  connectingText,
+  formatAgo,
+  formatEta,
+  generationLabel,
+  liveLine,
+  logPrivacyLine,
+  nightOf,
+  planBandScreen,
+  supportOverride,
+  syncHeadline,
+  syncProgressLine,
+  syncStopLabel,
+  syncSummary,
+  trialDownload,
+  type BandAction,
+  type BandDeviceKind,
+  type BandProblem,
+  type BandScreenPlan,
+  type BandTexts,
+} from './logic'
 import { useElementWidth, useNow } from './parts'
 import './recover.css'
 
 const actions = band.actions
+
+/** The band module's sentences the screen recognises, to say them calmly or to replace them when they are out of date. */
+const TEXTS: BandTexts = { autoFailed: AUTO_FAILED, autoNeedsTap: AUTO_NEEDS_TAP, handedOver: HANDED_OVER, notEnabled: NOT_ENABLED_HERE }
 
 /** The slow-changing parts of the band's state; live heart rate is read where it is drawn. */
 function useBandSlow() {
@@ -28,7 +66,33 @@ function useBandSlow() {
     sync: useBandValue((s) => s.sync),
     mode: useBandValue((s) => s.mode),
     notice: useBandValue((s) => s.notice),
+    owner: useBandValue((s) => s.owner),
+    otherTabDownloading: useBandValue((s) => s.otherTabDownloading),
+    auto: useBandValue((s) => s.auto),
+    detailedLog: useBandValue((s) => s.detailedLog),
   }
+}
+
+/** Which kind of band the screen shows: only a real band is reconnected to without the chooser, and the sample band of the demo data never is. */
+function deviceKind(device: BandDevice | null): BandDeviceKind | null {
+  if (!device) return null
+  if (device.id === SIM_DEVICE_ID) return 'simulator'
+  return isRealDevice(device) ? 'real' : 'sample'
+}
+
+/**
+ * Runs a band action from a tap and marks its button busy until the action ends. The action
+ * starts in the same turn as the tap, so a device chooser it opens still counts as opened by the
+ * person (browsers allow it only then).
+ */
+function useTapAction<K extends string>(): [K | null, (key: K, run: () => Promise<unknown>) => void] {
+  const [running, setRunning] = useState<K | null>(null)
+  const start = (key: K, run: () => Promise<unknown>) => {
+    if (running !== null) return
+    setRunning(key)
+    void run().finally(() => setRunning((current) => (current === key ? null : current)))
+  }
+  return [running, start]
 }
 
 /** The address that opens this screen, for pasting into another browser. */
@@ -188,28 +252,35 @@ function Checklist() {
   )
 }
 
-const BUSY_TEXT: Partial<Record<BandState, { title: string; detail: string }>> = {
-  requesting: { title: 'Choose your band in the list', detail: 'The browser is showing nearby devices. If your band is missing, close the official WHOOP app and hold the band close.' },
-  connecting: { title: 'Opening the connection', detail: 'This can take up to 20 seconds. Keep the band close.' },
-  handshaking: { title: 'Greeting the band', detail: 'A few seconds, sometimes up to 20 when the band is slow to answer.' },
-}
-
-function Busy({ state }: { state: BandState }) {
-  const text = BUSY_TEXT[state]
+/**
+ * A connection being opened: by hand (the chooser, the link, the greeting), or by Ember itself
+ * ("Reconnecting to your band", with no Reconnect button meanwhile). Cancel stops it; after
+ * Cancel, Ember does not reconnect to this band by itself until it is connected by hand.
+ */
+function Busy({ state, automatic }: { state: BandState; automatic: boolean }) {
+  const [stopping, setStopping] = useState(false)
+  const text = connectingText(state, automatic)
   if (!text) return null
   return (
     <Card>
       <div className="stack">
         <div className="recover-busy" role="status">
           <span className="recover-busy__spin">
-            <Spinner label="Connecting" />
+            <Spinner label={automatic ? 'Reconnecting' : 'Connecting'} />
           </span>
           <div className="grow">
             <div className="t-h3">{text.title}</div>
             <p className="t-small t-muted">{text.detail}</p>
           </div>
         </div>
-        <Button block onClick={() => void actions.disconnect()}>
+        <Button
+          block
+          loading={stopping}
+          onClick={() => {
+            setStopping(true)
+            void actions.disconnect()
+          }}
+        >
           Cancel
         </Button>
       </div>
@@ -217,14 +288,63 @@ function Busy({ state }: { state: BandState }) {
   )
 }
 
+/** What went wrong, or what to tap, above everything else; a failure also lists the things to try. */
+function Problem({ problem }: { problem: BandProblem }) {
+  const banner = (
+    <Banner kind={problem.tone} title={problem.title}>
+      {problem.text}
+    </Banner>
+  )
+  return problem.steps ? <Trouble banner={banner} /> : banner
+}
+
+/** The buttons of a band that is not connected, main one first, with the calm sentence that explains them. */
+function ConnectButtons({ plan }: { plan: BandScreenPlan }) {
+  const [running, start] = useTapAction<BandAction>()
+  const run: Record<BandAction, () => Promise<unknown>> = {
+    reconnect: () => actions.reconnect(),
+    connect: () => actions.connect(),
+    'use-here': () => actions.useBandHere(),
+    simulator: () => actions.connectSimulator(),
+    disconnect: () => actions.disconnect(),
+  }
+  return (
+    <div className="recover-actions">
+      {plan.note ? <p className="t-small t-muted">{plan.note}</p> : null}
+      {plan.buttons.map((button) => {
+        const quiet = button.action === 'simulator' || button.action === 'disconnect'
+        return (
+          <Button
+            key={button.action}
+            variant={button.main ? 'ember' : quiet ? 'ghost' : 'secondary'}
+            size={quiet ? 'md' : 'lg'}
+            block
+            icon={button.action === 'connect' ? <Bluetooth size={20} strokeWidth={2.2} aria-hidden="true" /> : undefined}
+            loading={running === button.action}
+            disabled={running !== null && running !== button.action}
+            onClick={() => start(button.action, run[button.action])}
+          >
+            {button.label}
+          </Button>
+        )
+      })}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- the band itself
 
-function DeviceCard({ device, battery, connected, partly, mode, now }: { device: BandDevice; battery: number | null; connected: boolean; partly: boolean; mode: string | null; now: number }) {
+type DeviceStatus = 'connected' | 'not-ready' | 'other-tab' | 'not-connected'
+
+function DeviceCard({ device, battery, status, mode, now }: { device: BandDevice; battery: number | null; status: DeviceStatus; mode: string | null; now: number }) {
+  const connected = status === 'connected'
   const pct = battery ?? (connected ? undefined : device.batteryPct)
   const ago = formatAgo(device.lastSyncAt, now)
+  const tag =
+    status === 'connected' ? <Tag tone="good">Connected</Tag> : status === 'not-ready' ? <Tag tone="warn">Not ready</Tag> : status === 'other-tab' ? <Tag>In another tab</Tag> : <Tag>Not connected</Tag>
   return (
-    <Section title="Your band" action={connected ? <Tag tone="good">Connected</Tag> : partly ? <Tag tone="warn">Not ready</Tag> : <Tag>Not connected</Tag>}>
-      <Rows>
+    <Section title="Your band" action={tag}>
+      <Rows className="recover-device">
         <Row label="Name" value={device.name} />
         <Row label="Model" value={generationLabel(device.generation)} />
         {connected || device.firmware ? <Row label="Firmware" value={device.firmware ?? 'Reading'} /> : null}
@@ -238,6 +358,8 @@ function DeviceCard({ device, battery, connected, partly, mode, now }: { device:
 }
 
 function LiveCard() {
+  // The band is asked to keep live heart rate coming only while it is on screen.
+  useLiveWanted()
   const live = useBandValue((s) => s.live)
   const series = useBandValue((s) => s.liveSeries)
   const profile = useProfile()
@@ -289,28 +411,30 @@ function SyncCard({ mode, state, sync }: { mode: string | null; state: BandState
     )
   }
   if (sync.running || state === 'syncing') {
-    const fraction = sync.remaining?.fraction
-    const eta = formatEta(sync.remaining?.seconds)
+    // Before asking, the download may wait for the band to finish an earlier transfer: a calm line with the seconds left.
+    const waiting = sync.running && sync.wait !== null
+    const fraction = waiting ? undefined : sync.remaining?.fraction
+    const eta = waiting ? '' : formatEta(sync.remaining?.seconds)
     return (
       <Section title="History">
         <div className="stack">
           <div className="stack stack--tight">
             <div className="split">
-              <span className="t-h3 grow">Downloading</span>
+              <span className="t-h3 grow">{syncHeadline(sync)}</span>
               <span className="t-muted t-num">{fraction !== undefined ? `${formatNumber(fraction * 100)} %` : ''}</span>
             </div>
-            <Meter label="History downloaded" value={fraction ?? 0} target={1} color="var(--ember)" tall valueText={fraction !== undefined ? `${Math.round(fraction * 100)} percent` : 'Starting'} />
+            <Meter label="History downloaded" value={fraction ?? 0} target={1} color="var(--ember)" tall valueText={waiting ? 'Waiting' : fraction !== undefined ? `${Math.round(fraction * 100)} percent` : 'Starting'} />
             <p className="t-small t-muted t-num">{[syncProgressLine(sync), eta].filter(Boolean).join(', ')}</p>
           </div>
           <p className="t-small t-faint">Keep the band close and this screen open. Everything received is saved as it arrives.</p>
           <Button block onClick={() => void actions.cancelSync()}>
-            Stop
+            {syncStopLabel(sync)}
           </Button>
         </div>
       </Section>
     )
   }
-  const summary = syncSummary(sync)
+  const summary = syncSummary(sync, { connected: true })
   return (
     <Section title="History">
       <div className="stack">
@@ -321,17 +445,11 @@ function SyncCard({ mode, state, sync }: { mode: string | null; state: BandState
         ) : (
           <p className="t-muted">Download what the band recorded since the last sync. Sleep, strain and recovery are worked out from it.</p>
         )}
+        {/* A download that did not finish asks for the diagnostics log "from this screen": here it is. */}
+        {summary?.tone === 'warn' ? <LogButtons /> : null}
         <Button variant="primary" block onClick={() => void actions.syncNow()}>
           {summary && sync.outcome !== 'dry-run' ? 'Sync again' : 'Sync history'}
         </Button>
-        <div className="stack stack--tight">
-          <Button block onClick={() => void actions.syncNow({ dryRun: true })}>
-            Trial download
-          </Button>
-          <p className="t-small t-faint">
-            A safe first test with a band Ember has not read before: it receives one batch and saves it without confirming it to the band, so the band still holds everything.
-          </p>
-        </div>
       </div>
     </Section>
   )
@@ -364,27 +482,38 @@ async function shareLog(toast: ReturnType<typeof useToast>): Promise<void> {
   }
 }
 
-function ShareLog() {
+/** Copies the log as plain text. The text is made and handed over in the tap itself: Safari copies only from a tap. */
+async function copyLog(toast: ReturnType<typeof useToast>): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(actions.exportLog())
+    toast('Log copied')
+  } catch {
+    toast('This browser would not copy the log. Use Share diagnostic log instead.', { kind: 'error' })
+  }
+}
+
+function LogButtons() {
   const toast = useToast()
+  const detailed = useBandValue((s) => s.detailedLog)
   return (
     <div className="stack stack--tight">
-      <Button block icon={<Share2 size={18} strokeWidth={2.2} aria-hidden="true" />} onClick={() => void shareLog(toast)}>
-        Share diagnostic log
-      </Button>
-      <p className="t-small t-faint">
-        The log holds what the band sent and what Ember did, plus the band's name, which contains its serial number. It holds no heart-rate history and nothing from your profile.
-      </p>
+      <div className="recover-logbtns">
+        <Button icon={<Share2 size={18} strokeWidth={2.2} aria-hidden="true" />} onClick={() => void shareLog(toast)}>
+          Share diagnostic log
+        </Button>
+        <Button icon={<Copy size={18} strokeWidth={2.2} aria-hidden="true" />} onClick={() => void copyLog(toast)}>
+          Copy log
+        </Button>
+      </div>
+      <p className="t-small t-faint">{logPrivacyLine(detailed)}</p>
     </div>
   )
 }
 
-function Trouble({ state, error }: { state: BandState; error: string }) {
-  const title = state === 'error' ? 'The band did not finish connecting' : state === 'disconnected' ? 'The connection was lost' : 'Not connected'
+function Trouble({ banner }: { banner: ReactNode }) {
   return (
     <>
-      <Banner kind={state === 'error' ? 'critical' : 'warn'} title={title}>
-        {error}
-      </Banner>
+      {banner}
       <Section title="What to try, in order">
         <div className="stack">
           <Steps>
@@ -406,7 +535,7 @@ function Trouble({ state, error }: { state: BandState; error: string }) {
               <span>Move closer, away from other Bluetooth devices.</span>
             </Step>
           </Steps>
-          <ShareLog />
+          <LogButtons />
         </div>
       </Section>
     </>
@@ -448,12 +577,28 @@ function LogView() {
   )
 }
 
-function Advanced({ supported, state, device, showShare }: { supported: boolean; state: BandState; device: BandDevice | null; showShare: boolean }) {
+function Advanced({ supported, state, device, mode, syncing, detailedLog, showShare }: { supported: boolean; state: BandState; device: BandDevice | null; mode: string | null; syncing: boolean; detailedLog: boolean; showShare: boolean }) {
   const [open, setOpen] = useState(false)
   const [reprocessing, setReprocessing] = useState(false)
+  const [trialRunning, setTrialRunning] = useState(false)
   const toast = useToast()
   const confirm = useConfirm()
   const linkBusy = state !== 'idle' && state !== 'disconnected'
+  const trial = trialDownload({ state, mode, running: syncing })
+
+  // The result also shows under History, further up the screen; the toast says it here.
+  const startTrial = async () => {
+    setTrialRunning(true)
+    try {
+      await actions.syncNow({ dryRun: true })
+    } finally {
+      setTrialRunning(false)
+    }
+    const summary = syncSummary(band.getSnapshot().sync, { connected: true })
+    if (!summary) return
+    if (summary.tone === 'warn') toast('The trial download did not finish. History, above, says why.', { kind: 'error' })
+    else toast(summary.title)
+  }
 
   const reprocess = async () => {
     setReprocessing(true)
@@ -492,7 +637,7 @@ function Advanced({ supported, state, device, showShare }: { supported: boolean;
       <Rows>
         <ListRow
           title="Advanced"
-          subtitle="Listen-only, log, stored data"
+          subtitle="Trial download, log, listen-only"
           aria-expanded={open}
           end={open ? <ChevronUp size={20} strokeWidth={2.2} aria-hidden="true" /> : <ChevronDown size={20} strokeWidth={2.2} aria-hidden="true" />}
           onClick={() => setOpen((v) => !v)}
@@ -500,6 +645,22 @@ function Advanced({ supported, state, device, showShare }: { supported: boolean;
       </Rows>
       {open ? (
         <div className="recover-advanced">
+          <SettingRow
+            title="Trial download"
+            description={
+              <>
+                {TRIAL_DOWNLOAD_HINT}
+                {trial.reason && !trialRunning ? <span className="recover-advanced__why">{trial.reason}</span> : null}
+              </>
+            }
+          >
+            <Button size="sm" aria-label="Start a trial download" loading={trialRunning} disabled={!trial.enabled} onClick={() => void startTrial()}>
+              Start
+            </Button>
+          </SettingRow>
+          <SettingRow title="Detailed log" description="Adds the first history records of each connection to the log in full, heart-rate readings included.">
+            <Toggle label="Detailed log" checked={detailedLog} onChange={(on) => actions.setDetailedLog(on)} />
+          </SettingRow>
           <SettingRow
             title="Listen-only mode"
             description={
@@ -521,7 +682,7 @@ function Advanced({ supported, state, device, showShare }: { supported: boolean;
           </SettingRow>
           <div className="recover-advanced__block">
             <LogView />
-            {showShare ? <ShareLog /> : null}
+            {showShare ? <LogButtons /> : null}
           </div>
           <div className="recover-advanced__block recover-actions">
             {linkBusy && state !== 'error' ? (
@@ -562,54 +723,42 @@ export function BandScreen(_props: Record<string, never>) {
 
   const hint = override ?? b.supportHint
   const supported = hint === 'ok'
-  const { state, device, error } = b
-  const connected = state === 'ready' || state === 'syncing'
-  const busy = state === 'requesting' || state === 'connecting' || state === 'handshaking'
-  const failed = !busy && !connected && error !== null
-  const linkOpenAfterError = state === 'error'
-  const simulated = device?.generation === 'sim'
-  const canReconnect = device !== null && (simulated || supported)
+  const { state, device } = b
+  // A sentence that only repeats why this browser cannot reach a band is said once, by Unsupported.
+  const error = !supported && b.error === supportMessage(hint) ? null : b.error
+  const plan = planBandScreen({ supported, state, error, device: deviceKind(device), owner: b.owner, otherTabDownloading: b.otherTabDownloading, auto: b.auto }, TEXTS)
+  const { view } = plan
+  const connected = view === 'connected'
+  const settled = view === 'not-connected' || view === 'other-tab'
+  const status: DeviceStatus = connected ? 'connected' : view === 'other-tab' ? 'other-tab' : state === 'error' ? 'not-ready' : 'not-connected'
+  // The diagnostics log's buttons are shown once: with a failure, under a download that did not finish, or in Advanced.
+  const syncTrouble = connected && b.mode === 'full' && !b.sync.running && syncSummary(b.sync, { connected: true })?.tone === 'warn'
+  const logShown = plan.problem?.steps === true || syncTrouble
 
   return (
     <Screen title="Band" onBack={() => goBack('/recover')}>
-      {failed && error ? <Trouble state={state} error={error} /> : null}
-      {!connected && !busy && !supported ? <Unsupported hint={hint} /> : null}
-      {busy ? <Busy state={state} /> : null}
+      {plan.problem ? <Problem problem={plan.problem} /> : null}
+      {view === 'not-connected' && !supported ? <Unsupported hint={hint} /> : null}
+      {view === 'reconnecting' || view === 'connecting' ? <Busy key={view} state={state} automatic={view === 'reconnecting'} /> : null}
+      {plan.otherTab ? (
+        <Banner kind="info" title={plan.otherTab.title}>
+          {plan.otherTab.text}
+        </Banner>
+      ) : null}
 
-      {device && !busy ? <DeviceCard device={device} battery={b.battery} connected={connected} partly={linkOpenAfterError} mode={b.mode} now={now} /> : null}
+      {device && (connected || settled) ? <DeviceCard device={device} battery={b.battery} status={status} mode={b.mode} now={now} /> : null}
       {b.notice ? <Banner kind="info">{b.notice}</Banner> : null}
-      {connected || (linkOpenAfterError && hasReading) ? <LiveCard /> : null}
+      {connected || (view === 'not-connected' && state === 'error' && hasReading) ? <LiveCard /> : null}
       {connected ? <SyncCard mode={b.mode} state={state} sync={b.sync} /> : null}
 
-      {!connected && !busy ? (
+      {settled ? (
         <>
-          {supported && !failed ? <Checklist /> : null}
-          <div className="recover-actions">
-            {canReconnect ? (
-              <Button variant="ember" size="lg" block onClick={() => void actions.reconnect()}>
-                {simulated ? 'Reconnect the simulated band' : 'Reconnect'}
-              </Button>
-            ) : null}
-            {supported ? (
-              <Button variant={canReconnect ? 'secondary' : 'ember'} size="lg" block icon={<Bluetooth size={20} strokeWidth={2.2} aria-hidden="true" />} onClick={() => void actions.connect()}>
-                {canReconnect ? 'Connect another band' : 'Connect band'}
-              </Button>
-            ) : null}
-            {!simulated ? (
-              <Button variant="ghost" block onClick={() => void actions.connectSimulator()}>
-                Try with a simulated band
-              </Button>
-            ) : null}
-            {linkOpenAfterError ? (
-              <Button variant="ghost" block onClick={() => void actions.disconnect()}>
-                Disconnect
-              </Button>
-            ) : null}
-          </div>
+          {plan.checklist ? <Checklist /> : null}
+          <ConnectButtons plan={plan} />
         </>
       ) : null}
 
-      <Advanced supported={supported} state={state} device={device} showShare={!failed} />
+      <Advanced supported={supported} state={state} device={device} mode={b.mode} syncing={b.sync.running} detailedLog={b.detailedLog} showShare={!logShown} />
 
       <Card>
         <div className="stack stack--tight">

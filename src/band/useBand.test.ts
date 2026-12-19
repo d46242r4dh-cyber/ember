@@ -5,12 +5,12 @@ import type { ISODate } from '@/lib/types'
 import type { BandTimings } from './client'
 import { BandLog } from './log'
 import type { SimOptions } from './sim'
-import { saveDevice } from './store'
+import { SAMPLE_DEVICE_ID, saveDevice } from './store'
 import { SIM_DEVICE_ID, TransportError } from './transport'
 import { BandController } from './useBand'
 import type { BandControllerOptions, BandSnapshot } from './useBand'
 
-const TIMINGS: BandTimings = { replyMs: 200, dataRangeMs: 300, historyIdleMs: 300, liveFlushMs: 1000, keepAliveMs: 60_000, preHistoryMs: 0, ackRetryMs: [5], partialFrameMs: 100, probeFlushMs: 20 }
+const TIMINGS: BandTimings = { replyMs: 200, dataRangeMs: 300, historyIdleMs: 300, liveFlushMs: 1000, keepAliveMs: 60_000, preHistoryMs: 0, ackRetryMs: [5], partialFrameMs: 100, probeFlushMs: 20, busyAfterEndMs: 250, busyAfterStartMs: 300, busyAfterRequestMs: 300, strayFrameBusyMs: 80, startWatchdogMs: 200, quietRetryMs: 20, maxRequests: 3, lastRequestAfterMs: 300 }
 const T0 = new Date(2026, 5, 10, 10, 0, 0).getTime()
 const SIM: SimOptions = { now: () => T0, historySeconds: 300, batchDelayMs: 0, liveIntervalMs: 15 }
 
@@ -159,4 +159,29 @@ describe('BandController', () => {
     await c.actions.reconnect()
     expect(c.getSnapshot().state).toBe('ready')
   })
+
+  it('shows the real band, not the sample band loaded after it, and never reconnects to the sample band', async () => {
+    await saveDevice('real-1', { name: 'WHOOP 5AG7654321', generation: 'whoop5', lastSeenAt: T0 - 86_400_000 })
+    await saveDevice(SAMPLE_DEVICE_ID, { name: 'Sample band', generation: 'sim', lastSeenAt: T0 })
+    const both = controller({ remembered: async () => ({ transport: null, reason: 'no-getDevices', granted: null }) })
+    await both.start()
+    expect(both.getSnapshot().device).toMatchObject({ id: 'real-1' })
+
+    await db.devices.delete('real-1')
+    let picks = 0
+    const sampleOnly = controller({
+      pick: () => {
+        picks += 1
+        return Promise.reject(new TransportError('cancelled', 'choosing a band', 'No band was chosen.'))
+      },
+    })
+    await sampleOnly.start()
+    expect(sampleOnly.getSnapshot().device).toMatchObject({ id: SAMPLE_DEVICE_ID })
+    expect(sampleOnly.getSnapshot().auto.reason).toBe('no-band')
+    // Reconnect has nothing to go back to: it opens the chooser, as Connect does.
+    await sampleOnly.actions.reconnect()
+    expect(picks).toBe(1)
+    expect(sampleOnly.client.knownTransport).toBeNull()
+  })
 })
+

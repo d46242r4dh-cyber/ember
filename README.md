@@ -68,8 +68,8 @@ a membership: live heart rate, and the history the band stores while you wear it
 Ember works out sleep, recovery and strain with its own formulas.
 
 **This part is experimental.** It was written from other people's published research into how
-the band talks, without a band in hand, and has only been run against a simulated band. Known
-unknowns:
+the band talks. It has since downloaded history from one WHOOP 5.0 band through Safari on an
+iPhone; other models and firmware have only been run against a simulated band. Known unknowns:
 
 - Newer WHOOP 5.0 firmware may refuse to hand over history or live heart rate unless the
   official app has recently unlocked it. Whether a band with a lapsed membership does is not
@@ -84,8 +84,26 @@ Two rules are built in, because the band is yours and its memory is not a place 
 experiments. Ember only ever sends commands from a short read-only list: nothing that updates
 firmware, resets, erases or changes how the band records. And when history is downloaded, the
 band forgets each batch once it is acknowledged, so Ember saves the raw data on the phone first
-and acknowledges second. A **trial download** saves everything and acknowledges nothing, so the
-band still holds all of it: do that first.
+and acknowledges second. A **trial download** (under Advanced on the band screen) downloads one
+batch, saves it and acknowledges nothing, so the band still holds all of it. The band then needs
+about 15 seconds before the next download.
+
+### Using the band screen
+
+- **Open Ember in one Safari tab.** Only one Ember tab can use the band at a time. When another
+  tab has it, the band screen says **Another Ember tab has the band**: switch to that tab, or tap
+  **Use the band here** to move the band to this one. If that tab is downloading, taking over
+  stops its download; everything it received so far is kept, and the band keeps the rest for the
+  next sync.
+- **Waiting for the band to finish an earlier transfer, about 12 s**: after a trial download or
+  a stopped download the band keeps that transfer open a little longer and ignores a new request
+  until it ends. Ember counts down and then asks; **Cancel** stops waiting. If the band answers
+  but never starts sending, Ember asks again, up to three times, and then says so.
+- **Ember reconnects by itself** where the browser allows it: when the band screen opens, when
+  Safari shows the page again, and once after the link drops. Meanwhile the screen says
+  **Reconnecting to your band**. After a reload this needs a browser or extension that can list
+  the bands it allowed, and some only connect after a tap. Where it cannot, and after
+  **Disconnect**, the screen says why and whether to tap **Reconnect** or **Connect**.
 
 ### On an iPhone
 
@@ -111,9 +129,13 @@ the alternative; it has Bluetooth built in and keeps its own separate data.
 
 ### If it does not connect
 
-The band screen keeps a diagnostics log of everything said between the phone and the band.
-**Share log** copies it as text. It contains the band's Bluetooth name, which includes part of
-its serial number, and samples of the raw data the band sent.
+The band screen keeps a diagnostics log of everything said between the phone and the band. When
+something fails, and always under Advanced, **Share diagnostic log** opens the share sheet and
+**Copy log** copies the log as plain text to paste into a message. It contains the band's
+Bluetooth name, which includes its serial number, and the bytes the phone and the band exchanged,
+with the serial number and key in the band's first reply left out. History appears only as counts
+and times, without heart-rate readings, unless **Detailed log** (Advanced) is on: it adds the
+first history records of each connection with their readings.
 
 ## Your data
 

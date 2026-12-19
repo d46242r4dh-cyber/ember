@@ -308,3 +308,54 @@
   margin-top: var(--s1);
   border-top: 1px solid var(--line-soft);
 }
+
+/* Why the trial download cannot start right now, under its description. */
+.recover-advanced__why {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
+/* The small buttons and the switch of the drawer still get a 44 px touch target. */
+.recover-advanced .btn--sm {
+  min-height: 44px;
+}
+
+.recover-advanced .toggle::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.recover-tap {
+  min-height: 44px;
+}
+
+/* ---------------------------------------------------------------- band: the diagnostics log's buttons */
+
+/* Side by side where they fit; on a narrow phone each takes a full row. */
+.recover-logbtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.recover-logbtns > .btn {
+  flex: 1 1 auto;
+  /* "Share diagnostic log" stays on one line in the drawer of a 320 px screen. */
+  padding: 0 var(--s3);
+}
+
+/* ---------------------------------------------------------------- band: the band's details */
+
+/* A long model or name wraps under itself instead of running into its label on a narrow phone. */
+.recover-device .row__label {
+  flex: none;
+}
+
+.recover-device .row__value {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

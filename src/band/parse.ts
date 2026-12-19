@@ -253,7 +253,10 @@ export interface RecordHeader {
   version: number
   /** inner[2]. WHOOP 5.0: bit 7 set on 25 Hz optical records. */
   flags: number
-  /** Running record counter; consecutive records differ by 1. Use (index, unix) to drop repeats. */
+  /**
+   * Running record counter; consecutive records of one version differ by 1. Use (version, index,
+   * unix) to drop repeats: records of another version can share the counter and time (PROTOCOL.md 5.3).
+   */
   index: number
   time: BandTime
 }

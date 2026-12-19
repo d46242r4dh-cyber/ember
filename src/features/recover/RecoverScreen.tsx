@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Watch } from 'lucide-react'
 import { navigate, useRoute } from '@/app/router'
-import { band, useBandValue } from '@/band'
+import { band, preferredDevice, useBandValue } from '@/band'
 import { HOUR_MS, addDays, formatDay, startOfDayMs, todayISO } from '@/lib/dates'
 import { db } from '@/lib/db'
 import { restingHrForLoad } from '@/lib/health/baselines'
@@ -178,7 +178,7 @@ export function RecoverScreen(_props: Record<string, never>) {
         <Loading />
       ) : (
         <>
-          <BandStatus known={devices[0]} />
+          <BandStatus known={preferredDevice(devices) ?? undefined} />
           {hasData ? <Day date={date} today={today} onInfo={setInfo} onDate={setDate} /> : <Welcome />}
         </>
       )}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getDataRange, hello, startHistory } from './commands'
+import { abortHistory, getDataRange, hello, startHistory } from './commands'
 import { Deframer } from './framing'
 import type { Frame } from './framing'
 import { parseFrame } from './parse'
@@ -89,11 +89,123 @@ describe('SimTransport', () => {
     expect(ranges[1]).toMatchObject({ dataRange: { capacityPages: 131072, oldestUnix: now / 1000 - 3600, newestUnix: now / 1000 } })
     const meta = parsed.filter((p) => p.kind === 'metadata')
     expect(meta.map((p) => (p.kind === 'metadata' ? p.meta : ''))).toEqual(['start', 'end'])
-    expect(meta[1]).toMatchObject({ packetCount: 58, tokenProblem: null })
+    // packetCount: the frames strictly between HISTORY_START and HISTORY_END (the owner's log: received = counted + 2 on every batch).
+    expect(meta[1]).toMatchObject({ packetCount: 56, tokenProblem: null })
     const records = parsed.filter((p) => p.kind === 'history')
     expect(records).toHaveLength(56)
     expect(records[0]).toMatchObject({ record: { unknown: false, version: 18, layout: 'summary', sample: { ts: now / 1000 - 3600 }, extra: { worn: true } } })
     // Unanswered, the band keeps the batch.
     expect(sim.backlogSeconds).toBe(3600)
+  })
+})
+
+/** Everything the simulator sends, deframed and parsed, with when it arrived (ms since the start). */
+async function listening(sim: SimTransport, now: number) {
+  const started = Date.now()
+  const got: { role: string; at: number; frame: Frame; parsed: ReturnType<typeof parseFrame> }[] = []
+  await sim.connect()
+  await sim.write('commandWrite', hello('whoop5').bytes, true)
+  for (const role of ['commandResponse', 'events', 'data'] as const) {
+    const deframer = new Deframer('whoop5')
+    await sim.subscribe(role, (chunk) => {
+      const out = deframer.push(chunk)
+      expect(out.problems).toEqual([])
+      for (const frame of out.frames) got.push({ role, at: Date.now() - started, frame, parsed: parseFrame(frame, { nowUnix: now / 1000 }) })
+    })
+  }
+  return got
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function until(check: () => boolean, ms = 2000): Promise<void> {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out waiting for a condition')
+    await sleep(2)
+  }
+}
+
+describe('a transfer, as a WHOOP 5.0 runs it (the owner\'s log, PROTOCOL.md 5.5)', () => {
+  const now = at(10) * 1000
+  const R = 40
+
+  it('sends an unacknowledged end four more times as new frames, then leaves; a request meanwhile is answered but starts nothing', async () => {
+    const sim = new SimTransport({ now: () => now, historySeconds: 3600, batchDelayMs: 0, endRepeatMs: R })
+    const got = await listening(sim, now)
+    const t0 = Date.now()
+    await sim.write('commandWrite', startHistory('whoop5', 3).bytes, true)
+    await sleep(R)
+    expect(sim.inTransfer).toBe(true)
+    // Inside the window: "success", and nothing starts.
+    await sim.write('commandWrite', startHistory('whoop5', 4).bytes, true)
+    await until(() => !sim.inTransfer)
+    const left = Date.now() - t0
+    expect(sim.historyRequests.map((r) => r.started)).toEqual([true, false])
+    const replies = got.filter((g) => g.parsed.kind === 'response' && g.parsed.name === 'SEND_HISTORICAL_DATA')
+    expect(replies.map((g) => (g.parsed.kind === 'response' ? g.parsed.result : ''))).toEqual(['success', 'success'])
+    const ends = got.filter((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'end')
+    expect(ends).toHaveLength(5)
+    expect(got.filter((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'start')).toHaveLength(1)
+    // The band left one interval after the fourth repeat: five intervals after the first end.
+    expect(left).toBeGreaterThanOrEqual(5 * R - 5)
+    // New frames each time: a new sequence number, the same token and count.
+    expect(new Set(ends.map((g) => g.frame.seq)).size).toBe(5)
+    const tokens = ends.map((g) => (g.parsed.kind === 'metadata' && g.parsed.meta === 'end' ? `${g.parsed.packetCount}:${g.parsed.token.join(',')}` : ''))
+    expect(new Set(tokens).size).toBe(1)
+    // After the band has left, a request starts the same batch again.
+    await sim.write('commandWrite', startHistory('whoop5', 5).bytes, true)
+    await sleep(5)
+    expect(sim.historyRequests.map((r) => r.started)).toEqual([true, false, true])
+    expect(got.filter((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'start')).toHaveLength(2)
+    await sim.disconnect()
+  })
+
+  it('ABORT stops further batches only: the end is still sent again and the band leaves when it would have anyway', async () => {
+    const sim = new SimTransport({ now: () => now, historySeconds: 3600, batchDelayMs: 0, endRepeatMs: R })
+    const got = await listening(sim, now)
+    const t0 = Date.now()
+    await sim.write('commandWrite', startHistory('whoop5', 3).bytes, true)
+    await sleep(R / 2)
+    await sim.write('commandWrite', abortHistory('whoop5', 4).bytes, true)
+    await sleep(R)
+    expect(sim.inTransfer).toBe(true)
+    await sim.write('commandWrite', startHistory('whoop5', 5).bytes, true)
+    await until(() => !sim.inTransfer)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(5 * R - 5)
+    expect(sim.historyRequests.map((r) => r.started)).toEqual([true, false])
+    expect(got.filter((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'end')).toHaveLength(5)
+    await sim.disconnect()
+  })
+
+  it('counts every frame between start and end, console lines included; a record lost on the way is counted, a repeated one once', async () => {
+    const sim = new SimTransport({ now: () => now, historySeconds: 3600, batchDelayMs: 0, consoleLinesPerBatch: 3, faults: { loseRecord: 5, repeatRecord: 7 } })
+    const got = await listening(sim, now)
+    await sim.write('commandWrite', startHistory('whoop5', 3).bytes, true)
+    await sleep(20)
+    const data = got.filter((g) => g.role === 'data')
+    const start = data.findIndex((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'start')
+    const endAt = data.findIndex((g) => g.parsed.kind === 'metadata' && g.parsed.meta === 'end')
+    const end = data[endAt]?.parsed
+    const between = data.slice(start + 1, endAt)
+    expect(between.filter((g) => g.parsed.kind === 'console')).toHaveLength(3)
+    expect(between.filter((g) => g.parsed.kind === 'history')).toHaveLength(56)
+    expect(end?.kind === 'metadata' && end.meta === 'end' ? end.packetCount : -1).toBe(59)
+    // What arrived, exact repeats once: one short of the count, the lost record.
+    expect(new Set(between.map((g) => g.frame.bytes.join(','))).size).toBe(58)
+    await sim.disconnect()
+  })
+
+  it('ends a transfer with nothing left at once, and a new request is served at once', async () => {
+    const sim = new SimTransport({ now: () => now, historySeconds: 0, batchDelayMs: 0, endRepeatMs: R })
+    const got = await listening(sim, now)
+    await sim.write('commandWrite', startHistory('whoop5', 3).bytes, true)
+    await sleep(5)
+    expect(sim.inTransfer).toBe(false)
+    await sim.write('commandWrite', startHistory('whoop5', 4).bytes, true)
+    await sleep(5)
+    expect(sim.historyRequests.map((r) => r.started)).toEqual([true, true])
+    expect(got.filter((g) => g.parsed.kind === 'metadata').map((g) => (g.parsed.kind === 'metadata' ? g.parsed.meta : ''))).toEqual(['complete', 'complete'])
+    await sim.disconnect()
   })
 })

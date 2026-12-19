@@ -31,6 +31,12 @@ export interface SimFaults {
   unknownFrames?: boolean
   /** Reject this many acknowledgement writes. */
   failAckWrites?: number
+  /** Answer this many SEND_HISTORICAL_DATA with success and start nothing, as a band busy elsewhere does. */
+  ignoreHistoryRequests?: number
+  /** Lose the history record with this number (counted from 1 per connection) on the air: counted in packetCount, never delivered. */
+  loseRecord?: number
+  /** Deliver the history record with this number (counted from 1 per connection) twice, byte for byte. */
+  repeatRecord?: number
 }
 
 export interface SimOptions {
@@ -44,12 +50,19 @@ export interface SimOptions {
   liveIntervalMs?: number
   /** Pause between history batches, so a demo download can be watched. */
   batchDelayMs?: number
-  /** How often an unacknowledged end of batch is repeated (about 2.5 s on a band). */
+  /**
+   * How often an unacknowledged end of batch is sent again (2.5 s on a WHOOP 5.0). The band sends
+   * it four more times and leaves the transfer one interval after the last (PROTOCOL.md 5.5).
+   */
   endRepeatMs?: number
+  /** Console lines the band mixes into each batch on the data characteristic (counted in packetCount, as on a real band). Default 0. */
+  consoleLinesPerBatch?: number
   seed?: number
   batteryPct?: number
   /** Band clock minus true time, in seconds, until SET_CLOCK corrects it. */
   clockErrorSeconds?: number
+  /** The sub-second count (1/32768 s) GET_CLOCK reports on top of that, until SET_CLOCK zeroes it. Default 0. */
+  clockSubsec?: number
   /** Whether the standard heart-rate broadcast (0x2A37) is switched on. Off on the simulated band by default. */
   hrBroadcast?: boolean
   faults?: SimFaults
@@ -245,12 +258,28 @@ function pageOf(unix: number): number {
 
 type Action = { kind: 'notify'; role: TransportRole; chunk: Uint8Array } | { kind: 'drop' }
 
+/** Times the band sends an unacknowledged end of batch again before it gives up (PROTOCOL.md 5.5). */
+export const SIM_END_REPEATS = 4
+
 interface OpenBatch {
   token: Uint8Array
   /** First second after the batch: where the trim pointer goes once it is acknowledged. */
   next: number
-  endFrame: Uint8Array
+  /** Frames strictly between HISTORY_START and HISTORY_END, the band's packetCount. */
+  count: number
   repeats: number
+}
+
+/**
+ * A transfer ("dump") as a WHOOP 5.0 runs it (PROTOCOL.md 5.5): one batch at a time; an
+ * unacknowledged end is sent again every endRepeatMs, four times, and one interval after the last
+ * the band leaves the transfer. Until then a new SEND_HISTORICAL_DATA is answered with success
+ * and starts nothing. ABORT stops further batches only.
+ */
+interface Dump {
+  open: OpenBatch | null
+  /** ABORT arrived: no further batch is sent in this transfer. */
+  stopped: boolean
 }
 
 /** The simulated band. One instance keeps its history position across reconnects, like a band does. */
@@ -269,9 +298,11 @@ export class SimTransport implements Transport {
   private readonly liveIntervalMs: number
   private readonly batchDelayMs: number
   private readonly endRepeatMs: number
+  private readonly consoleLines: number
   private readonly workoutDay: number
   private batteryPct: number
   private clockError: number
+  private clockSubsec: number
   private hrBroadcast: boolean
   /** Oldest second the band still holds (its trim position). */
   private trimUnix: number
@@ -285,8 +316,10 @@ export class SimTransport implements Transport {
   private liveTimer: ReturnType<typeof setInterval> | undefined
   private repeatTimer: ReturnType<typeof setTimeout> | undefined
   private batchTimer: ReturnType<typeof setTimeout> | undefined
-  private transferring = false
-  private open: OpenBatch | null = null
+  /** The transfer the band is in, or null. */
+  private dump: Dump | null = null
+  /** Every SEND_HISTORICAL_DATA, and whether it started a transfer, for tests. */
+  readonly historyRequests: { at: number; started: boolean }[] = []
   private recordsSent = 0
   private strangeSent = false
   /** Bumped on every connect and disconnect, so work queued for an old link is dropped. */
@@ -299,8 +332,10 @@ export class SimTransport implements Transport {
     this.liveIntervalMs = Math.max(1, options.liveIntervalMs ?? 1000)
     this.batchDelayMs = Math.max(0, options.batchDelayMs ?? 2)
     this.endRepeatMs = Math.max(1, options.endRepeatMs ?? 2500)
+    this.consoleLines = Math.max(0, Math.floor(options.consoleLinesPerBatch ?? 0))
     this.batteryPct = Math.min(100, Math.max(0, options.batteryPct ?? 68))
     this.clockError = Math.trunc(options.clockErrorSeconds ?? 0)
+    this.clockSubsec = Math.min(32767, Math.max(0, Math.trunc(options.clockSubsec ?? 0)))
     this.hrBroadcast = options.hrBroadcast === true
     this.faults = { ...options.faults }
     const nowUnix = Math.floor(this.now() / 1000)
@@ -320,6 +355,11 @@ export class SimTransport implements Transport {
     return Math.max(0, Math.floor(this.now() / 1000) - this.trimUnix)
   }
 
+  /** True while the band is in a transfer: a new SEND_HISTORICAL_DATA would start nothing. */
+  get inTransfer(): boolean {
+    return this.dump !== null
+  }
+
   private nowUnix(): number {
     return Math.floor(this.now() / 1000)
   }
@@ -336,8 +376,7 @@ export class SimTransport implements Transport {
     this.subs.clear()
     this.outbox = []
     this.recordsSent = 0
-    this.transferring = false
-    this.open = null
+    this.dump = null
   }
 
   private stopTimers(): void {
@@ -354,8 +393,7 @@ export class SimTransport implements Transport {
     this.stopTimers()
     this.linked = false
     this.bonded = false
-    this.transferring = false
-    this.open = null
+    this.dump = null
     this.outbox = []
     this.subs.clear()
   }
@@ -467,6 +505,12 @@ export class SimTransport implements Transport {
     return fromBand(PacketType.METADATA, this.nextSeq(), metaType, [...u32(this.bandUnix()), ...u16(0), ...u32(count), ...token])
   }
 
+  /** A console line (type 50, PROTOCOL.md 4.5 layout): invented text, as the band's own log lines are mixed into its batches. */
+  private consoleLine(n: number): Uint8Array {
+    const text = [...new TextEncoder().encode(`sim: line ${n}`)]
+    return fromBand(PacketType.CONSOLE_LOGS, this.nextSeq(), 2, [0, ...u32(this.bandUnix()), ...u16(0), ...u16(text.length + 1), 1, ...text])
+  }
+
   // -------------------------------------------------------------- commands
 
   private handle(cmd: number, seq: number, body: Uint8Array): void {
@@ -496,11 +540,12 @@ export class SimTransport implements Transport {
       }
       case Cmd.SET_CLOCK: {
         if (body.length >= 4) this.clockError = viewOf(body).getUint32(0, true) - this.nowUnix()
+        this.clockSubsec = 0
         this.respond(cmd, seq, ResultCode.SUCCESS)
         return
       }
       case Cmd.GET_CLOCK:
-        this.respond(cmd, seq, ResultCode.SUCCESS, [...u32(this.bandUnix()), ...u32(0)])
+        this.respond(cmd, seq, ResultCode.SUCCESS, [...u32(this.bandUnix()), ...u32(this.clockSubsec)])
         return
       case Cmd.GET_BATTERY_LEVEL:
         this.respond(cmd, seq, ResultCode.SUCCESS, u32(Math.round(this.batteryPct)))
@@ -536,40 +581,55 @@ export class SimTransport implements Transport {
         this.hrBroadcast = body[0] === 1
         this.respond(cmd, seq, ResultCode.SUCCESS)
         return
-      case Cmd.SEND_HISTORICAL_DATA:
+      case Cmd.SEND_HISTORICAL_DATA: {
+        // Always "success", whether or not anything starts (the owner's log, PROTOCOL.md 5.5).
         this.respond(cmd, seq, ResultCode.SUCCESS)
-        this.transferring = true
-        this.open = null
+        const ignore = (this.faults.ignoreHistoryRequests ?? 0) > 0
+        if (ignore) this.faults.ignoreHistoryRequests = (this.faults.ignoreHistoryRequests ?? 1) - 1
+        const started = !ignore && this.dump === null
+        this.historyRequests.push({ at: this.now(), started })
+        if (!started) return
+        this.dump = { open: null, stopped: false }
         this.sendBatch()
         return
+      }
       case Cmd.HISTORICAL_DATA_RESULT: {
-        const open = this.open
+        const dump = this.dump
+        const open = dump?.open
         const token = body.subarray(1, 9)
-        if (!open || body[0] !== 1 || token.length !== 8 || !token.every((value, i) => value === open.token[i])) {
+        if (!dump || !open || body[0] !== 1 || token.length !== 8 || !token.every((value, i) => value === open.token[i])) {
           this.respond(cmd, seq, ResultCode.FAILURE)
           return
         }
         // From here the band has let go of the batch: it will never be served again.
         this.trimUnix = open.next
-        this.open = null
+        dump.open = null
         if (this.repeatTimer !== undefined) clearTimeout(this.repeatTimer)
         this.repeatTimer = undefined
         this.respond(cmd, seq, ResultCode.SUCCESS)
-        if (this.transferring) {
-          const epoch = this.epoch
-          this.batchTimer = setTimeout(() => {
-            if (epoch === this.epoch && this.transferring) this.sendBatch()
-          }, this.batchDelayMs)
+        if (dump.stopped) {
+          this.dump = null
+          return
         }
+        const epoch = this.epoch
+        this.batchTimer = setTimeout(() => {
+          if (epoch === this.epoch && this.dump === dump && !dump.stopped) this.sendBatch()
+        }, this.batchDelayMs)
         return
       }
-      case Cmd.ABORT_HISTORICAL_TRANSMITS:
-        this.transferring = false
-        this.open = null
-        if (this.repeatTimer !== undefined) clearTimeout(this.repeatTimer)
-        if (this.batchTimer !== undefined) clearTimeout(this.batchTimer)
+      case Cmd.ABORT_HISTORICAL_TRANSMITS: {
+        // Stops further batches only: an unacknowledged end is still sent again, and the band
+        // leaves the transfer when it would have anyway (the owner's log, PROTOCOL.md 3.7).
+        const dump = this.dump
+        if (dump) {
+          dump.stopped = true
+          if (this.batchTimer !== undefined) clearTimeout(this.batchTimer)
+          this.batchTimer = undefined
+          if (!dump.open) this.dump = null
+        }
         this.respond(cmd, seq, ResultCode.SUCCESS)
         return
+      }
       default:
         // Includes the 146 / 147 clock pair, which no client has been seen to use.
         this.respond(cmd, seq, ResultCode.UNSUPPORTED)
@@ -589,31 +649,50 @@ export class SimTransport implements Transport {
   }
 
   private sendBatch(): void {
-    if (!this.linked || !this.transferring) return
+    const dump = this.dump
+    if (!this.linked || !dump || dump.stopped) return
     const nowUnix = this.nowUnix()
     const from = this.trimUnix
     if (from >= nowUnix) {
-      this.transferring = false
+      // "Dump complete": the band leaves the transfer itself, and a new request starts at once.
+      this.dump = null
       this.emit('data', this.metadata(MetadataType.HISTORY_COMPLETE, 0, [0, 0, 0, 0, 0, 0, 0, 0]))
       return
     }
     const to = Math.min(nowUnix, from + this.recordsPerBatch)
     this.emit('data', this.metadata(MetadataType.HISTORY_START, 0, [0, 0, 0, 0, 0, 0, 0, 0]))
-    let sent = 0
+    // packetCount: every frame the band sends strictly between HISTORY_START and HISTORY_END (PROTOCOL.md 4.2).
+    let count = 0
+    let lines = 0
+    const line = (): void => {
+      lines += 1
+      count += 1
+      this.emit('data', this.consoleLine(lines))
+    }
+    if (this.consoleLines > 0) line()
     for (let unix = from; unix < to; unix++) {
       // The band's own clock stamps the record; the wearer is simulated at the true time.
       let frame = summaryRecord(unix + this.clockError, simulatedSecond(unix, this.seed, this.workoutDay))
       this.recordsSent += 1
-      sent += 1
+      count += 1
       if (this.faults.corruptRecord === this.recordsSent) {
         this.faults.corruptRecord = undefined
         frame = frame.slice()
         frame[40] = (frame[40] ?? 0) ^ 0x5a
       }
-      this.emit('data', frame)
+      if (this.faults.loseRecord === this.recordsSent) {
+        // Sent and counted by the band, lost on the way.
+        this.faults.loseRecord = undefined
+      } else {
+        this.emit('data', frame)
+        if (this.faults.repeatRecord === this.recordsSent) {
+          this.faults.repeatRecord = undefined
+          this.emit('data', frame)
+        }
+      }
       if (this.faults.unknownFrames && !this.strangeSent) {
         this.strangeSent = true
-        sent += 1
+        count += 1
         this.emit('data', strangeRecord(unix + this.clockError))
       }
       if (this.faults.dropLinkAfterRecords === this.recordsSent) {
@@ -624,27 +703,48 @@ export class SimTransport implements Transport {
       }
       if (this.faults.stallAfterRecords === this.recordsSent) {
         this.faults.stallAfterRecords = undefined
-        this.transferring = false
+        // No end follows; the band gives the transfer up as it would an unacknowledged one.
+        this.armExit(SIM_END_REPEATS + 1)
         return
       }
+      if (this.consoleLines > 1 && lines < this.consoleLines && (unix - from + 1) % Math.ceil((to - from) / this.consoleLines) === 0) line()
     }
+    while (lines < this.consoleLines) line()
     const token = Uint8Array.from([...u32(pageOf(to)), ...u32(16)])
-    const endFrame = this.metadata(MetadataType.HISTORY_END, sent + 2, [...token])
-    this.open = { token, next: to, endFrame, repeats: 0 }
-    this.emit('data', endFrame)
-    this.armRepeat()
+    dump.open = { token, next: to, count, repeats: 0 }
+    this.emit('data', this.metadata(MetadataType.HISTORY_END, count, [...token]))
+    this.armRepeat(dump)
   }
 
-  /** An unacknowledged end of batch is sent again, as a band does about every 2.5 s. */
-  private armRepeat(): void {
+  /**
+   * An unacknowledged end of batch is sent again every endRepeatMs, four times, each a new frame
+   * (new sequence number and time, the same token and count); one interval after the last the
+   * band leaves the transfer (PROTOCOL.md 5.5).
+   */
+  private armRepeat(dump: Dump): void {
     if (this.repeatTimer !== undefined) clearTimeout(this.repeatTimer)
     const epoch = this.epoch
     this.repeatTimer = setTimeout(() => {
-      const open = this.open
-      if (epoch !== this.epoch || !open || !this.transferring || open.repeats >= 20) return
+      const open = dump.open
+      if (epoch !== this.epoch || this.dump !== dump || !open) return
+      if (open.repeats >= SIM_END_REPEATS) {
+        // "Historical Dump Exit": the batch stays on the band and is served again by the next transfer.
+        this.dump = null
+        return
+      }
       open.repeats += 1
-      this.emit('data', open.endFrame)
-      this.armRepeat()
+      this.emit('data', this.metadata(MetadataType.HISTORY_END, open.count, [...open.token]))
+      this.armRepeat(dump)
     }, this.endRepeatMs)
+  }
+
+  /** Leaves the transfer after `intervals` end-repeat intervals, with nothing sent meanwhile. */
+  private armExit(intervals: number): void {
+    const dump = this.dump
+    if (this.repeatTimer !== undefined) clearTimeout(this.repeatTimer)
+    const epoch = this.epoch
+    this.repeatTimer = setTimeout(() => {
+      if (epoch === this.epoch && this.dump === dump) this.dump = null
+    }, this.endRepeatMs * intervals)
   }
 }

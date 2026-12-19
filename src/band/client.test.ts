@@ -25,6 +25,15 @@ const FAST: BandTimings = {
   ackRetryMs: [5, 5, 5],
   partialFrameMs: 100,
   probeFlushMs: 20,
+  // The rig's band leaves an unconfirmed transfer 200 ms after its end (endRepeatMs 40, as a WHOOP 5.0 does at 2.5 s).
+  busyAfterEndMs: 250,
+  busyAfterStartMs: 300,
+  busyAfterRequestMs: 300,
+  strayFrameBusyMs: 80,
+  startWatchdogMs: 200,
+  quietRetryMs: 20,
+  maxRequests: 3,
+  lastRequestAfterMs: 300,
 }
 
 /** 10:00 local on a fixed day: the simulated wearer is awake with the band on for the ten minutes before it. */
@@ -221,6 +230,18 @@ describe('handshake', () => {
     expect(await r.client.connect(r.spy)).toBe('ready')
     expect(r.sim.writes.filter((w) => w.cmd === Cmd.SET_CLOCK)).toHaveLength(1)
     expect(notes(r.log)).toContain('band clock now agrees with this device')
+  })
+
+  it('counts the sub-seconds of the band clock: 5.5 s ahead is set, 4.5 s ahead is left alone', async () => {
+    const ahead = rig({ clockErrorSeconds: 5, clockSubsec: 16384 })
+    expect(await ahead.client.connect(ahead.spy)).toBe('ready')
+    expect(ahead.sim.writes.filter((w) => w.cmd === Cmd.SET_CLOCK)).toHaveLength(1)
+    expect(notes(ahead.log)).toContain('band clock is 5.5 s off: setting it')
+    await ahead.client.disconnect()
+    const close = rig({ clockErrorSeconds: 4, clockSubsec: 16384 })
+    expect(await close.client.connect(close.spy)).toBe('ready')
+    expect(close.sim.writes.some((w) => w.cmd === Cmd.SET_CLOCK)).toBe(false)
+    expect(notes(close.log)).toContain('band clock is 4.5 s from this device: left as it is')
   })
 
   it('keeps the serial number and key bytes of the hello reply out of the log', async () => {
@@ -552,6 +573,15 @@ describe('history download', () => {
     await r.client.disconnect()
     expect((await db.rawChunks.toArray()).some((c) => c.kind === 'probe')).toBe(true)
   })
+
+  it('notes the first history record of each version on a connection once, without its readings', async () => {
+    const r = rig({ faults: { unknownFrames: true } })
+    await r.client.connect(r.spy)
+    expect((await r.client.syncNow()).outcome).toBe('complete')
+    const text = notes(r.log)
+    expect(text.match(/first history record of version 18 on this connection, \d+ bytes \(readings left out; the detailed log keeps them\)/g)).toHaveLength(1)
+    expect(text.match(/first history record of version 24 on this connection/g)).toHaveLength(1)
+  })
 })
 
 describe('the allowlist', () => {
@@ -581,5 +611,66 @@ describe('the allowlist', () => {
     expect(() => assertSafeFrame('whoop5', response)).toThrow(CommandRefusedError)
     expect(() => assertSafeFrame('whoop5', Uint8Array.of(1, 2, 3))).toThrow(CommandRefusedError)
     expect(() => assertSafeFrame('whoop5', encodeFrame('whoop5', { type: PacketType.COMMAND, seq: 1, cmd: Cmd.GET_CLOCK, data: [0] }))).not.toThrow()
+  })
+})
+
+describe('what the log keeps', () => {
+  it('logs a diagnostics chunk by its size only, and never deframes it', async () => {
+    const r = rig()
+    const handlers = new Map<TransportRole, NotifyHandler>()
+    const subscribe = r.spy.subscribe.bind(r.spy)
+    r.spy.subscribe = (role, handler, options) => {
+      handlers.set(role, handler)
+      return subscribe(role, handler, options)
+    }
+    await r.client.connect(r.spy)
+    // Synthetic bytes that start like a frame: they must not be read as one.
+    handlers.get('diagnostics')?.(Uint8Array.of(0xaa, 0x01, 0xde, 0xad, 0xbe, 0xef, 0x10, 0x20))
+    const text = r.log.export(T0)
+    expect(text).toContain('NOTE  diagnostics chunk, 8 bytes (contents withheld: may include an identifier)')
+    expect(text).not.toContain('deadbeef')
+    expect(r.log.entries().some((e) => e.role === 'diagnostics')).toBe(false)
+  })
+
+  it('shows only the start of a notification it could not read, unless the detailed log is on', async () => {
+    const r = rig()
+    const handlers = new Map<TransportRole, NotifyHandler>()
+    const subscribe = r.spy.subscribe.bind(r.spy)
+    r.spy.subscribe = (role, handler, options) => {
+      handlers.set(role, handler)
+      return subscribe(role, handler, options)
+    }
+    await r.client.connect(r.spy)
+    // Synthetic bytes that are no frame: 16 bytes shown, the 24 after them withheld.
+    const unreadable = Uint8Array.from({ length: 40 }, (_, i) => (i < 16 ? 0x11 : 0xee))
+    handlers.get('events')?.(unreadable)
+    let text = r.log.export(T0)
+    expect(text).toContain('[24 bytes withheld]')
+    expect(text).not.toContain('eeee')
+    r.log.setDetailed(true)
+    handlers.get('events')?.(unreadable)
+    text = r.log.export(T0)
+    expect(text).toContain('eeee')
+  })
+
+  it('keeps history readings out unless the detailed log is on, and live heart rate to one line a minute', async () => {
+    const r = rig()
+    await r.client.connect(r.spy)
+    await r.client.syncNow()
+    await until(() => r.client.live !== null)
+    const records = (log: BandLog) => log.entries().filter((e) => e.dir === 'rx' && /HISTORY v\d+/.test(e.text) && !/frames|records/.test(e.text))
+    expect(records(r.log)).toEqual([])
+    // Batch summaries carry the hex of their HISTORY_START, never of a record.
+    const batches = r.log.entries().filter((e) => e.text.includes('[batch:'))
+    expect(batches.length).toBeGreaterThan(0)
+    for (const e of batches) expect(e.text).toMatch(/HISTORY_START/)
+    // The clock of this rig stands still: one live line for the whole session.
+    expect(r.log.entries().filter((e) => e.text.includes('one line a minute'))).toHaveLength(1)
+
+    const detailed = rig()
+    detailed.log.setDetailed(true, T0)
+    await detailed.client.connect(detailed.spy)
+    await detailed.client.syncNow()
+    expect(records(detailed.log)).toHaveLength(3)
   })
 })

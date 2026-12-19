@@ -43,10 +43,40 @@ export function loadDevice(id: string): Promise<BandDevice | undefined> {
   return db.devices.get(id)
 }
 
-/** Every band on record, the most recently seen first. */
+/** Id of the sample band that demo data stores (src/lib/demo.ts). It is never connected to. */
+export const SAMPLE_DEVICE_ID = 'demo-band'
+
+/** True for a band Ember really talked to (WHOOP 4.0, WHOOP 5.0, a heart-rate strap), not the simulator or the sample band. */
+export function isRealDevice(device: Pick<BandDevice, 'id' | 'generation'>): boolean {
+  return device.id !== SIM_DEVICE_ID && device.id !== SAMPLE_DEVICE_ID && (device.generation === 'whoop4' || device.generation === 'whoop5' || device.generation === 'hrs')
+}
+
+function deviceRank(device: BandDevice): number {
+  if (isRealDevice(device)) return 0
+  return device.generation === 'sim' || device.id === SIM_DEVICE_ID || device.id === SAMPLE_DEVICE_ID ? 2 : 1
+}
+
+/**
+ * The order bands are shown and chosen in: real bands first, then anything not identified, then
+ * the simulator and the sample band; within each, the most recently seen first.
+ */
+export function compareDevices(a: BandDevice, b: BandDevice): number {
+  return deviceRank(a) - deviceRank(b) || (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0)
+}
+
+/**
+ * The band Ember means by "your band": the most recently seen real band, or else the most
+ * recently seen of the rest. Loading sample data after a real band was used never makes the
+ * sample band the one Reconnect goes to. Null when there is none.
+ */
+export function preferredDevice(devices: readonly BandDevice[]): BandDevice | null {
+  return [...devices].sort(compareDevices)[0] ?? null
+}
+
+/** Every band on record, in the order of compareDevices: real bands first, the most recently seen first. */
 export async function listDevices(): Promise<BandDevice[]> {
   const rows = await db.devices.toArray()
-  return rows.sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0))
+  return rows.sort(compareDevices)
 }
 
 /**
@@ -86,7 +116,7 @@ export async function forgetDevice(id: string): Promise<void> {
 /** True when a real band (not the simulator or sample data) is on record. */
 export async function hasRealDevice(): Promise<boolean> {
   const rows = await db.devices.toArray()
-  return rows.some((d) => d.generation === 'whoop4' || d.generation === 'whoop5' || d.generation === 'hrs')
+  return rows.some(isRealDevice)
 }
 
 // ---------------------------------------------------------------- simulated data
@@ -105,12 +135,14 @@ export async function noteSimulatedRange(from: number, to: number): Promise<void
 }
 
 /**
- * Takes out everything the simulator put in: its device record, its raw frames and the minute
- * rows in the range it filled, then recomputes those days. Called before a real band is
- * connected, so simulated heart rates can never be merged with real ones. Returns the days touched.
+ * Takes out everything the simulator put in: every simulated device record (the simulator's and
+ * the sample band of demo data) with its raw frames, and the minute rows in the range the
+ * simulator filled, then recomputes those days. Called before a real band is connected, so
+ * simulated heart rates can never be merged with real ones. Returns the days touched.
  */
 export async function purgeSimulatedData(recompute: RecomputeFn = recomputeHealth, now: number = Date.now()): Promise<ISODate[]> {
-  await forgetDevice(SIM_DEVICE_ID)
+  const simulated = (await db.devices.toArray()).filter((d) => d.generation === 'sim' || d.id === SIM_DEVICE_ID || d.id === SAMPLE_DEVICE_ID).map((d) => d.id)
+  for (const id of new Set([SIM_DEVICE_ID, ...simulated])) await forgetDevice(id)
   const range = await getKv<SimRange | null>(SIM_RANGE_KEY, null)
   if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) return []
   const keys = await db.hrMinutes.where('t').between(range.from, range.to, true, false).primaryKeys()
@@ -262,7 +294,9 @@ export function decodeHistoryFrames(frames: readonly Frame[], options: ParseOpti
     if (parsed.kind !== 'history') continue
     out.records += 1
     const record = parsed.record
-    if (record.header) out.keys.push(`${record.header.index}:${record.header.time.unixRaw}`)
+    // The version belongs in the key: a version 26 record carries the same counter and time as the
+    // version 18 record of that moment (the owner's log), and is not a repeat of it.
+    if (record.header) out.keys.push(`${record.header.version}:${record.header.index}:${record.header.time.unixRaw}`)
     if (record.unknown) {
       out.unknownRecords += 1
       continue
@@ -414,7 +448,8 @@ export class MinuteBatcher {
  * the stored row instead of losing to it.
  */
 export async function loadHistoryTail(deviceId: string, options: ParseOptions = {}): Promise<BandSample[]> {
-  const recent = await db.rawChunks.where('deviceId').equals(deviceId).reverse().limit(6).toArray()
+  // The newest six history chunks: probe chunks written in between must not push them out.
+  const recent = await db.rawChunks.where('deviceId').equals(deviceId).reverse().filter((chunk) => chunk.kind === 'history').limit(6).toArray()
   const bySecond = new Map<number, BandSample>()
   for (const chunk of recent.reverse()) {
     if (chunk.kind !== 'history') continue

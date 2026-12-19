@@ -454,36 +454,144 @@ const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) Ap
 
 /** The band, played by the simulator built into the app, and what an iPhone without Bluetooth is told. */
 async function band(browser) {
+  // Also: two pages of Ember in one browser, with a stand-in for Bluetooth (one synthetic
+  // heart-rate strap, defined below), where only one page may have the band.
   const { context, page, problems } = await fresh(browser)
   await page.goto(BASE, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: 'Look around with sample data' }).click()
   await page.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
   await go(page, '/recover/band')
-  // The sample data comes with a sample band, so the screen offers to reconnect it; a new profile gets "Try with".
-  const simulated = /Try with a simulated band|Reconnect the simulated band/
-  check('band: the band screen offers a simulated band', await seen(page, simulated))
+  // The sample data comes with a sample band, which is never reconnected to: the screen offers the simulated band instead.
+  check('band: the band screen offers a simulated band', await seen(page, /Try with a simulated band/))
+  check('band: the sample band is not offered Reconnect', (await page.getByRole('button', { name: /^Reconnect/ }).count()) === 0)
   await checkFits(page, 'band: before connecting')
-  await page.getByRole('button', { name: simulated }).click()
+  await page.getByRole('button', { name: 'Try with a simulated band' }).click()
   check('band: the simulated band connects', (await seen(page, /Connected/, 30000)) && /Simulated band/.test(await bodyText(page)))
   check('band: live heart rate is shown', await seen(page, /HEART RATE, LIVE[\s\S]*\d+\s*bpm/i, 15000))
   await checkFits(page, 'band: connected')
   await shot(page, 'band-connected')
-  await page.getByRole('button', { name: 'Trial download' }).click()
+  // The trial download is under Advanced, with what it does in one line.
+  await page.getByRole('button', { name: /^Advanced/ }).click()
+  check('band: Advanced explains the trial download', await seen(page, /Trial download\s*Downloads one batch and leaves it on the band\. The band then needs about 15 s before the next download\./))
+  check('band: Advanced has the detailed log switch', (await page.getByRole('switch', { name: 'Detailed log' }).count()) === 1)
+  await page.getByRole('button', { name: 'Start a trial download' }).click()
   check('band: a trial download saves a batch and confirms nothing', await seen(page, /The trial download worked\.[\s\S]*Nothing was confirmed to the band/, 60000))
   await shot(page, 'band-trial')
+  // Sync history at once: the band is still finishing the trial's transfer, so Ember waits and says so, then downloads.
   await page.getByRole('button', { name: /^Sync (history|again)$/ }).click()
-  check('band: a download shows progress', await seen(page, /Downloading/, 15000))
+  check('band: the download waits for the band and says so', await seen(page, /Waiting for the band to finish an earlier transfer, about \d+\s+s/, 10000))
+  check('band: the wait offers Cancel', (await page.getByRole('button', { name: 'Cancel', exact: true }).count()) === 1)
+  await checkFits(page, 'band: waiting for the band')
+  await shot(page, 'band-waiting')
+  check('band: a download shows progress', await seen(page, /Downloading/, 45000))
   check('band: the download finishes', await seen(page, /Downloaded .+ Sleep and recovery are updated\.|Already up to date\./, 240000))
+  check('band: the wait ended without an error', !/did not finish|did not start/.test(await bodyText(page)))
   await checkFits(page, 'band: synced')
   await shot(page, 'band-synced')
+  // Copy log: the diagnostics log as plain text, and a toast. The clipboard is a stand-in.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copiedLog = text } } })
+  })
+  await page.getByRole('button', { name: 'Copy log' }).first().click()
+  check('band: Copy log says the log was copied', await seen(page, /Log copied/, 5000))
+  check('band: Copy log copies the log as text', /^Ember band diagnostics/.test(await page.evaluate(() => window.__copiedLog || '')))
   await go(page, '/recover')
-  // Recover reads the freshly downloaded history first, which can take a second after the route changes.
-  const recovered = await seen(page, /RECOVERY[\s\S]*STRAIN[\s\S]*SLEEP/i, 15000)
+  // The day's figures load from the database, which may still be busy with the download's recalculation.
+  const recovered = await seen(page, /^(?=[\s\S]*RECOVERY)(?=[\s\S]*STRAIN)(?=[\s\S]*SLEEP)/i, 15000)
   check('band: Recover shows recovery, strain and sleep', recovered, recovered ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 160))
   await checkFits(page, 'band: /recover')
   await shot(page, 'band-recover')
   check('band: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
   await context.close()
+
+  // Two pages in one browser. navigator.bluetooth is a stand-in: a heart-rate strap with made-up
+  // values, found again through getDevices(). Only one page may have the band; the other says so.
+  function standInBluetooth() {
+    const HR_SERVICE = '0000180d-0000-1000-8000-00805f9b34fb'
+    const HR_MEASUREMENT = '00002a37-0000-1000-8000-00805f9b34fb'
+    const notFound = () => new DOMException('No Services matching UUID found in Device.', 'NotFoundError')
+    const device = new EventTarget()
+    let connected = false
+    let timer
+    const measurement = new EventTarget()
+    measurement.uuid = HR_MEASUREMENT
+    measurement.value = null
+    measurement.startNotifications = async () => {
+      clearInterval(timer)
+      timer = setInterval(() => {
+        if (!connected) return
+        measurement.value = new DataView(new Uint8Array([0, 60 + Math.floor(Math.random() * 4)]).buffer)
+        measurement.dispatchEvent(new Event('characteristicvaluechanged'))
+      }, 1000)
+      return measurement
+    }
+    measurement.stopNotifications = async () => measurement
+    const server = {
+      device,
+      get connected() {
+        return connected
+      },
+      async getPrimaryService(uuid) {
+        if (uuid !== HR_SERVICE) throw notFound()
+        return { uuid, getCharacteristic: async (c) => { if (c === HR_MEASUREMENT) return measurement; throw notFound() } }
+      },
+    }
+    Object.defineProperty(device, 'id', { value: 'stand-in-strap' })
+    Object.defineProperty(device, 'name', { value: 'Test strap' })
+    device.gatt = {
+      device,
+      get connected() {
+        return connected
+      },
+      async connect() {
+        connected = true
+        return server
+      },
+      disconnect() {
+        if (!connected) return
+        connected = false
+        clearInterval(timer)
+        setTimeout(() => device.dispatchEvent(new Event('gattserverdisconnected')), 0)
+      },
+    }
+    const bluetooth = new EventTarget()
+    bluetooth.requestDevice = async () => device
+    bluetooth.getDevices = async () => [device]
+    bluetooth.getAvailability = async () => true
+    Object.defineProperty(Navigator.prototype, 'bluetooth', { get: () => bluetooth, configurable: true })
+  }
+  const tabs = await fresh(browser)
+  await tabs.context.addInitScript(standInBluetooth)
+  const first = tabs.page
+  await first.goto(BASE, { waitUntil: 'networkidle' })
+  await first.getByRole('button', { name: 'Look around with sample data' }).click()
+  await first.getByRole('heading', { name: 'Today' }).waitFor({ timeout: 30000 })
+  await go(first, '/recover/band')
+  await first.getByRole('button', { name: 'Connect', exact: true }).click()
+  check('band: the first page connects to the stand-in strap', await seen(first, /Connected/, 20000))
+  const second = await tabs.context.newPage()
+  second.on('console', (m) => {
+    if (m.type() === 'error') tabs.problems.push(`second page console: ${m.text().slice(0, 240)}`)
+  })
+  second.on('pageerror', (e) => tabs.problems.push(`second page: ${e.message.slice(0, 240)}`))
+  await go(second, '/recover/band')
+  const otherTab = /Another Ember tab has the band/
+  // The second page may reconnect by itself and so take the band from the first, which was not
+  // downloading; the first then takes it back with Use the band here.
+  await Promise.race([seen(first, otherTab, 15000), seen(second, otherTab, 15000)])
+  await second.waitForTimeout(1000)
+  if (otherTab.test(await bodyText(first)) && !otherTab.test(await bodyText(second))) {
+    await first.getByRole('button', { name: 'Use the band here' }).click()
+    await seen(first, /Connected/, 20000)
+  }
+  check('band: the second page says another tab has the band', await seen(second, otherTab, 15000))
+  check('band: the second page offers Use the band here', (await second.getByRole('button', { name: 'Use the band here' }).count()) === 1)
+  check('band: the second page offers neither Connect nor Reconnect', (await second.getByRole('button', { name: /^(Connect|Reconnect)$/ }).count()) === 0)
+  check('band: the first page has the band', /Connected/.test(await bodyText(first)) && !otherTab.test(await bodyText(first)))
+  await checkFits(second, 'band: another tab has the band')
+  await shot(second, 'band-other-tab')
+  check('band: no errors in the console with two pages', tabs.problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, tabs.problems.join(' || '))
+  await tabs.context.close()
 
   // An iPhone: Safari without the Bluetooth extension, then the same site opened from the Home Screen.
   for (const [name, standalone, pattern] of [

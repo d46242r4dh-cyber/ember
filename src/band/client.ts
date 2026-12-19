@@ -32,17 +32,21 @@ import type { BuiltCommand, ClockOptions } from './commands'
 import { Cmd, PacketType, commandName } from './constants'
 import type { WhoopGeneration } from './constants'
 import { Deframer, decodeFrame } from './framing'
-import type { Frame } from './framing'
+import type { Frame, FrameProblem } from './framing'
 import { heartRateSample, hrsRrUnit, parseBatteryLevel, parseDeviceInfoString, parseHeartRateMeasurement } from './hrs'
 import { BandLog, bandLog } from './log'
 import { clockOffsetFor, parseFrame } from './parse'
-import type { BandTime, DataRangeReply, HistoryEndMeta, ParseOptions, ParsedResponse } from './parse'
+import type { BandTime, DataRangeReply, HistoryEndMeta, ParseOptions, ParsedMetadata, ParsedResponse } from './parse'
 import { PROFILES } from './profiles'
 import * as bandStore from './store'
 import { MinuteBatcher, cleanSample, decodeHistoryFrames } from './store'
 import type { IngestFn, RecomputeFn } from './store'
-import { TransportError, mapGattError } from './transport'
-import type { Transport, TransportRole } from './transport'
+import { patientTimeout } from './timers'
+import type { PatientTimer } from './timers'
+import { TransportError, mapGattError, notOwnerError, refusedWithoutTap } from './transport'
+import type { OverflowInfo, Transport, TransportErrorCode, TransportRole } from './transport'
+
+export { SUSPEND_SLACK_MS, patientTimeout } from './timers'
 
 export type BandState = 'idle' | 'requesting' | 'connecting' | 'handshaking' | 'ready' | 'syncing' | 'disconnected' | 'error'
 
@@ -71,6 +75,20 @@ export interface SyncRemaining {
   seconds: number | null
 }
 
+/**
+ * Why a running download is waiting before it asks the band (again). 'band-busy': the band is
+ * still in an earlier transfer (one whose last batch was not confirmed), and ignores a new
+ * request until it leaves that transfer, about 13 s after it began (PROTOCOL.md 5.5).
+ * 'no-start': the band answered the request but did not start sending, so Ember asks again.
+ */
+export interface SyncWait {
+  reason: 'band-busy' | 'no-start'
+  /** Whole seconds until Ember asks, rounded up; updated about once a second. */
+  seconds: number
+  /** When Ember asks, epoch ms. */
+  until: number
+}
+
 export interface SyncProgress {
   running: boolean
   /** History records received in this download (repeats not counted). */
@@ -86,8 +104,20 @@ export interface SyncProgress {
   message: string
   /** How the last download ended; null while one runs and before the first. Screens branch on this, not on the sentence. */
   outcome: SyncOutcome | null
+  /** Set while the download waits before asking the band; null otherwise. */
+  wait: SyncWait | null
+  /** How long this download has waited for the band in all, ms (0 when it never had to). */
+  waitedMs: number
+  /** How many times the band was asked for history in the current round, at most 3 (the start watchdog asks again). */
+  requests: number
 }
 
+/**
+ * How a download ended. 'handed-over': another Ember tab took the band; this page stopped at
+ * once, acknowledged nothing more and kept what it had stored. 'no-start': the band answered
+ * every request of a round but never started sending (three requests, the last at least 15 s
+ * after the first).
+ */
 export type SyncOutcome =
   | 'complete'
   | 'caught-up'
@@ -99,6 +129,8 @@ export type SyncOutcome =
   | 'damaged'
   | 'ack-failed'
   | 'refused'
+  | 'handed-over'
+  | 'no-start'
 
 export interface SyncResult {
   outcome: SyncOutcome
@@ -118,9 +150,31 @@ export interface SyncOptions {
   dryRun?: boolean
 }
 
+/**
+ * How a connection was made, for the log. 'chooser': the browser's device chooser, from a tap.
+ * 'remembered': a band the browser already allowed, found again without the chooser, from a tap.
+ * 'same-page': the band this page was connected to before, from a tap. 'automatic': Ember
+ * reconnected by itself (page opened, page shown again, or the link dropped).
+ */
+export type ConnectVia = 'chooser' | 'remembered' | 'same-page' | 'automatic'
+
 export interface ConnectOptions {
   /** Subscribe to everything and log it; write only the hello that first contact needs. */
   listenOnly?: boolean
+  /**
+   * How the connection is being made. With 'automatic', a failure before the handshake (the
+   * link or the service lookup) ends in 'disconnected' with AUTO_FAILED instead of the red
+   * error; handshake failures keep their own messages.
+   */
+  via?: ConnectVia
+}
+
+/** What happened when the last connection attempt failed; null after one that worked. */
+export interface ConnectFailure {
+  code: TransportErrorCode | 'unknown'
+  /** Before the handshake (the link or the service lookup), or during it. */
+  stage: 'link' | 'handshake'
+  message: string
 }
 
 export interface BandEvents {
@@ -129,18 +183,56 @@ export interface BandEvents {
   live: LiveReading
   battery: { percent: number; charging: boolean | null }
   sync: SyncProgress
+  /**
+   * The link dropped by itself (not disconnect(), not release()): the band went out of reach, or
+   * a write failed because the link or its handles went stale. Sent at once, before the state
+   * turns 'disconnected'. `working` is true when the connection had reached 'ready' (or was
+   * downloading): only then is a quiet automatic reconnect worth trying.
+   */
+  linkLost: { working: boolean; syncing: boolean }
 }
 
-/** Waits and retry counts. The defaults are the values of PROTOCOL.md 5.5; tests shorten them. */
+/**
+ * Who may use the band from this page (owner.ts). `owns` is asked immediately before every
+ * write, acknowledgements included, and for every notification; `confirm` may first ask the
+ * lock manager, when the page could have been suspended. The default lets every page use it.
+ */
+export interface BandOwnerGuard {
+  owns(transport: Transport): boolean
+  confirm(transport: Transport): boolean | Promise<boolean>
+}
+
+/** Shown when an automatic reconnect could not reach the band before the handshake. */
+export const AUTO_FAILED = 'Ember could not reach the band by itself. Hold it close and tap Reconnect.'
+
+/**
+ * Shown when the browser refused an automatic reconnect because it did not come from a tap
+ * (SecurityError or NotAllowedError). A tap on Reconnect needs no device chooser.
+ */
+export const AUTO_NEEDS_TAP = 'The browser only allows Bluetooth here after a tap. Tap Reconnect.'
+
+/** Shown in a tab that handed the band over to another Ember tab. */
+export const HANDED_OVER = 'Another Ember tab is using the band now. Use that tab, or tap Reconnect to use the band here.'
+
+/** For the Trial download button: what it does, and the pause it leaves the band in (PROTOCOL.md 5.5). */
+export const TRIAL_DOWNLOAD_HINT = 'Downloads one batch and leaves it on the band. The band then needs about 15 s before the next download.'
+
+/**
+ * Waits and retry counts. The defaults are the values of PROTOCOL.md 5.5; tests shorten them.
+ * The band-busy and start-watchdog values come from the owner's log (WHOOP 5.0, firmware
+ * 50.41.1.0): a band whose batch was not confirmed sends its end again four times, 2.5 s apart,
+ * and leaves the transfer 12.5 s after the first end (12.7 to 13.0 s after the start); until
+ * then a request is answered with success and starts nothing.
+ */
 export interface BandTimings {
   /** Reply to an ordinary command (5 s: Ember's own allowance, no source gives a figure). */
   replyMs: number
   /** GET_DATA_RANGE answers PENDING first; 10 s in total. */
   dataRangeMs: number
-  /** Idle watchdog of a history transfer (60 s; NOOP found 20 s cut sessions short). */
+  /** Idle watchdog of a history transfer once it has started (60 s; NOOP found 20 s cut sessions short). */
   historyIdleMs: number
   liveFlushMs: number
-  /** NOOP re-arms live heart rate every 30 s as a keep-alive. */
+  /** Least time between live heart-rate keep-alives (each one writes three console lines into the band's memory). */
   keepAliveMs: number
   /** Pause between the clock / data-range exchange and the first history request (NOOP: about 1.5 s). */
   preHistoryMs: number
@@ -149,6 +241,22 @@ export interface BandTimings {
   /** After this long an unfinished frame is abandoned by the deframer. */
   partialFrameMs: number
   probeFlushMs: number
+  /** After a transfer whose last end was not confirmed: the band is busy until that first end + this (12.5 s on the band, plus margin). */
+  busyAfterEndMs: number
+  /** The same when no end was seen: from the last HISTORY_START (the band left 12.7 to 13.0 s after it). */
+  busyAfterStartMs: number
+  /** The same when not even a start was seen: from the last request. */
+  busyAfterRequestMs: number
+  /** A history frame that arrives when no download asked for it (an end sent again, 2.5 s apart): the band is busy until it arrived + this. */
+  strayFrameBusyMs: number
+  /** After a request, how long to wait for HISTORY_START (it came within 0.12 s in the owner's log) before asking again. */
+  startWatchdogMs: number
+  /** Pause before asking again when nothing at all arrived after a request. */
+  quietRetryMs: number
+  /** Requests per round before giving up with 'no-start'. */
+  maxRequests: number
+  /** The last of those requests is sent no earlier than this after the first, so it falls after any earlier transfer's end. */
+  lastRequestAfterMs: number
 }
 
 export const DEFAULT_TIMINGS: BandTimings = {
@@ -156,11 +264,19 @@ export const DEFAULT_TIMINGS: BandTimings = {
   dataRangeMs: 10_000,
   historyIdleMs: 60_000,
   liveFlushMs: 30_000,
-  keepAliveMs: 30_000,
+  keepAliveMs: 60_000,
   preHistoryMs: 1500,
   ackRetryMs: [200, 400, 600],
   partialFrameMs: 3000,
   probeFlushMs: 5000,
+  busyAfterEndMs: 14_000,
+  busyAfterStartMs: 15_000,
+  busyAfterRequestMs: 15_000,
+  strayFrameBusyMs: 4000,
+  startWatchdogMs: 6000,
+  quietRetryMs: 1500,
+  maxRequests: 3,
+  lastRequestAfterMs: 15_000,
 }
 
 /** The storage functions the client uses; replaceable in tests. */
@@ -177,12 +293,16 @@ export interface BandClientDeps {
   recompute: RecomputeFn
   /** Wall clock, epoch ms. */
   now: () => number
-  /** Monotonic clock in ms, for the deframer's partial-frame timeout. */
+  /** Monotonic clock in ms, for the deframer's partial-frame timeout and the time the band stays busy. */
   monotonic: () => number
   log: BandLog
   storage: BandStorage
   timings: BandTimings
+  /** Who may use the band from this page; every page by default. */
+  owner: BandOwnerGuard
 }
+
+const EVERY_PAGE: BandOwnerGuard = { owns: () => true, confirm: () => true }
 
 /** The band clock is set only when it is lost or more than this many seconds from the phone's. */
 export const CLOCK_TOLERANCE_SECONDS = 5
@@ -195,6 +315,13 @@ const SHARE_LOG = 'The connection is being recorded: open the diagnostics log on
 
 const TRY_AGAIN =
   'Quit the official WHOOP app completely (it holds the band even in the background), hold the band close to this device, switch Bluetooth off and on, and connect again. If the band has been lying unused, put it on its charger for a minute first.'
+
+const VIA_WORDS: Readonly<Record<ConnectVia, string>> = {
+  chooser: 'chosen in the device chooser',
+  remembered: 'a band this browser already allowed, without the chooser',
+  'same-page': 'the band of this page again',
+  automatic: 'automatic reconnect',
+}
 
 /**
  * Throws unless `bytes` is one COMMAND frame whose opcode is on SAFE_COMMANDS for the
@@ -228,7 +355,14 @@ interface Waiter {
   seq: number
   resolve: (reply: ParsedResponse) => void
   reject: (error: Error) => void
-  timer: PatientTimer
+  /** Null until armed: the reply timer starts once the command has been written. */
+  timer: PatientTimer | null
+}
+
+/** A reply being waited for; its timer starts with arm(), after the write has gone out (h-sync-review.md 4.10). */
+interface Expected {
+  reply: Promise<ParsedResponse>
+  arm(): void
 }
 
 interface Batch {
@@ -236,16 +370,30 @@ interface Batch {
   started: boolean
   frames: Frame[]
   bytes: number
-  /** Why the batch must not be acknowledged, when a record was lost on the air. */
+  /** Why the batch must not be acknowledged: something was lost or damaged on the way. */
   damaged: string | null
+  /** Distinct frames (by their bytes) from the data characteristic after the start, metadata left out: what packetCount counts. */
+  counted: Set<string>
+  /** Exact repeats of a frame already in the batch; neither kept nor counted. */
+  repeats: number
 }
+
+/**
+ * Where a round stands. 'waiting': nothing asked yet (the band may still be in an earlier
+ * transfer); 'asked': SEND_HISTORICAL_DATA written, HISTORY_START not seen; 'flowing': the
+ * transfer started, and the idle watchdog runs.
+ */
+type RoundPhase = 'waiting' | 'asked' | 'flowing'
 
 interface SyncSession {
   epoch: number
   dryRun: boolean
   batch: Batch | null
-  /** Token (hex) of the end of batch being stored or already answered; repeats of it are ignored. */
-  lastToken: string | null
+  phase: RoundPhase
+  /** Tokens (hex) of ends of started batches handled in this round; an end sent again is recognised by its token. */
+  handled: Set<string>
+  /** Tokens (hex) of ends that arrived without their start in this round; kept once, never acknowledged. */
+  strays: Set<string>
   /** Saves and acknowledgements, strictly in order. */
   saveChain: Promise<void>
   /** Decoding and ingesting, behind the saves. */
@@ -254,10 +402,33 @@ interface SyncSession {
   seen: Set<string>
   finish: ((outcome: SyncOutcome) => void) | null
   idleTimer: PatientTimer | undefined
+  /** The wait before a request, or the start watchdog after it. */
+  roundTimer: PatientTimer | undefined
   failure: { outcome: SyncOutcome; message: string } | null
   cancelled: boolean
   ackedInRound: number
   damageRetries: number
+  /** Requests in this round, and when (monotonic ms) the first and the last went out. */
+  requests: number
+  /** Successful replies to those requests (a band still in an earlier transfer answers success and starts nothing). */
+  answers: number
+  firstAskedAt: number | null
+  askedAt: number | null
+  /** Earliest time (monotonic ms) of the next request, besides the band being busy. */
+  retryAt: number
+  /** An end of batch arrived without its start since the last request: the band is in another transfer. */
+  strayEndSinceAsk: boolean
+  /** When (monotonic ms) the last HISTORY_START of this round arrived. */
+  startSeenAt: number | null
+  /** When (monotonic ms) the first copy of the newest end that has not been confirmed arrived; null once confirmed. */
+  unackedEndAt: number | null
+  /** Times the phone reported data notifications lost (beacio overflow) while this download was asking or receiving. */
+  overflows: number
+  /** session.overflows at the last decision about acknowledging a batch. */
+  overflowsCharged: number
+  /** When (monotonic ms) the current wait began, for waitedMs, and why it is waiting. */
+  waitStartedAt: number | null
+  waitReason: SyncWait['reason']
   startedAt: number
   firstRemaining: number | null
   unknownRecords: number
@@ -265,37 +436,53 @@ interface SyncSession {
   lastRecordUnix: number
 }
 
-const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null }
+const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, bytes: 0, from: null, to: null, remaining: null, message: '', outcome: null, wait: null, waitedMs: 0, requests: 0 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** How late a timer may fire before the page is taken to have been suspended in the meantime. */
-export const SUSPEND_SLACK_MS = 4000
+/** Live heart-rate lines in the log: at most one a minute (the owner's log, D8). */
+const LIVE_LOG_EVERY_MS = 60_000
+/** History records written to the log in full, at the start of a connection, when the detailed log is on. */
+const RECORDS_LOGGED = 3
+/** Bytes of a data-channel notification shown in the log when the deframer could not use it and the detailed log is off: the header, no readings. */
+const DATA_HEAD_BYTES = 8
+/** The same for any other channel: enough for the packet type and command, not for an identifier further in. */
+const UNREAD_HEAD_BYTES = 16
+/** Beats from the standard heart-rate service this recent mean the band is already streaming heart rate on its own. */
+const STANDARD_BEATS_FRESH_MS = 10_000
 
-interface PatientTimer {
-  cancel(): void
+/** What a deframer problem on the data characteristic means for the batch being received. */
+function lossWords(problem: FrameProblem): string {
+  switch (problem.reason) {
+    case 'crc32':
+      return problem.type === PacketType.HISTORICAL_DATA ? 'a history record failed its checksum' : `a frame of type ${problem.type ?? 'unknown'} failed its checksum`
+    case 'timeout':
+      return 'a frame was cut short'
+    case 'garbage':
+      return 'bytes that are not part of a frame arrived'
+    case 'unknown-format':
+      return 'a frame in an unknown format arrived'
+  }
 }
 
-/**
- * A timeout that does not count time the page spent suspended. A phone stops a page's timers
- * while the browser is in the background or the screen is locked. When the page comes back, an
- * overdue timer fires at once, before the notifications that queued up meanwhile are delivered.
- * So a timer that fires much later than asked starts again, once, instead of giving up on a
- * band that was never silent. `now` is the wall clock, which keeps running while timers do not.
- */
-export function patientTimeout(run: () => void, ms: number, now: () => number): PatientTimer {
-  let handle: ReturnType<typeof setTimeout>
-  const arm = (mayRestart: boolean): void => {
-    const armedAt = now()
-    handle = setTimeout(() => {
-      if (mayRestart && now() - armedAt > ms + SUSPEND_SLACK_MS) arm(false)
-      else run()
-    }, ms)
-  }
-  arm(true)
-  return { cancel: () => clearTimeout(handle) }
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+/** The progress sentence while a download waits before asking the band. */
+function waitSentence(reason: SyncWait['reason'], seconds: number, requests: number, maxRequests: number): string {
+  if (reason === 'band-busy') return `Waiting for the band to finish an earlier transfer, about ${seconds} s…`
+  return `The band has not started sending. Asking again (${requests + 1} of ${maxRequests}) in about ${seconds} s…`
+}
+
+/** Added to the closing sentence of a download that had to wait for the band. */
+function waitedSentence(waitedMs: number): string {
+  if (waitedMs < 500) return ''
+  return ` The band was still finishing an earlier transfer, so Ember waited ${Math.round(waitedMs / 1000)} s before asking.`
 }
 
 function sentence(error: unknown, attempting: string): string {
@@ -322,6 +509,7 @@ export class BandClient {
     live: new Set(),
     battery: new Set(),
     sync: new Set(),
+    linkLost: new Set(),
   }
   private transport: Transport | null = null
   private lastTransport: Transport | null = null
@@ -351,13 +539,34 @@ export class BandClient {
   private keepAliveTimer: ReturnType<typeof setInterval> | undefined
   private lastRealtimeAt = 0
   private realtimeLogged = 0
+  /** When the last live heart-rate line went into the log; one a minute at most. */
+  private liveLoggedAt = -Infinity
   private historyLogged = 0
+  /** History records that arrived outside a download on this connection (another app's or an earlier transfer's). */
+  private outsideRecords = 0
+  private failure: ConnectFailure | null = null
   private probeFrames: Uint8Array[] = []
   private probeBytes = 0
   private probeTimer: ReturnType<typeof setTimeout> | undefined
   private session: SyncSession | null = null
   private syncing: Promise<SyncResult> | null = null
   private deviceWrites: Promise<unknown> = Promise.resolve()
+  /**
+   * Until when (monotonic ms) the band is taken to be in an earlier transfer, during which it
+   * ignores a new request (PROTOCOL.md 5.5). Kept across reconnects of this page.
+   */
+  private busyUntil = 0
+  private unhookOverflow: (() => void) | null = null
+  /** True while this page is visible and something on it shows live heart rate (setLiveWanted). */
+  private liveWanted = true
+  /** The hello reply's heart-rate broadcast flag, on this connection. */
+  private helloHrBroadcast: boolean | null = null
+  /** When (epoch ms) the standard heart-rate service last delivered a beat. */
+  private lastStandardBeatAt = -Infinity
+  /** The keep-alive decision last written to the log on this connection. */
+  private keepAliveChoice: string | null = null
+  /** History record versions already logged on this connection. */
+  private versionsLogged = new Set<number>()
 
   constructor(deps: Partial<BandClientDeps> = {}) {
     this.deps = {
@@ -374,6 +583,7 @@ export class BandClient {
         noteClockOffset: bandStore.noteClockOffset,
       },
       timings: { ...DEFAULT_TIMINGS, ...deps.timings },
+      owner: deps.owner ?? EVERY_PAGE,
     }
     this.liveBatcher = new MinuteBatcher('live', this.deps.ingest)
   }
@@ -427,6 +637,11 @@ export class BandClient {
   /** The transport of the current or last connection, for reconnecting without the picker. */
   get knownTransport(): Transport | null {
     return this.lastTransport
+  }
+
+  /** Why the last connection attempt failed; null after one that worked, and before the first. */
+  get lastFailure(): ConnectFailure | null {
+    return this.failure
   }
 
   /** Subscribes to one kind of event; returns the unsubscribe function. */
@@ -522,11 +737,13 @@ export class BandClient {
       transport = await pick()
     } catch (error) {
       const failure = error instanceof TransportError ? error : mapGattError(error, 'choosing a band')
-      this.note(`device picker: ${detailOf(failure)}`)
-      if (!this.linkOpen) this.setState(failure.code === 'cancelled' || failure.code === 'unsupported' ? before : 'error', failure.message)
+      this.note(`${failure.code === 'not-owner' ? 'band' : 'device picker'}: ${detailOf(failure)}`)
+      this.failure = { code: failure.code, stage: 'link', message: failure.message }
+      const back = failure.code === 'cancelled' || failure.code === 'unsupported' || failure.code === 'not-owner'
+      if (!this.linkOpen) this.setState(back ? before : 'error', failure.message)
       return this.currentState
     }
-    return this.connect(transport, options)
+    return this.connect(transport, { via: 'chooser', ...options })
   }
 
   /** Connects to a transport and runs the handshake. Resolves with the state reached; never rejects. */
@@ -548,24 +765,64 @@ export class BandClient {
     this.listening = options.listenOnly === true
     this.deframers.clear()
     this.realtimeLogged = 0
+    this.liveLoggedAt = -Infinity
     this.historyLogged = 0
+    this.outsideRecords = 0
     this.probeBytes = 0
-    this.progress = IDLE_PROGRESS
+    this.versionsLogged.clear()
+    this.keepAliveChoice = null
+    this.helloHrBroadcast = null
+    this.lastStandardBeatAt = -Infinity
+    const via = options.via ?? 'same-page'
+    // After a quiet reconnect the screen still shows how the last download ended (it may not have finished).
+    if (via !== 'automatic') this.progress = IDLE_PROGRESS
+    this.failure = null
     this.setState('connecting')
     this.unhook?.()
     this.unhook = transport.onDisconnect(() => this.onLinkLost(epoch))
+    // Checked again inside the transport's queue, immediately before each write leaves it, the
+    // way writeCommand checks: a page that was hidden asks the lock manager, so a write queued
+    // before iOS suspended the page cannot go out for a tab that lost the band meanwhile.
+    transport.setWriteGuard?.(() => {
+      const owner = this.deps.owner
+      if (this.transport !== transport || !owner.owns(transport)) return false
+      const confirmed = owner.confirm(transport)
+      if (typeof confirmed === 'boolean') return confirmed
+      return confirmed.then((ok) => ok && this.transport === transport && owner.owns(transport))
+    })
+    transport.setNote?.((text) => this.note(text))
+    this.unhookOverflow?.()
+    this.unhookOverflow = transport.onOverflow?.((role, info) => {
+      if (this.transport === transport) this.onOverflow(role, info)
+    }) ?? null
     try {
       await transport.connect()
     } catch (error) {
       if (epoch !== this.epoch) return this.currentState
-      this.note(`connect failed: ${detailOf(error)}`)
+      const failure = error instanceof TransportError ? error : mapGattError(error, 'connecting to the band')
+      // Not the red error card for an automatic attempt: nobody asked for it, and a tap on
+      // Reconnect is all it takes. The browser refusing Bluetooth without a tap says so calmly (and
+      // the automatic reconnect, which stops for the page on it, says the same); Bluetooth not
+      // switched on for this site keeps its own steps.
+      const message = via === 'automatic' && refusedWithoutTap(failure) ? AUTO_NEEDS_TAP : failure.message
+      this.failure = { code: failure.code, stage: 'link', message }
+      this.note(`connect failed (${via}): ${detailOf(error)}`)
       this.transport = null
-      this.setState('error', sentence(error, 'connecting to the band'))
+      if (via === 'automatic') {
+        this.setState('disconnected', failure.code === 'needs-tap' ? message : AUTO_FAILED)
+      } else {
+        this.setState('error', sentence(error, 'connecting to the band'))
+      }
       return this.currentState
     }
-    if (epoch !== this.epoch) return this.currentState
+    if (epoch !== this.epoch) {
+      // Disconnect or Cancel came while the link was opening: nobody wants this link now (unless a
+      // newer connection has started, which may be using the same device).
+      if (!this.transport) void transport.disconnect().catch(() => undefined)
+      return this.currentState
+    }
     log.setContext({ deviceName: transport.name, generation: transport.generation })
-    this.note(`connected to "${transport.name}", generation ${transport.generation}, channels: ${transport.roles().join(', ')}`)
+    this.note(`connected to "${transport.name}" (${VIA_WORDS[via]}), generation ${transport.generation}, channels: ${transport.roles().join(', ')}`)
     this.updateDevice({ name: transport.name, generation: transport.generation, lastSeenAt: this.deps.now() })
     // The record is read back before anything else happens, so a screen never shows a connected band without a device.
     await this.deviceWrites
@@ -611,11 +868,17 @@ export class BandClient {
     if (this.session && !this.session.cancelled) await this.cancelSync()
     if (this.syncing) await this.syncing.catch(() => undefined)
     if (transport.connected && transport.wire && this.currentMode === 'full') {
-      try {
-        // Leave the band as it was found: live packets off (PROTOCOL.md 5.6).
-        await this.writeCommand(setRealtimeHr(transport.wire, this.takeSeq(), false))
-      } catch (error) {
-        this.note(`could not switch live heart rate off: ${detailOf(error)}`)
+      if (this.bandBusy()) {
+        // Nothing but acknowledgements and ABORT may reach a band that is still in a transfer
+        // (PROTOCOL.md 5.3, 5.5). The link closes now; the next handshake sets live heart rate again.
+        this.note('live heart rate left on: the band may still be in a history transfer, so nothing more is written; the link closes now')
+      } else {
+        try {
+          // Leave the band as it was found: live packets off (PROTOCOL.md 5.6).
+          await this.writeCommand(setRealtimeHr(transport.wire, this.takeSeq(), false))
+        } catch (error) {
+          this.note(`could not switch live heart rate off: ${detailOf(error)}`)
+        }
       }
     }
     this.epoch += 1
@@ -642,20 +905,66 @@ export class BandClient {
     this.setState('idle')
   }
 
-  private onLinkLost(epoch: number): void {
+  /**
+   * Lets go of the band at once and writes nothing more to it, not even the live-heart-rate-off
+   * command or an abort: another Ember tab took the band ('handed-over'), or the page is going
+   * away ('page-closing', on pagehide). A running download ends; what it stored stays stored and
+   * nothing more is acknowledged. The link is closed (gatt.disconnect()). Safe to call at any time.
+   */
+  release(why: 'handed-over' | 'page-closing'): void {
+    const transport = this.transport
+    const session = this.session
+    const busy = transport !== null || this.currentState === 'connecting' || this.currentState === 'handshaking'
+    // From here on every write is refused: the guard sees no transport and an older epoch.
+    this.epoch += 1
+    this.transport = null
+    this.awaitingHello = false
+    if (session) {
+      session.failure ??= why === 'handed-over'
+        ? { outcome: 'handed-over', message: 'Another Ember tab took over the band, so this download stopped. Everything received so far is saved; the band keeps the rest for the next download.' }
+        : { outcome: 'link-lost', message: 'The page was closed during the download. Everything received so far is saved, and the next sync continues where the band left off.' }
+      this.finishRound(session, session.failure.outcome)
+    }
+    if (!busy) return
+    this.note(why === 'handed-over' ? 'release: another Ember tab has the band; closing the link without writing anything' : 'pagehide: closing the link')
+    if (transport) {
+      transport.setWriteGuard?.(() => false)
+      void transport.disconnect().catch((error: unknown) => this.note(`disconnect: ${detailOf(error)}`))
+    }
+    const ending = this.endSession()
+    this.setState('disconnected', why === 'handed-over' ? HANDED_OVER : null)
+    void ending
+  }
+
+  /**
+   * The link is gone: the band dropped it, or a write failed because the link or its handles went
+   * stale (`closeLink`: the handle is closed too, so the next connection looks everything up again).
+   */
+  private onLinkLost(epoch: number, why = 'the link dropped', closeLink = false): void {
     if (epoch !== this.epoch) return
     this.epoch += 1
-    const wasError = this.currentState === 'error'
-    const wasSyncing = this.currentState === 'syncing'
-    this.note('the link dropped')
+    const newEpoch = this.epoch
+    const state = this.currentState
+    const wasError = state === 'error'
+    const wasSyncing = state === 'syncing'
+    const transport = this.transport
+    const during = wasSyncing ? ' The download stopped; everything received so far is saved, and the next sync continues where the band left off.' : ''
+    const lost = `The connection to the band was lost.${during} Hold the band close to this device and tap Reconnect.`
+    this.note(why)
+    // A connection attempt that loses its link on the way has failed, and connect() returns
+    // without saying why (its epoch is gone): recorded here, so an automatic attempt can try once more.
+    if (state === 'connecting' || state === 'handshaking') this.failure = { code: 'disconnected', stage: state === 'connecting' ? 'link' : 'handshake', message: lost }
+    if (closeLink && transport) void transport.disconnect().catch(() => undefined)
     const session = this.session
     if (session) this.finishRound(session, 'link-lost')
+    this.emit('linkLost', { working: state === 'ready' || state === 'syncing', syncing: wasSyncing })
     void this.endSession().then(() => {
-      this.transport = null
+      // A connection started meanwhile (a quiet reconnect) is not this one's to end.
+      if (newEpoch !== this.epoch) return
+      if (this.transport === transport) this.transport = null
       // A failed handshake keeps its own message; a dropped link gets one.
       if (wasError) return
-      const during = wasSyncing ? ' The download stopped; everything received so far is saved, and the next sync continues where the band left off.' : ''
-      this.setState('disconnected', `The connection to the band was lost.${during} Hold the band close to this device and tap Reconnect.`)
+      this.setState('disconnected', lost)
     })
   }
 
@@ -669,8 +978,10 @@ export class BandClient {
     this.probeTimer = undefined
     this.unhook?.()
     this.unhook = null
+    this.unhookOverflow?.()
+    this.unhookOverflow = null
     for (const waiter of this.waiters.splice(0)) {
-      waiter.timer.cancel()
+      waiter.timer?.cancel()
       waiter.reject(new LinkLost())
     }
     for (const deframer of this.deframers.values()) deframer.reset()
@@ -688,39 +999,60 @@ export class BandClient {
     return this.seq
   }
 
-  /** The only way a frame reaches the band's command channel. */
+  /**
+   * The only way a frame reaches the band's command channel. Nothing is written unless this
+   * page owns the band (owner.ts): asked once more synchronously immediately before the write,
+   * and by the transport as the write leaves its queue. A write that fails because the link or
+   * its handles are gone ends the connection, so the next one starts with fresh handles.
+   */
   private async writeCommand(built: BuiltCommand): Promise<void> {
     const transport = this.transport
     if (!transport || !transport.wire) throw new LinkLost()
     assertSafeFrame(transport.wire, built.bytes)
+    const owner = this.deps.owner
+    const confirmed = owner.confirm(transport)
+    if (confirmed !== true && !(await confirmed)) throw notOwnerError('writing to the band')
+    // Nothing is awaited between this check and the write.
+    if (transport !== this.transport || !owner.owns(transport)) throw notOwnerError('writing to the band')
+    const epoch = this.epoch
     this.deps.log.frame('tx', 'commandWrite', built.bytes, this.deps.now())
-    // With response, as every working client writes (PROTOCOL.md 1.1).
-    await transport.write('commandWrite', built.bytes, true)
+    try {
+      // With response, as every working client writes (PROTOCOL.md 1.1).
+      await transport.write('commandWrite', built.bytes, true)
+    } catch (error) {
+      if (error instanceof TransportError && error.code === 'disconnected' && transport === this.transport) {
+        this.onLinkLost(epoch, `a write failed, so the link or its handles are gone (${detailOf(error)}); closing it`, true)
+      }
+      throw error
+    }
   }
 
-  private expect(cmd: number, seq: number, timeoutMs: number): Promise<ParsedResponse> {
-    return new Promise<ParsedResponse>((resolve, reject) => {
-      const waiter: Waiter = {
-        cmd,
-        seq,
-        resolve,
-        reject,
-        timer: patientTimeout(
-          () => {
-            this.waiters = this.waiters.filter((w) => w !== waiter)
-            reject(new ReplyTimeout(`${commandName(cmd)} seq ${seq}`))
-          },
-          timeoutMs,
-          this.deps.now,
-        ),
-      }
+  /** Registers the wait for a reply before its command is written; the timer starts with arm(). */
+  private expect(cmd: number, seq: number, timeoutMs: number): Expected {
+    let waiter: Waiter | null = null
+    const reply = new Promise<ParsedResponse>((resolve, reject) => {
+      waiter = { cmd, seq, resolve, reject, timer: null }
       this.waiters.push(waiter)
     })
+    const arm = (): void => {
+      const w = waiter as Waiter | null
+      // Answered or given up on already, or armed before.
+      if (!w || w.timer || !this.waiters.includes(w)) return
+      w.timer = patientTimeout(
+        () => {
+          this.waiters = this.waiters.filter((other) => other !== w)
+          w.reject(new ReplyTimeout(`${commandName(cmd)} seq ${seq}`))
+        },
+        timeoutMs,
+        this.deps.now,
+      )
+    }
+    return { reply, arm }
   }
 
   private cancelWaiter(cmd: number, seq: number): void {
     for (const waiter of this.waiters.filter((w) => w.cmd === cmd && w.seq === seq)) {
-      waiter.timer.cancel()
+      waiter.timer?.cancel()
       waiter.reject(new LinkLost())
     }
     this.waiters = this.waiters.filter((w) => !(w.cmd === cmd && w.seq === seq))
@@ -728,15 +1060,17 @@ export class BandClient {
 
   /** Writes a command and waits for its answer (a PENDING reply keeps waiting for the real one). */
   private async request(built: BuiltCommand, timeoutMs: number): Promise<ParsedResponse> {
-    const reply = this.expect(built.cmd, built.seq, timeoutMs)
-    reply.catch(() => undefined)
+    const expected = this.expect(built.cmd, built.seq, timeoutMs)
+    expected.reply.catch(() => undefined)
     try {
       await this.writeCommand(built)
     } catch (error) {
       this.cancelWaiter(built.cmd, built.seq)
       throw error
     }
-    return reply
+    // The reply cannot come before the band has the command: the wait starts now.
+    expected.arm()
+    return expected.reply
   }
 
   /**
@@ -750,7 +1084,7 @@ export class BandClient {
         return await this.request(build(this.takeSeq()), timeoutMs)
       } catch (error) {
         if (error instanceof LinkLost || error instanceof CommandRefusedError) throw error
-        if (error instanceof TransportError && (error.code === 'security' || error.code === 'disconnected')) throw error
+        if (error instanceof TransportError && (error.code === 'security' || error.code === 'disconnected' || error.code === 'not-owner')) throw error
         this.note(`${label}: attempt ${attempt + 1} of 2 failed (${detailOf(error)})`)
       }
     }
@@ -770,6 +1104,8 @@ export class BandClient {
     if (built.effect !== 'read') throw new CommandRefusedError(generation, cmd, 'only read-only commands may be sent by hand')
     if (!transport?.wire || !transport.connected) throw new TransportError('disconnected', 'sending a command', 'No band is connected, so there is nothing to send the command to.')
     if (this.session) throw new CommandRefusedError(generation, cmd, 'no other command may be sent while history is downloading')
+    // The band may still be in an earlier transfer (one that ended without being confirmed).
+    if (this.bandBusy()) throw new CommandRefusedError(generation, cmd, 'no command may be sent while the band is still in a history transfer; wait a few seconds')
     this.seq = built.seq
     try {
       return await this.request(built, this.deps.timings.replyMs)
@@ -862,6 +1198,9 @@ export class BandClient {
     const t = this.deps.timings
     // Before the first write a WHOOP 5.0 may refuse these, or accept them and never use them (PROTOCOL.md 5.1 step 4).
     await this.subscribeAll(transport, wire, false)
+    // The band-busy time is kept across a reconnect (PROTOCOL.md 5.5): a band that may still be in
+    // the transfer the last link left open gets nothing, not even the hello, until it has passed.
+    await this.waitWhileBandBusy(epoch)
 
     // The first write with response is what makes the phone and the band encrypt the link.
     let helloReply: ParsedResponse | null = null
@@ -870,22 +1209,25 @@ export class BandClient {
       const built = wire === 'whoop5' ? hello(wire) : hello(wire, this.takeSeq())
       if (wire === 'whoop5') this.seq = GEN5_HELLO_SEQ
       this.awaitingHello = true
-      const reply = this.expect(built.cmd, built.seq, t.replyMs)
-      reply.catch(() => undefined)
+      // The wait is registered first, so a quick reply is not missed; its timer starts once the
+      // write has completed, because on an iPhone the write itself can take seconds (h-sync-review.md 4.10).
+      const expected = this.expect(built.cmd, built.seq, t.replyMs)
+      expected.reply.catch(() => undefined)
       try {
         await this.writeCommand(built)
       } catch (error) {
         this.cancelWaiter(built.cmd, built.seq)
         this.awaitingHello = false
-        if (error instanceof TransportError && error.code === 'security') throw error
+        if (error instanceof TransportError && (error.code === 'security' || error.code === 'not-owner')) throw error
         if (attempt === 1 || (error instanceof TransportError && error.code === 'disconnected')) throw error
         this.note(`hello write failed, trying once more: ${detailOf(error)}`)
         continue
       }
+      expected.arm()
       // Subscriptions made before the link was encrypted are dead: make them again (PROTOCOL.md 5.1 step 6).
       failedRoles = await this.subscribeAll(transport, wire, true)
       try {
-        helloReply = await reply
+        helloReply = await expected.reply
       } catch (error) {
         if (error instanceof LinkLost) throw error
         this.note(`no hello reply on attempt ${attempt + 1} of 2`)
@@ -905,6 +1247,7 @@ export class BandClient {
     } else {
       // Never the serial number or the key bytes (PROTOCOL.md 6.6).
       this.note(`hello: firmware ${info.firmware ?? 'not in reply'}, battery ${info.batteryPercent ?? '?'} %, charging ${info.charging}, band clock ${info.clock.plausible ? new Date(info.clock.unix * 1000).toISOString() : 'not set'}, on wrist ${info.wristOn ?? '?'}, heart-rate broadcast ${info.hrBroadcast ?? '?'}`)
+      this.helloHrBroadcast = typeof info.hrBroadcast === 'boolean' ? info.hrBroadcast : null
       if (info.firmware) {
         this.deps.log.setContext({ firmware: info.firmware })
         this.updateDevice({ firmware: info.firmware })
@@ -946,9 +1289,35 @@ export class BandClient {
     this.keepAliveTimer = setInterval(() => this.keepAlive(wire), t.keepAliveMs)
   }
 
-  /** NOOP re-arms live heart rate every 30 s while connected; never during a history transfer (PROTOCOL.md 5.3). */
+  /**
+   * Whether this page shows live heart rate right now (it is visible and a screen on it shows the
+   * reading). The controller sets it; a client on its own assumes it does. The keep-alive only
+   * runs while it is true.
+   */
+  setLiveWanted(wanted: boolean): void {
+    this.liveWanted = wanted
+  }
+
+  /**
+   * Re-arms live heart rate (TOGGLE_REALTIME_HR on), at most every keepAliveMs. Each toggle writes
+   * three console lines into the band's memory that every later download carries (the owner's
+   * log), so it is sent only by the page that owns the band (writeCommand), only while the page
+   * shows live heart rate, not while the standard heart-rate service delivers beats, and never
+   * during or close to a history transfer (PROTOCOL.md 3.8, 5.3).
+   */
   private keepAlive(wire: WhoopGeneration): void {
     if (this.currentState !== 'ready' || this.currentMode !== 'full' || this.session) return
+    const now = this.deps.now()
+    let skip: string | null = null
+    if (!this.liveWanted) skip = 'not sent: nothing on a visible screen shows live heart rate'
+    else if (this.helloHrBroadcast === true && now - this.lastStandardBeatAt < STANDARD_BEATS_FRESH_MS) skip = 'not sent: the standard heart-rate service is delivering beats'
+    else if (this.bandBusy()) skip = 'not sent: the band is busy with a history transfer'
+    const choice = skip ?? `live heart rate re-armed at most every ${Math.round(this.deps.timings.keepAliveMs / 1000)} s while this page shows it`
+    if (choice !== this.keepAliveChoice) {
+      this.keepAliveChoice = choice
+      this.note(`keep-alive: ${choice}`)
+    }
+    if (skip) return
     const built = setRealtimeHr(wire, this.takeSeq(), true)
     this.request(built, this.deps.timings.replyMs).catch((error: unknown) => this.note(`keep-alive: ${detailOf(error)}`))
   }
@@ -973,13 +1342,15 @@ export class BandClient {
       return null
     }
     const phoneUnix = () => this.deps.now() / 1000
+    // The band's sub-second count is in 1/32768 s; without it the offset is up to a second off (the owner's log).
+    const bandUnix = (time: BandTime) => time.unixRaw + (Number.isFinite(time.subsec) ? time.subsec / 32768 : 0)
     let band = (await read()) ?? fromHello ?? null
-    const off = band ? band.unixRaw - phoneUnix() : null
+    const off = band ? bandUnix(band) - phoneUnix() : null
     if (band && band.plausible && off !== null && Math.abs(off) <= CLOCK_TOLERANCE_SECONDS) {
       this.note(`band clock is ${off.toFixed(1)} s from this device: left as it is`)
       return
     }
-    this.note(band ? `band clock is ${band.plausible ? `${(off ?? 0).toFixed(0)} s off` : 'not set'}: setting it` : 'band clock could not be read: setting it')
+    this.note(band ? `band clock is ${band.plausible ? `${(off ?? 0).toFixed(1)} s off` : 'not set'}: setting it` : 'band clock could not be read: setting it')
     try {
       const forms: ClockOptions[] = wire === 'whoop4' ? [{}, { whoop4Form: 'short' }] : [{ variant: this.clockVariant }]
       for (const form of forms) {
@@ -995,7 +1366,7 @@ export class BandClient {
     }
     band = (await read()) ?? band
     if (!band) return
-    if (band.plausible && Math.abs(band.unixRaw - phoneUnix()) <= CLOCK_TOLERANCE_SECONDS) {
+    if (band.plausible && Math.abs(bandUnix(band) - phoneUnix()) <= CLOCK_TOLERANCE_SECONDS) {
       this.note('band clock now agrees with this device')
       return
     }
@@ -1018,6 +1389,7 @@ export class BandClient {
     if (!open) this.transport = null
     const base = sentence(error, 'introducing Ember to the band')
     const tail = open ? ` ${SHARE_LOG}${live ? ' Live heart rate may still appear, because the band offers it without pairing.' : ''}` : ''
+    this.failure = { code: error instanceof TransportError ? error.code : 'unknown', stage: 'handshake', message: base }
     if (open) this.startLiveFlush()
     this.setState('error', base + tail)
   }
@@ -1027,47 +1399,121 @@ export class BandClient {
   private onChunk(role: TransportRole, chunk: Uint8Array): void {
     const transport = this.transport
     if (!transport?.wire) return
+    // beacio gives every tab every notification: while another tab has the band, what arrives is
+    // that tab's business. Not decoded, not logged, not kept as a probe.
+    if (!this.deps.owner.owns(transport)) return
+    if (role === 'diagnostics') {
+      // The diagnostics channel carries the band's own crash-report chunks, not WHOOP frames, and
+      // they can hold an identifier (PROTOCOL.md, the owner's first log): never deframed, never shown.
+      this.note(`diagnostics chunk, ${chunk.length} bytes (contents withheld: may include an identifier)`)
+      return
+    }
     let deframer = this.deframers.get(role)
     if (!deframer) {
       deframer = new Deframer(transport.wire, { partialTimeoutMs: this.deps.timings.partialFrameMs })
       this.deframers.set(role, deframer)
     }
     const { frames, problems } = deframer.push(chunk, this.deps.monotonic())
+    // Bytes Ember could not read are never logged whole unless the detailed log is on: on the data
+    // channel they may hold history readings, elsewhere an identifier. While the hello reply is
+    // awaited they may hold the serial number: only their start is kept even then.
+    const hello = this.awaitingHello && role === 'commandResponse'
+    const limit = hello ? 16 : this.deps.log.detailed ? undefined : role === 'data' ? DATA_HEAD_BYTES : UNREAD_HEAD_BYTES
     for (const problem of problems) {
-      this.note(`${role}: ${problem.reason} at byte ${problem.offset}, ${problem.length} bytes${problem.type !== undefined ? `, packet type ${problem.type}` : ''}, starts ${bytesToHex(problem.head)}`)
-      const batch = this.session?.batch
-      // A lost history record: the batch must not be acknowledged, the band will send it again (PROTOCOL.md 5.3 step 5).
-      if (batch && ((problem.reason === 'crc32' && problem.type === PacketType.HISTORICAL_DATA) || problem.reason === 'timeout')) {
-        batch.damaged = problem.reason === 'crc32' ? 'a history record failed its checksum' : 'a frame was cut short'
-      }
+      const head = limit === undefined ? problem.head : problem.head.subarray(0, limit)
+      this.note(`${role}: ${problem.reason} at byte ${problem.offset}, ${problem.length} bytes${problem.type !== undefined ? `, packet type ${problem.type}` : ''}, starts ${bytesToHex(head)}`)
+      // Whatever was lost on the data characteristic during a download may have been part of a
+      // batch: that batch must not be acknowledged; the band sends it again (PROTOCOL.md 5.3 step 5).
+      if (role === 'data') this.markLoss(lossWords(problem))
     }
     if (problems.length > 0 && !this.session) {
-      // While the hello reply is awaited the bytes may hold the serial number: only their start is kept.
-      this.deps.log.raw('rx', role, chunk, this.deps.now(), 'notification the deframer could not use in full', this.awaitingHello && role === 'commandResponse' ? 16 : undefined)
-      this.probe(chunk, role === 'commandResponse' && this.awaitingHello)
+      this.deps.log.raw('rx', role, chunk, this.deps.now(), 'notification the deframer could not use in full', limit)
+      this.probe(chunk, hello)
     }
     for (const frame of frames) this.onFrame(role, frame)
+  }
+
+  /** The phone dropped notifications before this page read them (beacio on an iPhone). */
+  private onOverflow(role: TransportRole, info: OverflowInfo): void {
+    const transport = this.transport
+    if (!transport || !this.deps.owner.owns(transport)) return
+    this.note(`${role}: the phone dropped ${info.lost ?? info.evicted ?? '?'} notifications before Ember could read them (queue ${info.capacity ?? '?'})`)
+    // A batch comes only on the data characteristic (PROTOCOL.md 5.3).
+    if (role !== 'data') return
+    const session = this.session
+    if (!session || session.phase === 'waiting') return
+    // The event may come before or after the notifications around the loss, so it is charged to
+    // the next decision about acknowledging a batch, whichever batch that is.
+    session.overflows += 1
+  }
+
+  /** Marks the batch being received (or about to be, when its start was the part lost) as not to be acknowledged. */
+  private markLoss(why: string): void {
+    const session = this.session
+    if (!session || session.phase === 'waiting') return
+    const batch = (session.batch ??= this.newBatch(false))
+    batch.damaged ??= why
+  }
+
+  private newBatch(started: boolean): Batch {
+    return { started, frames: [], bytes: 0, damaged: null, counted: new Set(), repeats: 0 }
+  }
+
+  /** True while a round has asked the band for history (or the band started on its own): frames then belong to this download. */
+  private downloading(session: SyncSession | null): session is SyncSession {
+    return session !== null && session.phase !== 'waiting'
+  }
+
+  /** The band is in a transfer this page did not ask for (or no longer listens to): it ignores a request until it leaves it. */
+  private strayFrame(): void {
+    const until = this.deps.monotonic() + this.deps.timings.strayFrameBusyMs
+    if (until > this.busyUntil) this.busyUntil = until
+  }
+
+  private bandBusy(): boolean {
+    return this.deps.monotonic() < this.busyUntil
+  }
+
+  /**
+   * Resolves once the band-busy time has passed (a stray frame heard meanwhile extends it);
+   * throws LinkLost when this connection ends first. Looks again at least once a second, so a
+   * timer an iPhone held back while the page was suspended only makes the wait longer.
+   */
+  private async waitWhileBandBusy(epoch: number): Promise<void> {
+    let noted = false
+    for (;;) {
+      if (epoch !== this.epoch) throw new LinkLost()
+      const left = this.busyUntil - this.deps.monotonic()
+      if (left <= 0) return
+      if (!noted) {
+        noted = true
+        this.note(`waiting ${(left / 1000).toFixed(1)} s before the first command: the band may still be in the transfer the last connection left open`)
+      }
+      await sleep(Math.min(left, 1000))
+    }
   }
 
   private onFrame(role: TransportRole, frame: Frame): void {
     const now = this.deps.now()
     const log = this.deps.log
     const session = this.session
+    const downloading = this.downloading(session)
     // The idle watchdog is re-armed by records, events and console text here, and by metadata
     // further down, where a repeated end of batch can be told apart (it must not keep a dead transfer alive).
-    if (session && (frame.type === PacketType.HISTORICAL_DATA || frame.type === PacketType.EVENT || frame.type === PacketType.CONSOLE_LOGS)) {
+    if (downloading && (frame.type === PacketType.HISTORICAL_DATA || frame.type === PacketType.EVENT || frame.type === PacketType.CONSOLE_LOGS)) {
       this.armIdle(session)
     }
 
-    // History records are routed by type alone and decoded after they are stored.
+    // History records are routed by type alone and decoded after they are stored. Their lines carry
+    // heart-rate readings, so only the detailed log shows any; the batch summary stands for them.
     if (frame.type === PacketType.HISTORICAL_DATA) {
-      if (this.historyLogged < 3) {
-        this.historyLogged += 1
-        log.frame('rx', role, frame.bytes, now)
-      }
-      if (session) this.appendToBatch(session, frame)
+      this.logRecord(role, frame, now)
+      if (downloading) this.appendToBatch(session, role, frame)
       else {
-        this.note('a history record arrived outside a download; kept as a probe frame')
+        // An earlier transfer still running, or another app's: the band ignores a request until it ends.
+        this.strayFrame()
+        this.outsideRecords += 1
+        if (this.outsideRecords <= 3 || this.outsideRecords % 100 === 0) this.note(`a history record arrived outside a download (${this.outsideRecords} on this connection); kept as a probe frame`)
         this.probe(frame.bytes, false)
       }
       return
@@ -1076,9 +1522,11 @@ export class BandClient {
     const parsed = parseFrame(frame, this.parseOptions())
     if (parsed.kind === 'realtime') {
       this.realtimeLogged += 1
-      // The first packets in full, then one in thirty, so live heart rate cannot push the handshake out of the log.
-      if (this.realtimeLogged <= 5) log.frame('rx', role, frame.bytes, now)
-      else if (this.realtimeLogged % 30 === 0) log.summary('rx', role, [frame.bytes], now, `[live packet ${this.realtimeLogged}; 29 of every 30 are not logged]`)
+      // One line a minute, so live heart rate neither fills the log nor pushes the handshake out of it.
+      if (now - this.liveLoggedAt >= LIVE_LOG_EVERY_MS) {
+        this.liveLoggedAt = now
+        log.summary('rx', role, [frame.bytes], now, `[live packet ${this.realtimeLogged}; one line a minute]`)
+      }
       this.lastRealtimeAt = now
       const stamped: BandSample = parsed.sample ?? { ts: Math.floor(now / 1000), hr: parsed.hrRaw, rr: parsed.rrRaw }
       this.onLiveSample(cleanSample(stamped, undefined), now)
@@ -1091,48 +1539,108 @@ export class BandClient {
     switch (parsed.kind) {
       case 'response': {
         if (parsed.result === 'pending') return
+        if (parsed.cmd === Cmd.SEND_HISTORICAL_DATA && parsed.result === 'success' && downloading) session.answers += 1
         const waiter = this.waiters.find((w) => w.cmd === parsed.cmd && w.seq === parsed.originSeq)
         if (!waiter) return
-        waiter.timer.cancel()
+        waiter.timer?.cancel()
         this.waiters = this.waiters.filter((w) => w !== waiter)
         waiter.resolve(parsed)
         return
       }
       case 'event':
         if (parsed.battery) this.setBattery(parsed.battery.percent, parsed.battery.charging ?? null, 'battery event')
-        if (session?.batch) this.appendToBatch(session, frame)
+        if (downloading && session.batch) this.appendToBatch(session, role, frame)
         return
       case 'metadata':
-        if (!session) {
-          this.note('history metadata arrived outside a download; ignored')
-          return
-        }
-        if (parsed.meta === 'start') {
-          this.armIdle(session)
-          if (session.batch && session.batch.frames.length > 0) this.storeUnacknowledged(session, session.batch, 'a new batch started before the previous one ended')
-          session.batch = { started: true, frames: [frame], bytes: frame.bytes.length, damaged: null }
-        } else if (parsed.meta === 'end') {
-          this.onBatchEnd(session, parsed, frame)
-        } else if (parsed.meta === 'complete') {
-          if (session.batch && session.batch.frames.length > 0) this.storeUnacknowledged(session, session.batch, 'the band said it was done in the middle of a batch')
-          session.batch = null
-          this.finishRound(session, 'complete')
-        } else {
-          this.armIdle(session)
-          this.appendToBatch(session, frame)
-          this.unknownFrame(frame, parsed.problem)
-        }
+        this.onMetadata(session, role, frame, parsed)
         return
       case 'console':
-        if (session?.batch) this.appendToBatch(session, frame)
+        if (downloading && session.batch) this.appendToBatch(session, role, frame)
         return
       case 'other':
       case 'malformed':
-        if (session?.batch) this.appendToBatch(session, frame)
+        if (downloading && session.batch) this.appendToBatch(session, role, frame)
         this.unknownFrame(frame, parsed.kind === 'malformed' ? parsed.problem : `packet type ${parsed.typeName}`)
         return
       default:
         return
+    }
+  }
+
+  private onMetadata(session: SyncSession | null, role: TransportRole, frame: Frame, parsed: ParsedMetadata): void {
+    // HISTORY_START while a round waits to ask again: the band answered an earlier request of this round late.
+    const lateStart = parsed.meta === 'start' && session !== null && session.phase === 'waiting' && session.requests > 0
+    if (!this.downloading(session) && !lateStart) {
+      // Nobody here asked for it: an earlier transfer is still running (an end is sent again until
+      // the band gives up on it), and a request now would be ignored (PROTOCOL.md 5.5).
+      this.strayFrame()
+      if (parsed.meta === 'end') this.note(`an end of batch (${bytesToHex(parsed.token)}) arrived while no download was asking: the band is still in an earlier transfer; not acknowledged`)
+      else this.note('history metadata arrived outside a download; ignored')
+      return
+    }
+    if (!session) return
+    if (parsed.meta === 'start') {
+      this.transferStarted(session)
+      const open = session.batch
+      const first = open?.started && open.frames.length === 1 ? open.frames[0] : undefined
+      if (open && first && sameBytes(first.bytes, frame.bytes)) {
+        // The same start delivered twice.
+        open.repeats += 1
+        return
+      }
+      if (open && open.frames.length > 0) this.storeUnacknowledged(session, open, 'a new batch started before the previous one ended')
+      const batch = this.newBatch(true)
+      batch.frames.push(frame)
+      batch.bytes += frame.bytes.length
+      session.batch = batch
+    } else if (parsed.meta === 'end') {
+      this.onBatchEnd(session, parsed, frame)
+    } else if (parsed.meta === 'complete') {
+      if (session.batch && session.batch.frames.length > 0) this.storeUnacknowledged(session, session.batch, 'the band said it was done in the middle of a batch')
+      session.batch = null
+      this.finishRound(session, 'complete')
+    } else {
+      this.armIdle(session)
+      // Kept with the batch it came in (not counted: metadata is outside packetCount), else as a probe.
+      if (session.batch) this.appendToBatch(session, role, frame, false)
+      this.unknownFrame(frame, parsed.problem)
+    }
+  }
+
+  /** HISTORY_START: the transfer this round asked for is running. From here the idle watchdog applies, not the start watchdog. */
+  private transferStarted(session: SyncSession): void {
+    const mono = this.deps.monotonic()
+    if (session.phase !== 'flowing') {
+      session.roundTimer?.cancel()
+      session.roundTimer = undefined
+      this.endWait(session, mono)
+      session.phase = 'flowing'
+      // An end without a start heard before this START belonged to the transfer the band has now
+      // left (notifications of one characteristic arrive in order). This transfer may serve that
+      // same batch again with the same token, and it must then be taken, not dropped as a repeat.
+      session.strays.clear()
+      session.strayEndSinceAsk = false
+    }
+    session.startSeenAt = mono
+    this.armIdle(session)
+  }
+
+  /**
+   * The first history record of each version on a connection is noted (a new version is worth
+   * knowing about); with the detailed log on, the first few records and the first of each version
+   * are logged in full.
+   */
+  private logRecord(role: TransportRole, frame: Frame, now: number): void {
+    const log = this.deps.log
+    // Inner byte 1 of a history record is its version (PROTOCOL.md 4.4).
+    const version = frame.seq
+    const firstOfVersion = !this.versionsLogged.has(version)
+    if (firstOfVersion) this.versionsLogged.add(version)
+    if (log.detailed && (this.historyLogged < RECORDS_LOGGED || firstOfVersion)) {
+      this.historyLogged += 1
+      log.frame('rx', role, frame.bytes, now)
+    } else if (firstOfVersion) {
+      this.note(`first history record of version ${version} on this connection, ${frame.bytes.length} bytes (readings left out; the detailed log keeps them)`)
     }
   }
 
@@ -1169,15 +1677,17 @@ export class BandClient {
 
   private onHeartRate(chunk: Uint8Array): void {
     const transport = this.transport
-    if (!transport) return
+    if (!transport || !this.deps.owner.owns(transport)) return
     const now = this.deps.now()
     // R-R words are milliseconds on a WHOOP 5.0 and 1/1024 s everywhere else (PROTOCOL.md 4.6).
     const measurement = parseHeartRateMeasurement(chunk, hrsRrUnit(transport.wire ?? transport.generation))
     this.realtimeLogged += 1
-    if (this.realtimeLogged <= 5 || this.realtimeLogged % 30 === 0) {
-      this.deps.log.raw('rx', 'heartRate', chunk, now, measurement ? `standard heart rate ${measurement.hrRaw} bpm, rr ${measurement.rrRaw.join(' ')}, contact ${measurement.contact}` : 'standard heart rate, too short to read')
+    if (now - this.liveLoggedAt >= LIVE_LOG_EVERY_MS) {
+      this.liveLoggedAt = now
+      this.deps.log.raw('rx', 'heartRate', chunk, now, measurement ? `standard heart rate ${measurement.hrRaw} bpm, rr ${measurement.rrRaw.join(' ')}, contact ${measurement.contact} [one line a minute]` : 'standard heart rate, too short to read')
     }
     if (!measurement) return
+    if (measurement.hrRaw > 0) this.lastStandardBeatAt = now
     // The band's own live packets are preferred while they flow; the standard service is the fallback.
     if (now - this.lastRealtimeAt < 3000) return
     const sample = heartRateSample(measurement, now / 1000)
@@ -1250,7 +1760,8 @@ export class BandClient {
     const session = this.session
     if (!session || session.cancelled) return
     session.cancelled = true
-    await this.abortTransfer('the download was cancelled')
+    // While the download is still waiting to ask for the first time in this round there is nothing to stop.
+    if (session.phase !== 'waiting' || session.requests > 0) await this.abortTransfer('the download was cancelled')
     this.finishRound(session, 'cancelled')
   }
 
@@ -1265,9 +1776,10 @@ export class BandClient {
     }
   }
 
+  /** The idle watchdog: only once the transfer has started (before that the start watchdog applies). */
   private armIdle(session: SyncSession): void {
     session.idleTimer?.cancel()
-    if (!session.finish) return
+    if (!session.finish || session.phase !== 'flowing') return
     session.idleTimer = patientTimeout(
       () => {
         this.note(`nothing from the band for ${Math.round(this.deps.timings.historyIdleMs / 1000)} s: ending this transfer`)
@@ -1281,22 +1793,60 @@ export class BandClient {
   private finishRound(session: SyncSession, outcome: SyncOutcome): void {
     session.idleTimer?.cancel()
     session.idleTimer = undefined
+    session.roundTimer?.cancel()
+    session.roundTimer = undefined
     const finish = session.finish
     session.finish = null
     if (!finish) return
+    this.endWait(session, this.deps.monotonic())
     // Whatever was received of an unfinished batch is kept; the band still holds it and sends it again.
     if (session.batch && session.batch.frames.length > 0 && outcome !== 'complete') {
       this.storeUnacknowledged(session, session.batch, `the transfer ended (${outcome}) in the middle of a batch`)
     }
     session.batch = null
+    if (outcome !== 'complete') this.noteBandBusy(session)
+    session.phase = 'waiting'
     finish(outcome)
   }
 
-  private appendToBatch(session: SyncSession, frame: Frame): void {
+  /**
+   * A transfer that ended without the band saying it was complete leaves the band in it for a
+   * while: an unconfirmed end is sent again for 10 s and the band leaves 12.5 s after the first
+   * copy; a request before then is ignored (PROTOCOL.md 5.5). Kept across reconnects.
+   */
+  private noteBandBusy(session: SyncSession): void {
+    const t = this.deps.timings
+    const until =
+      session.unackedEndAt !== null
+        ? session.unackedEndAt + t.busyAfterEndMs
+        : session.startSeenAt !== null
+          ? session.startSeenAt + t.busyAfterStartMs
+          : session.askedAt !== null
+            ? session.askedAt + t.busyAfterRequestMs
+            : null
+    if (until !== null && until > this.busyUntil) this.busyUntil = until
+  }
+
+  /**
+   * Adds a frame to the batch being received. Only the data characteristic carries a batch: a
+   * live event on the events characteristic is not part of it and is not counted (PROTOCOL.md
+   * 5.3). An exact repeat of a frame already in the batch is dropped. Metadata is kept but not
+   * counted (`counted` false), like HISTORY_START and HISTORY_END.
+   */
+  private appendToBatch(session: SyncSession, role: TransportRole, frame: Frame, counted = true): void {
+    if (role !== 'data') return
     // A record with no start before it (the start was lost) still belongs to a batch.
-    session.batch ??= { started: false, frames: [], bytes: 0, damaged: null }
-    session.batch.frames.push(frame)
-    session.batch.bytes += frame.bytes.length
+    const batch = (session.batch ??= this.newBatch(false))
+    if (counted) {
+      const key = bytesToHex(frame.bytes)
+      if (batch.counted.has(key)) {
+        batch.repeats += 1
+        return
+      }
+      batch.counted.add(key)
+    }
+    batch.frames.push(frame)
+    batch.bytes += frame.bytes.length
   }
 
   /** Saves a batch that will not be acknowledged, then decodes it like any other. */
@@ -1328,26 +1878,51 @@ export class BandClient {
 
   private onBatchEnd(session: SyncSession, end: HistoryEndMeta, frame: Frame): void {
     const token = bytesToHex(end.token)
-    if (session.lastToken === token) {
-      // The band repeats an unanswered end about every 2.5 s (PROTOCOL.md 5.5).
+    if (session.handled.has(token) || session.strays.has(token)) {
+      // The band sends an unanswered end again about every 2.5 s (PROTOCOL.md 5.5).
+      this.strayFrame()
       this.note(`repeat of the end of batch ${token}; already being handled`)
       return
     }
-    session.lastToken = token
-    this.armIdle(session)
-    const batch: Batch = session.batch ?? { started: false, frames: [], bytes: 0, damaged: null }
+    const mono = this.deps.monotonic()
+    const batch: Batch = session.batch ?? this.newBatch(false)
     batch.frames.push(frame)
     batch.bytes += frame.bytes.length
     session.batch = null
     if (!batch.started) {
-      // An end with no start in this transfer may belong to a batch from before it was (re)started:
-      // its records are not known to be stored, so the band must keep them.
+      // An end with no start in this transfer: an earlier transfer's end sent again, or this
+      // batch's start was lost. Its records are not known to be complete: kept, never acknowledged.
+      // Its token is not remembered as handled, so the same batch is taken when it comes again whole (finding E2).
+      session.strays.add(token)
+      this.strayFrame()
       this.storeUnacknowledged(session, batch, 'an end of batch arrived without its start')
+      if (session.phase === 'flowing') {
+        // In the middle of this transfer: the start of this batch was lost. The band sends the end
+        // again and then leaves the transfer; the batch is fetched again once it has.
+        session.unackedEndAt = mono
+        this.note('end of batch not acknowledged: its start did not arrive')
+        this.finishRound(session, 'damaged')
+      } else {
+        session.strayEndSinceAsk = true
+      }
       return
     }
+    session.handled.add(token)
+    session.unackedEndAt = mono
+    this.armIdle(session)
     const epoch = session.epoch
     const received = batch.frames.length
     this.deps.log.summary('rx', 'data', batch.frames.map((f) => f.bytes), this.deps.now(), `[batch: ${received} frames received, band counted ${end.packetCount}]`)
+    if (batch.repeats > 0) this.note(`batch: ${batch.repeats} exact repeats of frames already received were left out`)
+    // packetCount is the number of frames strictly between HISTORY_START and HISTORY_END (the
+    // owner's log: 34 of 34 batches). Fewer means something was lost (PROTOCOL.md 5.3); more loses nothing.
+    const counted = batch.counted.size
+    if (this.transport?.wire === 'whoop5') {
+      if (counted < end.packetCount) batch.damaged ??= `${end.packetCount - counted} of the ${end.packetCount} frames the band counted did not arrive`
+      else if (counted > end.packetCount) this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount}; nothing is missing`)
+    } else if (counted !== end.packetCount) {
+      this.note(`batch: ${counted} frames arrived and the band counted ${end.packetCount} (not checked on this generation)`)
+    }
 
     session.saveChain = session.saveChain.then(async () => {
       // 1. Save. Nothing below runs until the write has completed.
@@ -1366,6 +1941,9 @@ export class BandClient {
         this.finishRound(session, 'caught-up')
         return
       }
+      // The phone reported lost data notifications since the last decision: this batch may be the one that lost them.
+      if (session.overflows > session.overflowsCharged) batch.damaged ??= 'the phone dropped notifications during the batch'
+      session.overflowsCharged = session.overflows
       if (batch.damaged) {
         this.note(`end of batch not acknowledged: ${batch.damaged}`)
         this.finishRound(session, 'damaged')
@@ -1390,11 +1968,14 @@ export class BandClient {
           await this.writeCommand(ackHistory(transport.wire, this.takeSeq(), end))
           session.ackedInRound += 1
           session.damageRetries = 0
+          session.unackedEndAt = null
           return
         } catch (error) {
           this.note(`acknowledgement attempt ${attempt + 1} failed: ${detailOf(error)}`)
           const delay = delays[attempt]
-          if (error instanceof CommandRefusedError || delay === undefined || epoch !== this.epoch) break
+          // Another tab has the band: no acknowledgement may be sent from here again.
+          const notOwner = error instanceof TransportError && error.code === 'not-owner'
+          if (error instanceof CommandRefusedError || notOwner || delay === undefined || epoch !== this.epoch) break
           await sleep(delay)
           if (epoch !== this.epoch) break
         }
@@ -1450,20 +2031,121 @@ export class BandClient {
     })
   }
 
+  /**
+   * One round: wait until the band is free, ask for history, and follow the transfer until it
+   * ends. A band still in an earlier transfer answers a request with success and starts nothing
+   * (PROTOCOL.md 5.5): if no HISTORY_START comes within startWatchdogMs the round asks again, at
+   * most maxRequests times, and ends 'no-start' when none of them started anything.
+   */
   private runRound(session: SyncSession, wire: WhoopGeneration): Promise<SyncOutcome> {
     return new Promise<SyncOutcome>((resolve) => {
       session.finish = resolve
       session.batch = null
-      session.lastToken = null
+      session.phase = 'waiting'
+      session.handled.clear()
+      session.strays.clear()
       session.ackedInRound = 0
-      this.armIdle(session)
-      // The stream itself is the confirmation; the reply to this command is not waited for (PROTOCOL.md 5.3 step 1).
-      this.writeCommand(startHistory(wire, this.takeSeq())).catch((error: unknown) => {
+      session.requests = 0
+      session.answers = 0
+      session.firstAskedAt = null
+      session.askedAt = null
+      session.retryAt = 0
+      session.strayEndSinceAsk = false
+      session.startSeenAt = null
+      session.unackedEndAt = null
+      // A loss reported in an earlier round belonged to that round's frames.
+      session.overflowsCharged = session.overflows
+      this.setProgress({ requests: 0 })
+      this.askWhenFree(session, wire)
+    })
+  }
+
+  /** Asks for history once the band is free; until then waits, says so, and looks again about once a second. */
+  private askWhenFree(session: SyncSession, wire: WhoopGeneration): void {
+    session.roundTimer = undefined
+    if (!session.finish || session.phase !== 'waiting') return
+    const t = this.deps.timings
+    const mono = this.deps.monotonic()
+    let at = Math.max(this.busyUntil, session.retryAt)
+    if (session.firstAskedAt !== null && session.requests === t.maxRequests - 1) at = Math.max(at, session.firstAskedAt + t.lastRequestAfterMs)
+    const left = at - mono
+    if (left <= 0) {
+      this.endWait(session, mono)
+      this.ask(session, wire)
+      return
+    }
+    const reason: SyncWait['reason'] = session.requests > 0 && !session.strayEndSinceAsk && this.busyUntil <= mono ? 'no-start' : 'band-busy'
+    if (session.waitStartedAt === null) {
+      session.waitStartedAt = mono
+      session.waitReason = reason
+      if (reason === 'band-busy') this.note(`the band is still in an earlier transfer and would ignore a request: waiting ${(left / 1000).toFixed(1)} s before asking`)
+    }
+    const seconds = Math.ceil(left / 1000)
+    const previous = this.progress.wait
+    if (!previous || previous.reason !== reason || previous.seconds !== seconds) {
+      this.setProgress({ wait: { reason, seconds, until: this.deps.now() + left }, message: waitSentence(reason, seconds, session.requests, t.maxRequests) })
+    }
+    session.roundTimer = patientTimeout(() => this.askWhenFree(session, wire), Math.min(left, 1000), this.deps.now)
+  }
+
+  /** Ends a wait: adds it to the time this download waited for a busy band, and clears it from the progress. */
+  private endWait(session: SyncSession, mono: number): void {
+    const began = session.waitStartedAt
+    if (began === null) return
+    session.waitStartedAt = null
+    const busy = session.waitReason === 'band-busy' ? Math.max(0, mono - began) : 0
+    this.setProgress({ wait: null, waitedMs: this.progress.waitedMs + busy })
+  }
+
+  /** Writes SEND_HISTORICAL_DATA and starts the watch for HISTORY_START. */
+  private ask(session: SyncSession, wire: WhoopGeneration): void {
+    const t = this.deps.timings
+    session.requests += 1
+    const request = session.requests
+    session.phase = 'asked'
+    session.strayEndSinceAsk = false
+    // An end seen before this request belongs to an earlier transfer; the same batch may now come
+    // again with the same token, and must be taken (finding E2).
+    session.handled.clear()
+    session.strays.clear()
+    if (request > 1) this.note(`asking for history again (${request} of ${t.maxRequests})`)
+    this.setProgress({ requests: request, message: request === 1 ? 'Asking the band for its history…' : `Asking the band again (${request} of ${t.maxRequests})…` })
+    // The stream itself is the confirmation; the reply to this command is not waited for (PROTOCOL.md 5.3 step 1).
+    this.writeCommand(startHistory(wire, this.takeSeq())).then(
+      () => {
+        const mono = this.deps.monotonic()
+        session.firstAskedAt ??= mono
+        session.askedAt = mono
+        if (!session.finish || session.phase !== 'asked' || session.requests !== request) return
+        session.roundTimer = patientTimeout(() => this.onStartWatchdog(session, wire, request), t.startWatchdogMs, this.deps.now)
+      },
+      (error: unknown) => {
         this.note(`could not ask for history: ${detailOf(error)}`)
         session.failure ??= { outcome: 'link-lost', message: sentence(error, 'asking the band for its history') }
         this.finishRound(session, 'link-lost')
-      })
-    })
+      },
+    )
+  }
+
+  /** No HISTORY_START after a request: the band answered and started nothing. Ask again, or give up. */
+  private onStartWatchdog(session: SyncSession, wire: WhoopGeneration, request: number): void {
+    session.roundTimer = undefined
+    if (!session.finish || session.phase !== 'asked' || session.requests !== request) return
+    const t = this.deps.timings
+    const after = `${Math.round(t.startWatchdogMs / 1000)} s`
+    if (session.strayEndSinceAsk) {
+      // The band is sending the end of an earlier batch again: it is in that transfer until it gives up.
+      this.note(`the band did not start a transfer within ${after} of request ${request} of ${t.maxRequests}; it is still sending the end of an earlier batch`)
+    } else {
+      this.note(`the band did not start a transfer within ${after} of request ${request} of ${t.maxRequests}, and sent nothing else`)
+      session.retryAt = this.deps.monotonic() + t.quietRetryMs
+    }
+    if (request >= t.maxRequests) {
+      this.finishRound(session, 'no-start')
+      return
+    }
+    session.phase = 'waiting'
+    this.askWhenFree(session, wire)
   }
 
   private async runSync(options: SyncOptions): Promise<SyncResult> {
@@ -1477,17 +2159,32 @@ export class BandClient {
       epoch,
       dryRun: options.dryRun === true,
       batch: null,
-      lastToken: null,
+      phase: 'waiting',
+      handled: new Set(),
+      strays: new Set(),
       saveChain: Promise.resolve(),
       ingestChain: Promise.resolve(),
       batcher: new MinuteBatcher('history', this.deps.ingest),
       seen: new Set(),
       finish: null,
       idleTimer: undefined,
+      roundTimer: undefined,
       failure: null,
       cancelled: false,
       ackedInRound: 0,
       damageRetries: 0,
+      requests: 0,
+      answers: 0,
+      firstAskedAt: null,
+      askedAt: null,
+      retryAt: 0,
+      strayEndSinceAsk: false,
+      startSeenAt: null,
+      unackedEndAt: null,
+      overflows: 0,
+      overflowsCharged: 0,
+      waitStartedAt: null,
+      waitReason: 'band-busy',
       startedAt,
       firstRemaining: null,
       unknownRecords: 0,
@@ -1516,13 +2213,14 @@ export class BandClient {
           outcome = session.failure.outcome
           break
         }
-        if (outcome === 'damaged' && session.damageRetries < 2 && epoch === this.epoch) {
-          // Ask again: the band sends the unacknowledged batch from the start.
+        if (outcome === 'damaged' && session.damageRetries < 2 && epoch === this.epoch && !session.cancelled) {
+          // The band keeps the batch and serves it again from its start once it has left this
+          // transfer; the next round waits for that (PROTOCOL.md 5.5).
           session.damageRetries += 1
-          await this.abortTransfer('a record was damaged on the way; asking for the batch again')
+          await this.abortTransfer('a batch arrived incomplete or damaged; asking for it again once the band is ready')
           continue
         }
-        // A quiet ending after progress is how a deep backlog often pauses: ask again at once (PROTOCOL.md 5.4).
+        // A quiet ending after progress is how a deep backlog often pauses: ask again (PROTOCOL.md 5.4).
         if (outcome === 'quiet' && session.ackedInRound > 0 && epoch === this.epoch) continue
         break
       }
@@ -1560,35 +2258,49 @@ export class BandClient {
     }
     if (session.untimedRecords > 0) this.note(`${session.untimedRecords} records carried a time that is not believable and gave no heart-rate sample`)
     const p = this.progress
-    const message = session.failure?.message ?? this.outcomeMessage(outcome, p.records)
-    this.note(`download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows`)
-    this.setProgress({ running: false, message, outcome, remaining: finished && outcome !== 'quiet' ? null : p.remaining })
+    const waited = waitedSentence(p.waitedMs)
+    const message = (session.failure?.message ?? this.outcomeMessage(outcome, p.records, session.requests, session.answers)) + waited
+    this.note(`download ended: ${outcome}, ${p.records} records in ${p.batches} batches, ${p.bytes} bytes, ${totals.minutes} minute rows${p.waitedMs > 0 ? `, waited ${(p.waitedMs / 1000).toFixed(1)} s for the band` : ''}`)
+    this.setProgress({ running: false, message, outcome, wait: null, remaining: finished && outcome !== 'quiet' ? null : p.remaining })
     if (epoch === this.epoch && this.currentState === 'syncing') this.setState(outcome === 'ack-failed' ? 'disconnected' : 'ready', outcome === 'ack-failed' ? message : null)
     return { outcome, records: p.records, batches: p.batches, bytes: p.bytes, from: this.progress.from, to: this.progress.to, minutes: totals.minutes, days: totals.days, message }
   }
 
-  private outcomeMessage(outcome: SyncOutcome, records: number): string {
+  private outcomeMessage(outcome: SyncOutcome, records: number, requests: number, answers: number): string {
     const got = records === 1 ? '1 record' : `${records} records`
     switch (outcome) {
       case 'complete':
       case 'caught-up':
         return records > 0 ? `Up to date: ${got} downloaded.` : 'Up to date: the band had nothing new. If you expected history, the band may not have been recording (flat battery or a lost clock); wear it for a while and sync again.'
       case 'quiet':
-        return records > 0 ? `The band went quiet after ${got}. Everything received is saved; sync again to fetch the rest.` : `The band did not send any history. ${TRY_AGAIN} ${SHARE_LOG}`
+        // The band was answering (the transfer started), so nothing points at another app or the pairing (h-sync-review.md 4.6).
+        return records > 0
+          ? `The band went quiet after ${got}. Everything received is saved; sync again to fetch the rest.`
+          : `The band started sending but went quiet before any history arrived. Hold the band close to this device and sync again. ${SHARE_LOG}`
+      case 'no-start': {
+        // What was seen, and nothing more: no claim about why (h-real-log.md D3).
+        const times = requests === 1 ? 'once' : requests === 2 ? 'twice' : `${requests} times`
+        const before = records > 0 ? `${got} downloaded and saved. Then Ember` : 'Ember'
+        const rest = records > 0 ? ' The band keeps the rest.' : ''
+        if (answers === 0) return `${before} asked the band for its history ${times} and got no answer.${rest} Hold the band close to this device, reconnect and sync again. If it happens again, share the diagnostics log from this screen.`
+        return `${before} asked the band for its history ${times}. The band answered but did not start sending. It may still be finishing an earlier transfer, or another app may be connected to it.${rest} Wait a minute and sync again. If it happens again, share the diagnostics log from this screen.`
+      }
       case 'link-lost':
         return `The connection dropped during the download. ${got} received so far are saved, and the next sync continues where the band left off. Hold the band close and reconnect.`
       case 'cancelled':
         return `Download stopped. ${got} received so far are saved; the band keeps the rest.`
       case 'dry-run':
-        return `Trial download: ${got} received and saved. Nothing was confirmed to the band, so it still holds everything.`
+        return `Trial download: ${got} received and saved. Nothing was confirmed to the band, so it still holds everything. The band needs about 15 s before the next download.`
       case 'damaged':
-        return `Part of the download kept arriving damaged, so Ember did not confirm it and the band still holds it. ${got} are saved. Hold the band closer to this device, away from other Bluetooth devices, and sync again.`
+        return `Part of the download kept arriving incomplete or damaged, so Ember did not confirm it and the band still holds it. ${got} are saved. Hold the band closer to this device, away from other Bluetooth devices, and sync again.`
       case 'save-failed':
         return 'Ember could not save what the band sent and stopped the download. The band still holds it. Free some storage on this device and sync again.'
       case 'ack-failed':
         return 'The band stopped accepting confirmations. Everything received is saved. Reconnect and sync again.'
       case 'refused':
         return 'History cannot be downloaded right now.'
+      case 'handed-over':
+        return `Another Ember tab took over the band, so this download stopped. ${got} received so far are saved; the band keeps the rest for the next download.`
     }
   }
 }
