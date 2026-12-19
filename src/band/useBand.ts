@@ -87,6 +87,9 @@ export class BandController {
   private started: boolean
   /** True while the simulator is connected next to a real band's data: its samples are shown, not stored. */
   private simDry = false
+  /** The screen wake lock held while history downloads, where the browser has one. */
+  private screenLock: WakeLockSentinel | null = null
+  private screenWanted = false
 
   constructor(options: BandControllerOptions = {}) {
     const ingest: IngestFn = async (samples, src) => {
@@ -117,6 +120,9 @@ export class BandController {
       notice: this.client.notice,
     }
     const refresh = () => this.refresh()
+    this.client.on('state', () => this.holdScreen())
+    // A wake lock ends whenever the page is hidden, so it is asked for again when the page is back.
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => this.holdScreen())
     this.client.on('state', refresh)
     this.client.on('device', refresh)
     this.client.on('live', refresh)
@@ -170,6 +176,36 @@ export class BandController {
     } catch (error) {
       bandLog.note(`start: ${error instanceof Error ? error.message : 'could not read stored band data'}`, Date.now())
     }
+  }
+
+  /**
+   * Keeps the screen on while history downloads. A phone that locks its screen suspends the page
+   * and the transfer waits with it, and a long backlog takes many minutes to download.
+   */
+  private holdScreen(): void {
+    this.screenWanted = this.client.state === 'syncing'
+    if (!this.screenWanted) {
+      const lock = this.screenLock
+      this.screenLock = null
+      if (lock) void lock.release().catch(() => undefined)
+      return
+    }
+    if (this.screenLock || typeof navigator === 'undefined' || typeof document === 'undefined') return
+    if (document.visibilityState !== 'visible' || !('wakeLock' in navigator)) return
+    navigator.wakeLock.request('screen').then(
+      (lock) => {
+        if (!this.screenWanted || this.screenLock) {
+          void lock.release().catch(() => undefined)
+          return
+        }
+        this.screenLock = lock
+        lock.addEventListener('release', () => {
+          if (this.screenLock === lock) this.screenLock = null
+        })
+      },
+      // Low Power Mode and some browsers refuse. The download still runs for as long as the screen stays on.
+      () => undefined,
+    )
   }
 
   private refresh(): void {

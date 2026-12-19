@@ -226,7 +226,7 @@ interface Waiter {
   seq: number
   resolve: (reply: ParsedResponse) => void
   reject: (error: Error) => void
-  timer: ReturnType<typeof setTimeout>
+  timer: PatientTimer
 }
 
 interface Batch {
@@ -251,7 +251,7 @@ interface SyncSession {
   batcher: MinuteBatcher
   seen: Set<string>
   finish: ((outcome: SyncOutcome) => void) | null
-  idleTimer: ReturnType<typeof setTimeout> | undefined
+  idleTimer: PatientTimer | undefined
   failure: { outcome: SyncOutcome; message: string } | null
   cancelled: boolean
   ackedInRound: number
@@ -267,6 +267,33 @@ const IDLE_PROGRESS: SyncProgress = { running: false, records: 0, batches: 0, by
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** How late a timer may fire before the page is taken to have been suspended in the meantime. */
+export const SUSPEND_SLACK_MS = 4000
+
+interface PatientTimer {
+  cancel(): void
+}
+
+/**
+ * A timeout that does not count time the page spent suspended. A phone stops a page's timers
+ * while the browser is in the background or the screen is locked. When the page comes back, an
+ * overdue timer fires at once, before the notifications that queued up meanwhile are delivered.
+ * So a timer that fires much later than asked starts again, once, instead of giving up on a
+ * band that was never silent. `now` is the wall clock, which keeps running while timers do not.
+ */
+export function patientTimeout(run: () => void, ms: number, now: () => number): PatientTimer {
+  let handle: ReturnType<typeof setTimeout>
+  const arm = (mayRestart: boolean): void => {
+    const armedAt = now()
+    handle = setTimeout(() => {
+      if (mayRestart && now() - armedAt > ms + SUSPEND_SLACK_MS) arm(false)
+      else run()
+    }, ms)
+  }
+  arm(true)
+  return { cancel: () => clearTimeout(handle) }
 }
 
 function sentence(error: unknown, attempting: string): string {
@@ -641,7 +668,7 @@ export class BandClient {
     this.unhook?.()
     this.unhook = null
     for (const waiter of this.waiters.splice(0)) {
-      clearTimeout(waiter.timer)
+      waiter.timer.cancel()
       waiter.reject(new LinkLost())
     }
     for (const deframer of this.deframers.values()) deframer.reset()
@@ -676,10 +703,14 @@ export class BandClient {
         seq,
         resolve,
         reject,
-        timer: setTimeout(() => {
-          this.waiters = this.waiters.filter((w) => w !== waiter)
-          reject(new ReplyTimeout(`${commandName(cmd)} seq ${seq}`))
-        }, timeoutMs),
+        timer: patientTimeout(
+          () => {
+            this.waiters = this.waiters.filter((w) => w !== waiter)
+            reject(new ReplyTimeout(`${commandName(cmd)} seq ${seq}`))
+          },
+          timeoutMs,
+          this.deps.now,
+        ),
       }
       this.waiters.push(waiter)
     })
@@ -687,7 +718,7 @@ export class BandClient {
 
   private cancelWaiter(cmd: number, seq: number): void {
     for (const waiter of this.waiters.filter((w) => w.cmd === cmd && w.seq === seq)) {
-      clearTimeout(waiter.timer)
+      waiter.timer.cancel()
       waiter.reject(new LinkLost())
     }
     this.waiters = this.waiters.filter((w) => !(w.cmd === cmd && w.seq === seq))
@@ -1060,7 +1091,7 @@ export class BandClient {
         if (parsed.result === 'pending') return
         const waiter = this.waiters.find((w) => w.cmd === parsed.cmd && w.seq === parsed.originSeq)
         if (!waiter) return
-        clearTimeout(waiter.timer)
+        waiter.timer.cancel()
         this.waiters = this.waiters.filter((w) => w !== waiter)
         waiter.resolve(parsed)
         return
@@ -1233,16 +1264,20 @@ export class BandClient {
   }
 
   private armIdle(session: SyncSession): void {
-    if (session.idleTimer !== undefined) clearTimeout(session.idleTimer)
+    session.idleTimer?.cancel()
     if (!session.finish) return
-    session.idleTimer = setTimeout(() => {
-      this.note(`nothing from the band for ${Math.round(this.deps.timings.historyIdleMs / 1000)} s: ending this transfer`)
-      this.finishRound(session, 'quiet')
-    }, this.deps.timings.historyIdleMs)
+    session.idleTimer = patientTimeout(
+      () => {
+        this.note(`nothing from the band for ${Math.round(this.deps.timings.historyIdleMs / 1000)} s: ending this transfer`)
+        this.finishRound(session, 'quiet')
+      },
+      this.deps.timings.historyIdleMs,
+      this.deps.now,
+    )
   }
 
   private finishRound(session: SyncSession, outcome: SyncOutcome): void {
-    if (session.idleTimer !== undefined) clearTimeout(session.idleTimer)
+    session.idleTimer?.cancel()
     session.idleTimer = undefined
     const finish = session.finish
     session.finish = null
