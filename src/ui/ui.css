@@ -7,6 +7,8 @@
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
   background: linear-gradient(180deg, var(--paper-top) 0, var(--paper) 340px) no-repeat;
+  /* One element that is too wide must never let the whole page slide sideways. */
+  overflow-x: clip;
 }
 
 .screen__body {
@@ -823,6 +825,7 @@ textarea.input__control {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .tile__top {
@@ -848,6 +851,9 @@ textarea.input__control {
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums lining-nums;
   white-space: nowrap;
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
 }
 
 .tile__unit {
@@ -1482,7 +1488,7 @@ html.scroll-locked body {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s3);
 }
 

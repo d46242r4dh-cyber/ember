@@ -1,5 +1,5 @@
 // Serves the production build the way GitHub Pages does: static files under a sub-path.
-//   node scripts/serve-dist.cjs [--port 4173] [--base /ember/]
+//   node scripts/serve-dist.cjs [--port 4173] [--base /ember/] [--root dist]
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -11,7 +11,7 @@ const opt = (name, fallback) => {
 }
 const port = Number(opt('port', '4173'))
 const base = opt('base', '/ember/').replace(/\/?$/, '/')
-const dist = path.resolve(__dirname, '..', 'dist')
+const dist = path.resolve(opt('root', path.resolve(__dirname, '..', 'dist')))
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',

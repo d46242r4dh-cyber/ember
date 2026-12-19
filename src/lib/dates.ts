@@ -78,6 +78,15 @@ export function formatDay(s: ISODate, today: ISODate = todayISO()): string {
   return dayFmt.format(fromISODate(s))
 }
 
+/** "Today", "Yesterday", "5 days ago", then the date once it is more than two months back. */
+export function formatDaysAgo(s: ISODate, today: ISODate = todayISO()): string {
+  const n = diffDays(s, today)
+  if (n <= 0) return formatDay(s, today)
+  if (n === 1) return 'Yesterday'
+  if (n <= 60) return `${n} days ago`
+  return monthDayFmt.format(fromISODate(s))
+}
+
 export function formatDayLong(s: ISODate): string {
   return dayFmtLong.format(fromISODate(s))
 }

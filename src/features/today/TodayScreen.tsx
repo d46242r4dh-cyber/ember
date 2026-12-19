@@ -1,7 +1,7 @@
 import { Droplet, Dumbbell, Plus, Scale, Settings as SettingsIcon, Watch } from 'lucide-react'
 import { navigate } from '@/app/router'
 import { useCapture } from '@/app/capture'
-import { formatDayLong, formatTime, todayISO } from '@/lib/dates'
+import { formatDayLong, formatDaysAgo, formatMonthDay, formatTime, todayISO } from '@/lib/dates'
 import { useTargets } from '@/lib/nutrition/useTargets'
 import { dayTotals, MEAL_SLOT_LABEL, useDailyHealth, useMeals, useWater, useWeights, useWorkoutsOn } from '@/lib/queries'
 import { useSettings } from '@/lib/settings'
@@ -212,8 +212,8 @@ export function TodayScreen(_props: Record<string, never>) {
         ) : (
           <Tile
             label="Last weigh-in"
-            value={lastWeighIn ? formatDayLong(lastWeighIn.date).split(',')[0] : '–'}
-            note={lastWeighIn ? formatDayLong(lastWeighIn.date).replace(/^[^,\s]+,?\s*/, '') : 'None yet'}
+            value={lastWeighIn ? formatDaysAgo(lastWeighIn.date) : '–'}
+            note={lastWeighIn ? formatMonthDay(lastWeighIn.date) : 'None yet'}
             icon={<Scale size={18} aria-hidden="true" />}
             onClick={() => navigate('/progress')}
           />
