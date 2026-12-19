@@ -56,6 +56,9 @@ export function useSettings(): Settings | undefined {
   return useLiveQuery(() => getSettings(), [])
 }
 
+/** Time (ms) before which the backup reminder on Today stays quiet. */
+export const BACKUP_REMIND_KEY = 'backup:remindAfter'
+
 export async function getKv<T>(key: string, fallback: T): Promise<T> {
   const row = await db.kv.get(key)
   return row === undefined ? fallback : (row.value as T)

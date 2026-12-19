@@ -1,7 +1,7 @@
 import { db } from './db'
 import { addDays, DAY_MS, fromISODate, MINUTE_MS, startOfDayMs, todayISO } from './dates'
 import { itemTotals } from './nutrients'
-import { updateSettings } from './settings'
+import { BACKUP_REMIND_KEY, setKv, updateSettings } from './settings'
 import { defaultUnits } from './units'
 import type {
   DailyHealth,
@@ -397,6 +397,8 @@ export async function seedDemoData({ now = Date.now(), days = 42, profileOnly = 
     await db.devices.put({ id: 'demo-band', name: 'Sample band', generation: 'sim', batteryPct: 74, lastSeenAt: now, lastSyncAt: now - 20 * MINUTE_MS })
   })
   await updateSettings({ waterGoalMl: 2500 })
+  // Sample data is not worth a reminder to back it up.
+  await setKv(BACKUP_REMIND_KEY, now + 30 * DAY_MS)
 }
 
 /** Erase everything the app has stored on this device. */

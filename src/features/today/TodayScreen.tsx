@@ -7,6 +7,7 @@ import { dayTotals, MEAL_SLOT_LABEL, useDailyHealth, useMeals, useWater, useWeig
 import { useSettings } from '@/lib/settings'
 import type { DailyHealth, MealEntry, Workout } from '@/lib/types'
 import { formatKcal, formatNumber, formatVolume, formatWeight, weightUnit, weightValue } from '@/lib/units'
+import { BackupNudge } from './BackupNudge'
 import { CoachNote } from './CoachNote'
 import { Button, Card, Dial, IconButton, ListRow, MacroRow, Photo, Ring, Rows, Rule, Screen, Section, Skeleton, Stat, Stats, Tile } from '@/ui'
 
@@ -254,6 +255,8 @@ export function TodayScreen(_props: Record<string, never>) {
           </Stats>
         </Card>
       ) : null}
+
+      <BackupNudge />
     </Screen>
   )
 }
