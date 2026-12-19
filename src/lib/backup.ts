@@ -16,7 +16,8 @@ import { DEFAULT_SETTINGS, type AiProviderId, type HrMinute, type ISODate } from
  *   because a year of minute rows is half a million records. A plain array of
  *   objects is accepted on import as well.
  * - API keys are never written: every `apiKey` in the settings is blanked.
- * - kv entries whose key starts with 'ai:' or 'off:' are caches and are left out.
+ * - kv entries whose key starts with 'ai:' or 'off:' are caches and are left out,
+ *   and so is the band's diagnostics log ('band:log:'), which is large and names the band.
  */
 
 export const BACKUP_APP = 'ember'
@@ -82,7 +83,7 @@ export interface ImportResult extends ImportCounts {
 type Row = Record<string, unknown>
 
 const SETTINGS_KEY = 'settings'
-const CACHE_PREFIXES = ['ai:', 'off:'] as const
+const CACHE_PREFIXES = ['ai:', 'off:', 'band:log:'] as const
 const HR_COLUMNS = ['t', 'hr', 'hrMin', 'hrMax', 'n', 'rrN', 'rrSsd', 'rrSsdN', 'rrMean', 'motion', 'src'] as const satisfies readonly (keyof HrMinute)[]
 /** Files above this size must start like an Ember backup before they are read into memory. */
 const LARGE_FILE_BYTES = 64 * 1024 * 1024

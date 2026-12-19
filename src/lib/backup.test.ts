@@ -126,10 +126,12 @@ describe('exportBackup', () => {
       { key: 'off:0123456789', value: { name: 'Biscuits' } },
       { key: 'coach:dismissed', value: ['connect-band'] },
       { key: 'offline-note', value: 'kept: only the off: prefix is a cache' },
+      { key: 'band:log:0', value: ['frames'] },
+      { key: 'band:clockOffsets', value: { kept: true } },
     ])
     const json = await parse(await exportBackup(NOW))
     const keys = (json.tables.kv as { key: string }[]).map((row) => row.key).sort()
-    expect(keys).toEqual(['coach:dismissed', 'offline-note'])
+    expect(keys).toEqual(['band:clockOffsets', 'coach:dismissed', 'offline-note'])
   })
 
   it('names the file after the local day', () => {
