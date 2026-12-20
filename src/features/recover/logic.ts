@@ -868,9 +868,10 @@ export function setAgainHint(card: Pick<AlarmCardView, 'armedAhead' | 'disabled'
 // ---------------------------------------------------------------- automatic download
 
 /** The automatic-download switch's title, which is also its accessible name. */
-export const AUTO_DOWNLOAD_TITLE = 'Download new history when Ember connects'
-/** What the switch does not do, under it. */
-export const AUTO_DOWNLOAD_NOTE = 'It starts only after a download you started yourself has completed.'
+export const AUTO_DOWNLOAD_TITLE = 'Download new history automatically'
+/** When it downloads, and what it does not do, under it. */
+export const AUTO_DOWNLOAD_NOTE =
+  'When Ember connects, and every hour while the band stays connected and Ember is open in front. It starts only after a download you started yourself has completed.'
 
 /** The line under the note: a download Ember is running by itself, or why none started on the connection. Null when there is nothing to add. */
 export function autoDownloadLine(status: Pick<AutoSyncStatus, 'enabled' | 'running' | 'skipped' | 'message'>, connected: boolean): string | null {

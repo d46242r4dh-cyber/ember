@@ -16,7 +16,7 @@ import { saveDevice } from './store'
 import type { DownloadNote } from './store'
 import { ChannelHub, FakeRealBand, FakeTab, LockHub, tabEnv } from './tabkit'
 import { AUTO_SYNC_KEY, BandController } from './useBand'
-import type { AutoSyncStore } from './useBand'
+import type { AutoSyncStore, AutoSyncTimings } from './useBand'
 
 const TIMINGS: BandTimings = {
   replyMs: 200,
@@ -65,7 +65,7 @@ function newBand(): FakeRealBand {
 }
 
 /** One page with the band. `kv`: the switch is kept where the app keeps it (kv band:autoSync). */
-function rig(options: { band?: FakeRealBand; on?: boolean | null; kv?: boolean } = {}): Rig {
+function rig(options: { band?: FakeRealBand; on?: boolean | null; kv?: boolean; timings?: Partial<AutoSyncTimings> } = {}): Rig {
   const band = options.band ?? newBand()
   const page = new FakeTab('aaaa')
   const log = new BandLog({ persist: false })
@@ -85,6 +85,7 @@ function rig(options: { band?: FakeRealBand; on?: boolean | null; kv?: boolean }
     // A new page finds no band by itself here: these tests connect by tapping.
     remembered: async () => ({ transport: null, reason: 'none-granted', granted: 0 }),
     ...(options.kv ? {} : { autoSyncStore: store }),
+    ...(options.timings ? { autoSyncTimings: options.timings } : {}),
     alarmTimings: { rearmWaitMs: 150 },
     clientDeps: { now: () => wall, timings: TIMINGS, log, recompute: async () => undefined },
   })
@@ -505,6 +506,108 @@ describe('the automatic download after connecting', () => {
     expect(after.slice(set)).toEqual([Cmd.SET_ALARM_TIME, Cmd.GET_ALARM_TIME])
     expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
     expect(r.notes()).toContain('alarm: renewing the daily alarm for 10:05 (the download ended)')
+  })
+})
+
+describe('the hourly download while the band stays connected', () => {
+  // Looks every 20 ms here instead of every minute; the hour is measured on the band's clock (wall).
+  const TICK = { tickMs: 20 }
+
+  it('downloads again by itself once the last download is an hour old, while Ember stays in front', async () => {
+    await finishedAt(T0 - 2 * HOUR)
+    const r = rig({ timings: TICK })
+    await r.c.actions.connect()
+    await settled(r.c)
+    await until(() => r.c.getSnapshot().device?.fullSyncAt === T0)
+    // 59 minutes on, still connected: not yet.
+    let from = r.band.commands.length
+    wall = T0 + 59 * MINUTE
+    await sleep(150)
+    expect(asked(r.band, from)).toBe(0)
+    // An hour on: a normal download by itself, on the same connection.
+    wall = T0 + 61 * MINUTE
+    await until(() => asked(r.band, from) > 0)
+    await settled(r.c)
+    expect(acked(r.band, from)).toBeGreaterThan(0)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+    expect(r.notes()).toContain('automatic download: hourly, on a connection that lasted (last download 1.0 h ago)')
+    await until(() => r.c.getSnapshot().device?.fullSyncAt === T0 + 61 * MINUTE)
+    // Not again within the hour after it, and again after that.
+    from = r.band.commands.length
+    wall = T0 + 119 * MINUTE
+    await sleep(150)
+    expect(asked(r.band, from)).toBe(0)
+    wall = T0 + 122 * MINUTE
+    await until(() => asked(r.band, from) > 0)
+    await settled(r.c)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+  })
+
+  it('counts the hour from the last download however it ended, so one the person just ran is not followed by another at once', async () => {
+    await finishedAt(T0 - 2 * HOUR)
+    const r = rig({ timings: TICK })
+    await r.c.actions.connect()
+    await settled(r.c)
+    await until(() => r.c.getSnapshot().device?.fullSyncAt === T0)
+    // 50 minutes on, the person runs a trial: it acknowledges nothing, so the last finished download stays the one at T0.
+    wall = T0 + 50 * MINUTE
+    await r.c.actions.syncNow({ dryRun: true })
+    await until(() => r.c.getSnapshot().device?.lastDownload?.outcome === 'dry-run')
+    await settled(r.c)
+    expect(r.c.getSnapshot().device).toMatchObject({ fullSyncAt: T0, lastDownload: { outcome: 'dry-run', at: T0 + 50 * MINUTE } })
+    // An hour after the last finished one, but not after the last one: nothing yet.
+    const from = r.band.commands.length
+    wall = T0 + 61 * MINUTE
+    await sleep(150)
+    expect(asked(r.band, from)).toBe(0)
+    // An hour after the trial: it downloads.
+    wall = T0 + 111 * MINUTE
+    await until(() => asked(r.band, from) > 0)
+    await settled(r.c)
+    expect(r.c.getSnapshot().sync).toMatchObject({ automatic: true })
+  })
+
+  it('waits for Ember to be in front when the hour comes while it is in the background', async () => {
+    await finishedAt(T0 - 2 * HOUR)
+    const r = rig({ timings: TICK })
+    await r.c.actions.connect()
+    await settled(r.c)
+    await until(() => r.c.getSnapshot().device?.fullSyncAt === T0)
+    const from = r.band.commands.length
+    wall = T0 + 55 * MINUTE
+    r.page.hide()
+    wall = T0 + 61 * MINUTE
+    await sleep(150)
+    expect(asked(r.band, from)).toBe(0)
+    // Back in front after 6 minutes away (less than the 15 that count by themselves): the hour has come, so it downloads.
+    r.page.show()
+    expect(r.c.getSnapshot().autoSync.running).toBe(true)
+    await settled(r.c)
+    expect(asked(r.band, from)).toBeGreaterThan(0)
+    expect(r.c.getSnapshot().sync).toMatchObject({ outcome: 'complete', automatic: true })
+  })
+
+  it('downloads nothing hourly while the switch is off or before a download the person started has finished, and says nothing new', async () => {
+    await finishedAt(T0 - 2 * HOUR)
+    const off = rig({ timings: TICK, on: false })
+    await off.c.actions.connect()
+    await until(() => off.c.getSnapshot().autoSync.skipped !== null)
+    expect(off.c.getSnapshot().autoSync.skipped).toBe('off')
+    wall = T0 + 3 * HOUR
+    await sleep(150)
+    expect(asked(off.band)).toBe(0)
+    expect(skips(off, 'off')).toBe(1)
+    await off.c.actions.disconnect()
+
+    await db.devices.clear()
+    const fresh = rig({ band: newBand(), timings: TICK })
+    await fresh.c.actions.connect()
+    expect(fresh.c.getSnapshot().autoSync.skipped).toBe('never-completed')
+    wall += 3 * HOUR
+    await sleep(150)
+    expect(asked(fresh.band)).toBe(0)
+    expect(fresh.c.getSnapshot().autoSync.skipped).toBe('never-completed')
+    expect(skips(fresh, 'never-completed')).toBe(1)
   })
 })
 

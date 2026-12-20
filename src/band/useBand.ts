@@ -139,9 +139,13 @@ export interface AutoSyncTimings {
   minGapMs: number
   /** No automatic download while the last download ran into trouble (damaged, unconfirmed or not saved) this recently. */
   troubleMs: number
+  /** While a connection lasts with Ember in front: a download starts by itself once the last one (however it ended) is this old. The owner asked for every hour. */
+  everyMs: number
+  /** How often a lasting connection looks whether that download is due. */
+  tickMs: number
 }
 
-export const DEFAULT_AUTO_SYNC_TIMINGS: AutoSyncTimings = { minGapMs: 15 * 60_000, troubleMs: 60 * 60_000 }
+export const DEFAULT_AUTO_SYNC_TIMINGS: AutoSyncTimings = { minGapMs: 15 * 60_000, troubleMs: 60 * 60_000, everyMs: 60 * 60_000, tickMs: 60_000 }
 
 /** Where the automatic-download switch is kept (kv table). */
 export const AUTO_SYNC_KEY = 'band:autoSync'
@@ -691,6 +695,10 @@ export class BandController {
   private autoSyncStarting = false
   /** The connection that became ready while the page was in the background: it decides again once the page is in front. -1: none. */
   private autoSyncHiddenFor = -1
+  /** Looks, while a connection lasts, whether the hourly download is due (hourlyTick); null while none lasts. */
+  private hourlyTicker: ReturnType<typeof setInterval> | null = null
+  /** When the hourly download was last decided on (client clock), so one that could not leave a record is not tried again every minute. */
+  private hourlyTriedAt: number | null = null
   private readonly reportWork: (work: Work) => () => void
   /** Ends the band work this page reported (src/app/work.ts); null while none is reported. */
   private workEnd: (() => void) | null = null
@@ -779,6 +787,7 @@ export class BandController {
       this.syncOwnership()
       this.onAlarmState(state)
       if (fresh) this.onConnectionReady()
+      this.updateHourly()
     })
     this.client.on('state', refresh)
     this.client.on('device', () => {
@@ -913,6 +922,7 @@ export class BandController {
     this.syncWork()
     this.clearRearmTimer()
     this.clearAfterAlarmTimer()
+    this.clearHourly()
     if (this.onceTimer) clearTimeout(this.onceTimer)
     this.onceTimer = null
     this.ownership.dispose()
@@ -1667,6 +1677,63 @@ export class BandController {
     await download
   }
 
+  // -------------------------------------------------------------- the hourly download while connected
+
+  /** A connection lasts (and the page is not going away): look every tickMs whether the hourly download is due. Otherwise stop looking. */
+  private updateHourly(): void {
+    const want = this.connectedNow() && !this.pageGone
+    if (want && !this.hourlyTicker) this.hourlyTicker = setInterval(() => this.hourlyTick(), this.autoSyncTimings.tickMs)
+    else if (!want) this.clearHourly()
+  }
+
+  private clearHourly(): void {
+    if (this.hourlyTicker) clearInterval(this.hourlyTicker)
+    this.hourlyTicker = null
+  }
+
+  /**
+   * When the last download happened, by the client's clock: the later of the last one that
+   * finished (fullSyncAt), the last one that ended however it ended (lastDownload) and the last
+   * hourly decision. Null before a download the person started has finished on this band.
+   */
+  private lastDownloadAt(): number | null {
+    const device = this.client.device
+    const full = device?.fullSyncAt
+    if (full === undefined) return null
+    return Math.max(full, device?.lastDownload?.at ?? full, this.hourlyTriedAt ?? full)
+  }
+
+  /**
+   * While a connection lasts with Ember in front, a normal download starts by itself once the last
+   * one is everyMs old (an hour), under the same rules as the one after connecting (autoSyncSkip).
+   * When they do not allow it now it stays quiet: the screen keeps what it said for the connection,
+   * and the log is not written every minute. With the page in the background it is decided again
+   * once the page is in front (onVisible), as for a connection that became ready in the background.
+   * Nothing runs while Ember is closed or the phone has suspended the page: browsers give a page no
+   * Bluetooth in the background.
+   */
+  private hourlyTick(): void {
+    if (!this.connectedNow() || this.pageGone) {
+      this.clearHourly()
+      return
+    }
+    if (this.client.state !== 'ready' || this.autoSyncRun || this.autoSyncOn === false || this.client.work.check) return
+    const last = this.lastDownloadAt()
+    if (last === null) return
+    const now = this.clock()
+    const age = now - last
+    // A time ahead of the clock (the clock was set back) does not hold the download back, as in recordSkip.
+    if (age >= 0 && age < this.autoSyncTimings.everyMs) return
+    if (!this.page.visible()) {
+      this.autoSyncHiddenFor = this.connections
+      return
+    }
+    if (this.autoSyncSkip() !== null) return
+    this.hourlyTriedAt = now
+    this.note(`automatic download: hourly, on a connection that lasted (last download ${(age / 3_600_000).toFixed(1)} h ago)`)
+    this.onConnectionReady()
+  }
+
   private skipAutoSync(skip: AutoSyncSkip): void {
     this.autoSyncSkipped = skip
     this.note(`automatic download: not starting (${skip})`)
@@ -2178,6 +2245,7 @@ export class BandController {
     this.pageGone = false
     this.client.setPageVisible(this.page.visible())
     this.syncWork()
+    this.updateHourly()
     // A page restored from the back-forward cache keeps its old answer about Bluetooth.
     this.recheckSupport()
     if (persisted) void this.autoReconnect('pageshow')
@@ -2189,6 +2257,7 @@ export class BandController {
     // link below, and an update no longer waits for it.
     this.pageGone = true
     this.syncWork()
+    this.clearHourly()
     this.client.setPageVisible(false)
     this.stopAuto()
     this.client.release('page-closing')

@@ -1225,6 +1225,14 @@ connection, and the first of each version, are logged with their readings.
   app every 10 [A: NOOP, LeonardSEO]); the rest are Ember's own rules [C]. The first download is
   left to the person because the first backlog is the long one and needs the page in front and
   the screen on (5.7, 6.3) [C].
+- **Every hour** (asked for by the owner): while a connection lasts, Ember looks once a minute
+  whether the last download, however it ended (`fullSyncAt`, `lastDownload.at` or the last hourly
+  decision, the latest of them), is an hour old; if so, and the rules above allow it, a normal
+  download starts by itself on that connection. When the rules do not allow it, it stays quiet
+  (the screen keeps what it said, and the log is not written each minute). With the page hidden
+  it is decided once the page is in front again [C: Ember tests]. Nothing runs while the page is
+  closed or suspended: a web page has no Bluetooth in the background, so there is no background
+  sync [C]. This adds no command: the download is the same as the one after connecting.
 - A connection that becomes ready while the page is hidden downloads once the page is in front
   again, under the same rules, if the connection is still there [C]. So does a connection that
   lasted while the page was hidden for 15 minutes or more, for example a phone locked overnight

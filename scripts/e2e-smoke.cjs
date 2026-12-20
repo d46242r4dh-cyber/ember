@@ -196,6 +196,24 @@ async function setup(browser) {
   await shot(page, 'hockey-game')
   await go(page, '/train')
   check('hockey: the game is listed with its length', await seen(page, /Hockey game\s*(Today|Yesterday) · 1 h/), (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 300))
+
+  // Golf: a 9-hole round logged afterwards, switched from the sheet's 18-hole default
+  await page.getByRole('button', { name: /Log a round/ }).click()
+  await page.getByRole('radio', { name: '9 holes' }).click()
+  const nineLength = await field(page, 'Length')
+    .evaluate((input) => new Promise((resolve) => {
+      const end = Date.now() + 4000
+      const look = () => (input.value === '120' || Date.now() > end ? resolve(input.value) : setTimeout(look, 50))
+      look()
+    }))
+  check('golf: 9 holes sets a 2-hour length', nineLength === '120', `Length shows ${nineLength}`)
+  await page.getByRole('button', { name: 'Save round' }).click()
+  await page.waitForURL(/train\/workout\//, { timeout: 10000 })
+  check('golf: a round is saved and opens', await seen(page, /Golf Round \(9 Holes\)/), (await bodyText(page)).slice(0, 200))
+  await shot(page, 'golf-round')
+  await go(page, '/train')
+  check('golf: the round is listed with its length', await seen(page, /Golf, 9 holes\s*(Today|Yesterday) · 2 h/), (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 300))
+  check('golf: the row says when the last round was', await seen(page, /Last one (today|yesterday), 9 holes, 2 h/))
   await go(page, '/progress')
   check('progress: opens with the goal', await seen(page, /79 kg/))
   await checkFits(page, 'progress')
@@ -506,8 +524,8 @@ async function band(browser) {
   check('band: the band check has the finished download', /Last download\s*Finished, (just now|\d+ min ago)/.test(await bodyText(page)))
   check('band: the band check does not keep a backlog the download fetched', /Waiting to download\s*Nothing, as of the last download/.test(await bodyText(page)))
   // The automatic-download switch: on by default, with what it does not do; it switches off and on.
-  const autoSwitch = page.getByRole('switch', { name: 'Download new history when Ember connects', exact: true })
-  check('band: the automatic download switch is on, with its note', (await autoSwitch.getAttribute('aria-checked')) === 'true' && /It starts only after a download you started yourself has completed\./.test(await bodyText(page)))
+  const autoSwitch = page.getByRole('switch', { name: 'Download new history automatically', exact: true })
+  check('band: the automatic download switch is on, with its note', (await autoSwitch.getAttribute('aria-checked')) === 'true' && /When Ember connects, and every hour while the band stays connected and Ember is open in front\. It starts only after a download you started yourself has completed\./.test(await bodyText(page)))
   await autoSwitch.click()
   const switchedOff = (await autoSwitch.getAttribute('aria-checked')) === 'false'
   await autoSwitch.click()

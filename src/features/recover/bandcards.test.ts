@@ -353,8 +353,10 @@ describe('the alarm card', () => {
 describe('automatic download', () => {
   const status = (over: Partial<AutoSyncStatus>): AutoSyncStatus => ({ enabled: true, running: false, skipped: null, message: null, ...over })
 
-  it('says it starts only after a download the person started', () => {
-    expect(AUTO_DOWNLOAD_NOTE).toBe('It starts only after a download you started yourself has completed.')
+  it('says when it downloads, and that it starts only after a download the person started', () => {
+    expect(AUTO_DOWNLOAD_NOTE).toBe(
+      'When Ember connects, and every hour while the band stays connected and Ember is open in front. It starts only after a download you started yourself has completed.',
+    )
   })
 
   it('says when Ember is downloading by itself, and why it did not start', () => {

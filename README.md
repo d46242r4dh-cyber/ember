@@ -13,7 +13,7 @@ you log it on, and it keeps working without a connection.
 | | |
 |---|---|
 | **Food** | Photograph a meal and get an estimate of what is on the plate, with calories and macros for each item. Correct anything by hand or in a sentence ("the rice was about half that") before saving. Also: describe a meal in words, scan a barcode, photograph a nutrition label, search 1,900 built-in foods and packaged products, reuse saved meals, track water. |
-| **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. Log an ice hockey game or practice afterwards in a few taps; the band's heart rate is added once it syncs. |
+| **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. Log an ice hockey game or practice, or a round of golf (9 or 18 holes), afterwards in a few taps; the band's heart rate is added once it syncs. |
 | **Progress** | Weigh-ins, a smoothed trend, pace against your goal, a projected date, and a calorie target that follows what your own data says you burn. Short coaching notes on Today. |
 | **Recover** | Sleep with estimated stages (deep, REM, light), recovery, strain and heart rate from a band you already own, read over Bluetooth, and the band's own alarm on a WHOOP 5.0. Experimental: see [The band](#the-band). |
 | **Your data** | One backup file holds everything, photos included. Import it on another phone or browser. |
@@ -155,14 +155,19 @@ Safari, alarm and all.
 
 ### Automatic download and the band check
 
-**Download new history when Ember connects** (on the band screen, on unless you switch it off)
+**Download new history automatically** (on the band screen, on unless you switch it off)
 starts a download by itself when Ember connects to a WHOOP band, so opening Ember in the morning
-fetches the night. It starts only after a download you started yourself has completed on that
-band, not within 15 minutes of the last one, and not for an hour after one ran into trouble. Keep
-Ember in front: it waits while the page is in the background. If the band stayed connected while
-Ember was in the background for 15 minutes or more (overnight, for example), it downloads once
-Ember is in front again. Under the switch, the screen says why it did not start, and once your
-first download has finished, that it downloads by itself from the next connection.
+fetches the night, and again every hour while the band stays connected and Ember stays open in
+front. It starts only after a download you started yourself has completed on that band, not
+within 15 minutes of the last one, and not for an hour after one ran into trouble. Keep Ember in
+front: it waits while the page is in the background. If the band stayed connected while Ember was
+in the background for 15 minutes or more (overnight, for example), or the hour came while it was,
+it downloads once Ember is in front again. Under the switch, the screen says why it did not start,
+and once your first download has finished, that it downloads by itself from the next connection.
+
+Nothing downloads while Ember is closed, in the background or the phone is locked: on an iPhone
+a web page gets no Bluetooth then, so the hourly download needs Ember open on the screen. Opening Ember at any time also downloads what is new, so opening it a few times a day
+keeps the history current.
 
 **Band check** shows what Ember learned when it connected, from what it asks the band anyway:
 the software version, battery, whether the clock was right, whether the band answers Ember,
@@ -254,7 +259,7 @@ first history records of each connection with their readings.
   pattern over several nights. The approach follows the stager described by the
   [whoop-rs](https://github.com/tanarchytan/whoop-rs) project; its fitted weights are not used.
 - **Workout energy.** A gym session uses the MET values for resistance training; an ice hockey
-  game uses 10.0 MET and a practice 8.0 MET, from the
+  game uses 10.0 MET and a practice 8.0 MET, and a round of golf 4.5 MET ("golf, general"), from the
   [2024 Adult Compendium of Physical Activities](https://pacompendium.com/sports/). When the band
   recorded the session, the result is averaged with an estimate from your heart rate (the Keytel
   equation).
