@@ -537,7 +537,7 @@ async function band(browser) {
   const alarmText = await bodyText(page)
   check(
     'band: the alarm says how to stop it, and that the official app may cancel it',
-    /If it goes off, it vibrates for up to about 30 seconds\. Double-tap the band to stop it\./.test(alarmText) && /Opening the official WHOOP app may cancel this alarm\./.test(alarmText),
+    /When it goes off, it keeps buzzing until you double-tap the band, for 2 minutes at most\./.test(alarmText) && /Opening the official WHOOP app may cancel this alarm\./.test(alarmText),
   )
   // The report the tap scrolled into view is clear of the sticky top bar.
   const reportClear = await page.evaluate(() => {
@@ -591,6 +591,26 @@ async function band(browser) {
   await page.getByRole('button', { name: 'Copy log' }).first().click()
   check('band: Copy log says the log was copied', await seen(page, /Log copied/, 5000))
   check('band: Copy log copies the log as text', /^Ember band diagnostics/.test(await page.evaluate(() => window.__copiedLog || '')))
+  // The alarm on the Today screen: with the band connected it is set right there.
+  await go(page, '/today')
+  const todayAlarm = await seen(page, /Band alarm[\s\S]*Wake time[\s\S]*When it goes off, it keeps buzzing until you double-tap the band/, 10000)
+  check(
+    'band: Today has the band alarm, set right there while connected',
+    todayAlarm && (await page.getByRole('button', { name: 'Test buzz and more', exact: true }).count()) === 1 && (await page.getByRole('button', { name: 'Test buzz', exact: true }).count()) === 0,
+    todayAlarm ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 240),
+  )
+  await field(page, 'Wake time').fill(wake.field)
+  let setOnToday = false
+  for (let attempt = 0; attempt < 4 && !setOnToday; attempt++) {
+    await page.getByRole('button', { name: 'Set alarm', exact: true }).click()
+    setOnToday = await seen(page, acceptedLine, 15000)
+    if (!setOnToday) await page.waitForTimeout(3000)
+  }
+  check('band: Set alarm on Today shows the accepted sentence', setOnToday, setOnToday ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 240))
+  await checkFits(page, 'band: alarm on Today')
+  await shot(page, 'today-alarm')
+  await page.getByRole('button', { name: 'Turn off', exact: true }).click()
+  check('band: Turn off on Today clears the alarm', await seen(page, /The band cleared its alarm\./, 20000))
   await go(page, '/recover')
   // The day's figures load from the database, which may still be busy with the download's recalculation.
   const recovered = await seen(page, /^(?=[\s\S]*RECOVERY)(?=[\s\S]*STRAIN)(?=[\s\S]*SLEEP)/i, 15000)
@@ -744,6 +764,15 @@ async function band(browser) {
         (await bodyText(phone.page)).replace(/\s+/g, ' ').slice(0, 200),
       )
       await shot(phone.page, 'recover-iphone-home')
+      await go(phone.page, '/today')
+      const safariAlarm = await phone.page.getByRole('link', { name: 'Set the alarm in Safari' }).getAttribute('href', { timeout: 8000 }).catch(() => null)
+      check(
+        'band: Today in the Home Screen app opens the alarm in Safari',
+        Boolean(safariAlarm?.startsWith('x-safari-http') && safariAlarm.endsWith('#/recover/band?show=alarm')) && (await seen(phone.page, /Open as Web App switched off/)),
+        String(safariAlarm),
+      )
+      await checkFits(phone.page, 'band: Today in the Home Screen app')
+      await shot(phone.page, 'today-iphone-home')
     }
     await phone.context.close()
   }

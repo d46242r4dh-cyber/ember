@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { navigate } from '@/app/router'
 import {
   ALARM_CAVEAT,
   ALARM_NEEDS_CONNECTION,
   ALARM_OFFICIAL_APP_HINT,
   ALARM_STOP_HINT,
+  ALARM_STOP_HINT_SHORT,
   BUZZ_ALARM_GAP_MS,
   BUZZ_MIN_BATTERY,
   band,
@@ -48,6 +50,7 @@ export function AlarmCard({
   preview = null,
   scrollTo = false,
   elsewhere = null,
+  compact = false,
 }: {
   view: BandView
   preview?: Pick<BandAlarmSnapshot, 'supported' | 'reason'> | null
@@ -55,6 +58,8 @@ export function AlarmCard({
   scrollTo?: boolean
   /** Where the alarm is set when this browser cannot reach the band; the card then says only that. */
   elsewhere?: string | null
+  /** On the Today screen: the time, Every day and the buttons; the caveat and Test buzz stay on the band screen, a tap away. */
+  compact?: boolean
 }) {
   const snapshot = useBandValue((s) => s.alarm)
   const mode = useBandValue((s) => s.mode)
@@ -161,7 +166,7 @@ export function AlarmCard({
             ) : null}
           </div>
 
-          <p className="t-small t-muted">{ALARM_CAVEAT}</p>
+          {compact ? null : <p className="t-small t-muted">{ALARM_CAVEAT}</p>}
 
           <Field label="Wake time" hint={form.hint}>
             {({ id, describedBy }) => (
@@ -208,15 +213,22 @@ export function AlarmCard({
             <Line id={reasonId} line={underButtons} />
           </div>
 
-          <p className="t-small t-muted">{ALARM_STOP_HINT}</p>
+          {/* The band took only the 30-second buzz the last time (its answer said so): the line says that one. */}
+          <p className="t-small t-muted">{snapshot.last?.message.endsWith(ALARM_STOP_HINT_SHORT) ? ALARM_STOP_HINT_SHORT : ALARM_STOP_HINT}</p>
 
-          <div className="recover-alarm__buzz stack stack--tight">
-            <p className="t-small t-muted">Test buzz asks the band for one short buzz, so you know what it feels like.</p>
-            <Button block loading={running === 'buzz'} disabled={card.buzzDisabled !== null || busy} aria-describedby={buzzDescribedBy} onClick={() => tap('buzz', () => actions.testBuzz())}>
-              {ALARM_BUTTONS.buzz}
+          {compact ? (
+            <Button block variant="ghost" onClick={() => navigate('/recover/band?show=alarm')}>
+              Test buzz and more
             </Button>
-            <Line id={buzzId} line={underBuzz} />
-          </div>
+          ) : (
+            <div className="recover-alarm__buzz stack stack--tight">
+              <p className="t-small t-muted">Test buzz plays the alarm's buzz once, so you know what it feels like.</p>
+              <Button block loading={running === 'buzz'} disabled={card.buzzDisabled !== null || busy} aria-describedby={buzzDescribedBy} onClick={() => tap('buzz', () => actions.testBuzz())}>
+                {ALARM_BUTTONS.buzz}
+              </Button>
+              <Line id={buzzId} line={underBuzz} />
+            </div>
+          )}
         </div>
       </Section>
     </div>

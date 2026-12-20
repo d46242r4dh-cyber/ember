@@ -17,6 +17,8 @@ import {
   CommandRefusedError,
   GEN5_HELLO_SEQ,
   abortHistory,
+  ALARM_BUZZ_SECONDS,
+  ALARM_BUZZ_SECONDS_FALLBACK,
   ackHistory,
   armAlarm,
   buildCommand,
@@ -47,7 +49,7 @@ import { BandLog, bandLog } from './log'
 import type { EntryOptions } from './log'
 import { MAX_ALARM_LEAD_MS, MIN_ALARM_LEAD_MS, deviceZone, nextWakeInstant, wakeTimeText, wakeWords } from './alarmtime'
 import type { TimeZoneLike } from './alarmtime'
-import { ALARM_DETAIL_TIME_NOT_AHEAD, alarmClearConfirmed, alarmDetailWords, alarmReadMatches, alarmSetAccepted, buzzReplyKind, clockOffsetFor, parseFrame } from './parse'
+import { ALARM_DETAIL_DURATION, ALARM_DETAIL_TIME_NOT_AHEAD, alarmClearConfirmed, alarmDetailWords, alarmReadMatches, alarmSetAccepted, buzzReplyKind, clockOffsetFor, parseFrame } from './parse'
 import type { AlarmEventInfo, BandTime, DataRangeReply, HistoryEndMeta, ParseOptions, ParsedEvent, ParsedMetadata, ParsedResponse } from './parse'
 import { PROFILES } from './profiles'
 import * as bandStore from './store'
@@ -699,8 +701,12 @@ export const BUZZ_ALARM_GAP_MS = 10 * 60_000
 
 /** Said with every alarm the band accepted. Never stronger (PROTOCOL.md 3.11). */
 export const ALARM_CAVEAT = "Alarms on WHOOP 5.0 are experimental: Ember can't promise it will vibrate or wake you, so keep a phone alarm."
-/** What the band does if its alarm goes off, and how to stop it. */
-export const ALARM_STOP_HINT = 'If it goes off, it vibrates for up to about 30 seconds. Double-tap the band to stop it.'
+/** What the band does when its alarm goes off, and how to stop it (the 120-second record). */
+export const ALARM_STOP_HINT = 'When it goes off, it keeps buzzing until you double-tap the band, for 2 minutes at most.'
+/** The same for the 30-second record, set when the band refuses the 120-second one. */
+export const ALARM_STOP_HINT_SHORT = 'When it goes off, it buzzes for up to about 30 seconds. Double-tap the band to stop it sooner.'
+/** Said when the band refused the 120-second buzz and took the 30-second one. */
+export const ALARM_SHORT_NOTE = "The band didn't take the 2-minute buzz, so Ember set the 30-second one that WHOOP's own app uses."
 /** Why a WHOOP 4.0 gets no alarm. */
 export const ALARM_UNSUPPORTED_WHOOP4 = "Ember's band alarm works only with a WHOOP 5.0. A WHOOP 4.0 is not supported."
 /** Why a standard heart-rate strap gets no alarm. */
@@ -2600,7 +2606,15 @@ export class BandClient {
       at: this.deps.now(),
     })
     const replyMs = this.deps.timings.alarmReplyMs ?? DEFAULT_ALARM_REPLY_MS
-    const set = await this.alarmCommand('set', (seq) => armAlarm('whoop5', seq, wakeUnix), replyMs, `for ${isoOf(wakeUnix)} (${wakeUnix})`)
+    let set = await this.alarmCommand('set', (seq) => armAlarm('whoop5', seq, wakeUnix, ALARM_BUZZ_SECONDS), replyMs, `for ${isoOf(wakeUnix)} (${wakeUnix}), buzzing up to ${ALARM_BUZZ_SECONDS} s`)
+    // Only documentation says the band takes 120 s (PROTOCOL.md 3.11). If it says the buzz length is
+    // out of range, the 30-second record of WHOOP's own app is sent once instead, from the same tap.
+    let short = false
+    if (set.kind === 'answer' && !alarmSetAccepted(set.reply) && set.reply.alarm?.detail === ALARM_DETAIL_DURATION) {
+      this.note(`alarm: the band refused a ${ALARM_BUZZ_SECONDS} s buzz (detail ${ALARM_DETAIL_DURATION}); sending the ${ALARM_BUZZ_SECONDS_FALLBACK} s record instead`)
+      short = true
+      set = await this.alarmCommand('set', (seq) => armAlarm('whoop5', seq, wakeUnix, ALARM_BUZZ_SECONDS_FALLBACK), replyMs, `for ${isoOf(wakeUnix)} (${wakeUnix}), buzzing up to ${ALARM_BUZZ_SECONDS_FALLBACK} s`)
+    }
     if (set.kind === 'not-sent') return result('blocked', set.message)
     if (set.kind === 'no-answer') {
       // Never taken as accepted, but it may be armed: the test buzz keeps clear of it.
@@ -2625,12 +2639,13 @@ export class BandClient {
       return result('refused', `The band didn't take the alarm: ${alarmDetailWords(detail ?? undefined)}. Keep a phone alarm. Sharing the diagnostics log from this screen helps to find out why.`, detail)
     }
     this.armedUnix = wakeUnix
-    const accepted = `The band accepted an alarm for ${words}.`
+    const accepted = short ? `The band accepted an alarm for ${words}. ${ALARM_SHORT_NOTE}` : `The band accepted an alarm for ${words}.`
+    const stop = short ? ALARM_STOP_HINT_SHORT : ALARM_STOP_HINT
     const read = await this.alarmCommand('read', (seq) => readAlarm('whoop5', seq), replyMs, `slot 1, expecting ${isoOf(wakeUnix)} (${wakeUnix})`)
-    if (read.kind === 'answer' && alarmReadMatches(read.reply, wakeUnix)) return result('confirmed', `${accepted} ${ALARM_CAVEAT} ${ALARM_STOP_HINT}`)
+    if (read.kind === 'answer' && alarmReadMatches(read.reply, wakeUnix)) return result('confirmed', `${accepted} ${ALARM_CAVEAT} ${stop}`)
     const reported = read.kind === 'answer' ? read.reply.alarm?.wakeUnix : undefined
     this.note(`alarm: read back unclear: ${read.kind === 'answer' ? `the band reported ${reported === undefined ? 'no time' : `${reported}`} with result ${read.reply.result}` : read.kind === 'no-answer' ? 'no answer' : 'not sent'}; the alarm counts as accepted, not confirmed`)
-    return result('accepted', `${accepted} Ember couldn't read the alarm back. ${ALARM_CAVEAT} ${ALARM_STOP_HINT}`)
+    return result('accepted', `${accepted} Ember couldn't read the alarm back. ${ALARM_CAVEAT} ${stop}`)
   }
 
   /**

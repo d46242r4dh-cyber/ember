@@ -112,11 +112,14 @@ it. The band then needs about 15 seconds before the next download.
 
 ### The band's alarm (WHOOP 5.0)
 
-**This is experimental.** On a WHOOP 5.0, **Band alarm** on the band screen asks the band to
-store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone alarm. To get
-there, tap the alarm clock at the top of Recover, or **Band alarm** under last night's sleep;
-both open the band screen at the alarm. The Home Screen app can't reach the band, so there the
-card says to set the alarm from Ember in Safari.
+**This is experimental.** On a WHOOP 5.0, **Band alarm** asks the band to store an alarm.
+Ember can't promise it will vibrate or wake you, so keep a phone alarm. It is on **Today**, right
+under the dials: with the band connected you set it there; otherwise the card shows the alarm and
+**Set the alarm** opens the band screen, where you connect, at the alarm. The alarm clock at the
+top of Recover and **Band alarm** under last night's sleep open the same place. The Home Screen
+app can't reach the band, so there the card opens Ember in Safari at the alarm. If you add Ember
+to the Home Screen from Safari with **Open as Web App** switched off, its icon opens Ember in
+Safari, alarm and all.
 
 - Choose the **Wake time** and tap **Set alarm**. The card keeps what the band reported apart
   from what you asked for: "The band accepted an alarm for 6:30 AM tomorrow", and whether the
@@ -136,11 +139,13 @@ card says to set the alarm from Ember in Safari.
 - With the same time, **Change** reads **Set again**: one tap sends the same alarm to the band
   again, for example after the official WHOOP app may have cleared it. Ember never sends it again
   by itself for that.
-- If it goes off, it vibrates for up to about 30 seconds. **Double-tap the band to stop it.**
-  **Turn off** asks the band to clear the alarm, and the card says whether the band confirmed
-  it; it does not stop a vibration that is already running.
+- When it goes off, it keeps buzzing until you **double-tap the band**, for 2 minutes at most:
+  the longest the band takes. (WHOOP's own app sets 30 seconds. The 2 minutes rest on other
+  people's documentation; if the band refuses them, Ember sets the 30-second alarm instead and
+  says so.) **Turn off** asks the band to clear the alarm, and the card says whether the band
+  confirmed it; it does not stop a vibration that is already running.
 - The official WHOOP app may clear the alarm if it connects to the band.
-- **Test buzz** asks the band for one short buzz, so you know what it feels like. Ember holds it
+- **Test buzz** (on the band screen) plays the alarm's buzz once, so you know what it feels like. Ember holds it
   back below 20 % battery, within 10 minutes of the alarm time, and when it did not find the
   band's clock right on this connection (those 10 minutes are measured on your phone's clock).
 - The alarm can be set only while the band is connected in this tab and no download is running;

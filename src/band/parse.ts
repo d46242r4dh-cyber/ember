@@ -706,6 +706,8 @@ function alarmReplyFields(cmd: number, body: Uint8Array): AlarmReplyFields {
 
 /** SET_ALARM_TIME detail: the alarm is valid. */
 export const ALARM_DETAIL_VALID = 1
+/** SET_ALARM_TIME detail: the buzz length was out of range (30 to 120 s with overall repeat 7). */
+export const ALARM_DETAIL_DURATION = 4
 /** SET_ALARM_TIME detail: the time was not later than the band's own clock. */
 export const ALARM_DETAIL_TIME_NOT_AHEAD = 10
 /** SET_ALARM_TIME detail: the slot was out of range. */
@@ -726,7 +728,7 @@ export function alarmDetailWords(detail: number | undefined): string {
       return 'the band did not accept the buzz pattern'
     case 3:
       return 'the band did not accept the repeat count'
-    case 4:
+    case ALARM_DETAIL_DURATION:
       return 'the band did not accept the buzz length'
     case ALARM_DETAIL_TIME_NOT_AHEAD:
       return "the time was not later than the band's own clock"

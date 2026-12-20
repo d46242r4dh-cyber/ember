@@ -7,6 +7,7 @@ import { dayTotals, MEAL_SLOT_LABEL, useDailyHealth, useMeals, useWater, useWeig
 import { useSettings } from '@/lib/settings'
 import type { DailyHealth, MealEntry, Workout } from '@/lib/types'
 import { formatKcal, formatNumber, formatVolume, formatWeight, weightUnit, weightValue } from '@/lib/units'
+import { TodayAlarm } from '@/features/recover/TodayAlarm'
 import { useNow } from '@/features/train/hooks'
 import { BackupNudge } from './BackupNudge'
 import { CoachNote } from './CoachNote'
@@ -123,6 +124,8 @@ export function TodayScreen(_props: Record<string, never>) {
       }
     >
       <BodyCard health={health} />
+
+      <TodayAlarm />
 
       <Card>
         {targets ? (

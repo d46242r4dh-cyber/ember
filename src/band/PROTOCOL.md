@@ -244,7 +244,7 @@ every body that is not exactly the listed shape, by throwing `CommandRefusedErro
 | 26 | GET_BATTERY_LEVEL | both | `00` | read | `getBatteryLevel` |
 | 34 | GET_DATA_RANGE | both | `00` | read | `getDataRange` |
 | 35 | GET_HELLO_HARVARD | 4.0 | `00` | read | `hello` |
-| 66 | SET_ALARM_TIME | 5.0 | exactly the 21-byte record `04 01 [u32 unix seconds] 00 00 2F 98 00 00 00 00 00 00 00 00 07 1E 00` | persistent (alarm slot 1) | `armAlarm` (3.11) |
+| 66 | SET_ALARM_TIME | 5.0 | exactly the 21-byte record `04 01 [u32 unix seconds] 00 00 2F 98 00 00 00 00 00 00 00 00 07 [78 or 1E] 00` | persistent (alarm slot 1) | `armAlarm` (3.11) |
 | 67 | GET_ALARM_TIME | 5.0 | exactly `04 01` | read | `readAlarm` (3.11) |
 | 69 | DISABLE_ALARM | 5.0 | exactly `02 01` | persistent (clears slot 1) | `clearAlarm` (3.11) |
 | 76 | GET_ADVERTISING_NAME_HARVARD | 4.0 | `00` | read | `getAdvertisingName` (WHOOP 4.0 only) |
@@ -469,7 +469,10 @@ alarm is the one exception, made because the owner asked for it for their WHOOP 
 December 2026 ("will i be able to use the alarm setting on my whoop, can we add that"). That
 request covers exactly this: storing the alarm record below in slot 1, reading it back,
 clearing it, and one short test buzz when the person taps. It is not a yes for any other stored
-setting. A WHOOP 4.0 gets no alarm in this version: its alarm commands differ, opcode 19 is a
+setting. A second request, of 20 December 2026, after the owner felt the test buzz ("when the time
+sets like 10am I want it to buzz 5 times on the band and only have it turn off once I tap the band
+twice"), covers one change to that record: its duration byte, so the alarm keeps buzzing until a
+double tap, 120 s at most (below). It is not a yes for RUN_ALARM, STOP_HAPTICS or another slot. A WHOOP 4.0 gets no alarm in this version: its alarm commands differ, opcode 19 is a
 raw sensor stream there, and `setAlarm` says in a sentence that a WHOOP 4.0 is not supported.
 
 **How sure this is** (independent checks of December 2026; where they and the first research
@@ -484,6 +487,8 @@ disagreed, the checks are followed).
 | GET_ALARM_TIME `04 01` | B: OpenStrap, goose, NOOP's documentation, LeonardSEO, the official class fields. No WHOOP 5.0 reply is published, and the official app was not seen sending it to a WHOOP 5.0 |
 | The test buzz (19) | A that `01 2F 98 00 00 00 00 00 00 00 00 00` buzzes a real WHOOP 5.0 [NOOP, hardware-confirmed]; its first reply, PENDING with body `01 01`, is captured [A: NOOP]. The final reply with detail 5 is documentation only [B: NOOP's alarm document; NOOP's changelog implies detail 1]. That repeat 0 gives exactly one pulse rests on one measurement by one group |
 | Detail codes (1 valid, 2 / 3 / 4 pattern, repeat or duration out of range, 10 time not later than the band's clock, 11 bad slot, 12 last byte out of range) | B: NOOP's baseline for firmware 50.42.1.0 ("not device validated"), the OpenStrap and goose enums, the order of the official status names |
+| A duration of 120 s (`78`) with overall repeat 7 | B: NOOP's alarm document ("When repeats equal 7, duration must be 30–120 inclusive") and eugenehp/whoop-rs (`HapticPattern`: "When `repeats` is 7 this must be 30–120 inclusive"); OpenStrap calls the byte the "max alarm duration in seconds". No capture shows any duration but 30 ("repeats 7 with duration 30 is the only combination any captured alarm body evidences", whoop-rs). So the band is asked for 120 first; if it answers detail 4 (duration out of range), the 30 s record is sent once, from the same tap |
+| A double tap on the band ends a running alarm | C: the one logged wake (NOOP #864: event 57, then 60, ended by a double tap); event 100's cause 2 "double tap" [B: OpenStrap, goose, NOOP]. WHOOP's own help says a double tap stops its alarm, which otherwise stops after 30 s |
 
 **Commands.** Built only by `armAlarm`, `readAlarm`, `clearAlarm` and `testBuzz`, each an
 allowlist entry for `whoop5` alone that accepts one exact body (3.2) [Ember tests:
@@ -491,7 +496,7 @@ allowlist entry for `whoop5` alone that accepts one exact body (3.2) [Ember test
 
 | Opcode | Body | Effect |
 |---|---|---|
-| 66 SET_ALARM_TIME | exactly 21 bytes, below | stores the alarm in slot 1 |
+| 66 SET_ALARM_TIME | exactly 21 bytes, below, with one of two durations | stores the alarm in slot 1 |
 | 67 GET_ALARM_TIME | exactly `04 01` | read |
 | 69 DISABLE_ALARM | exactly `02 01` (slot 1) | clears slot 1; does not stop a vibration that is already running (a double tap on the band does) |
 | 19 RUN_HAPTIC_PATTERN_MAVERICK | exactly `01 2F 98 00 00 00 00 00 00 00 00 00` | one short buzz, nothing stored |
@@ -505,11 +510,12 @@ allowlist entry for `whoop5` alone that accepts one exact body (3.2) [Ember test
 | 8 | eight waveform effects | `2F 98 00 00 00 00 00 00` |
 | 16 | u16 effect-loop control | `00 00` (not validated by the band, so never anything else) |
 | 18 | overall repeat | `07` (with 7, the duration must be 30 to 120 s) |
-| 19 | duration in seconds | `1E` (30) |
+| 19 | duration in seconds: the longest the alarm buzzes unless a double tap stops it | `78` (120) first; `1E` (30, the official app's record) only after the band refused 120 with detail 4 |
 | 20 | type (the official name; NOOP calls it "crescendo") | `00` |
 
 Example: a wake at 06:30 on 2026-12-20 at UTC-7 is 13:30:00Z, unix 1797773400, `58 D8 27 6B`;
-with seq 0x20 the frame is `aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac`.
+with seq 0x20 the frame is `aa011c000001e381232042040158d8276b00002f980000000000000000077800d08d4c9f`
+(120 s), or `aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac` (30 s).
 The local time is turned into that instant by `nextWakeInstant` (`alarmtime.ts`): the next time
 the phone's clock reads the wake time, at least 2 minutes and at most 26 hours ahead; on the
 night the clocks go forward a skipped 02:30 lands at 03:30 new time, and on the night they go
@@ -540,7 +546,9 @@ Every alarm reply and every alarm event is logged with its raw bytes.
 
 - One write per request, never through the handshake's retry, never sent again and never
   queued for later. Each waits 10 s for its answer (15 s for the buzz); a timeout or a lost link
-  is "unknown", never "accepted".
+  is "unknown", never "accepted". The one exception: a SET refused with detail 4 (the 120 s
+  duration out of range) is followed at once by the 30 s record, once, and the sentence says the
+  band took the 30-second buzz. No other answer leads to a second SET.
 - One alarm operation at a time, and only when the connection is ready in full mode, this tab
   owns the band, no download is running or waiting, the band is out of every transfer (this
   page's band-busy time, the board other tabs write, the handshake's wait) and no history frame
@@ -572,7 +580,7 @@ product decision, and bounds it. The controller (`useBand.ts`) re-arms once per 
 the tab that has the band, only after the download of that connection has ended (or when none
 started within 5 s), through the same single-write path, with a read-back. On a connection that
 lasts past the alarm time (a phone left connected overnight), it re-arms once more for that
-time: 10 minutes after it (the band runs its alarm for up to about 30 s), after any download,
+time: 10 minutes after it (the band runs its alarm for up to 2 minutes), after any download,
 from a timer or when the page is in front again; never twice for the same alarm time on one
 connection, however the first try ended [C: Ember tests]. Within 12 hours after the instant it
 last armed it looks for the next day's, so the night the clocks go back (two 01:30s an hour
@@ -611,7 +619,7 @@ needs on the night the clocks go back.
 | 73 / 74 smart-alarm haptic pattern | A stored pattern setting; UNSUPPORTED on WHOOP 5.0 / MG [B: NOOP]; not needed |
 | 122 STOP_HAPTICS | Can race and swallow a buzz on gen5 [B: OpenStrap]; asynchronous [B: NOOP]; UNSUPPORTED on a WHOOP 4.0 [A4: openvitals] |
 | 120 SET_FF_VALUE | A persistent write to the band's memory on gen5 [B: OpenStrap] |
-| 66 in any other shape: another slot (0 included), revision, pattern, repeat, duration, type, sub-seconds, length, or the 20-byte spelling | Slot 0 is refused and could not be cancelled; the loop control is not validated by the band; a type other than 0 is not established. With Ember's padding the 20-byte spelling makes the same frame, but only one shape is listed |
+| 66 in any other shape: another slot (0 included), revision, pattern, repeat, a duration but 120 or 30, type, sub-seconds, length, or the 20-byte spelling | Slot 0 is refused and could not be cancelled; the loop control is not validated by the band; a type other than 0 is not established. With Ember's padding the 20-byte spelling makes the same frame, but only one shape is listed |
 | 69 `02 FF` (all slots) or `01` | `02 FF` rests on one static reading of the Android app, with no reply ever logged, and NOOP notes that an all-slots clear can clear some slots and still answer FAILURE. `01` leaves a WHOOP 5.0 armed [B: OpenStrap] |
 | 67 `01` | The bare form, which a WHOOP 5.0 refuses as an unsupported revision [B: OpenStrap] |
 | 66, 67, 69 on a WHOOP 4.0 | Not offered in this version |
@@ -1385,6 +1393,7 @@ from it (frames, identifiers, times, readings) is in this folder.
 | cs-balazs/gowhoop | none stated | WHOOP 4.0 GET_ALARM_TIME reply layout | none |
 | JakeP2400/whoof | MIT | alternative WHOOP 5.0 client (untested on hardware) | none |
 | tanarchytan/whoop-rs | PolyForm Noncommercial (its `Cargo.toml`) | analysis rules | none |
+| eugenehp/whoop-rs | Apache-2.0 | the alarm's haptic rules: repeat below 8, 30 to 120 s with repeat 7, and that only 30 s was ever captured | none |
 | beacio SDK (ioswebble-sdk) | MIT | iPhone behaviour: notification buffering, the overflow event, stale handles after a reconnect | none |
 | WebBluetoothCG/registries | W3C | GATT blocklist | none |
 

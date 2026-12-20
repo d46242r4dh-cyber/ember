@@ -41,6 +41,8 @@ export interface SimFaults {
   alarmSilent?: number
   /** Refuse the next SET_ALARM_TIME with this detail code (10: time not later than the clock; 11: bad slot), once. */
   alarmRefuse?: number
+  /** Refuse every alarm whose buzz lasts longer than 30 s with detail 4, as a band that only takes the official app's record would. */
+  alarmShortOnly?: boolean
   /** What the next GET_ALARM_TIME reports instead of the stored alarm: another time, or an empty slot. Once. */
   alarmReadBack?: 'other-time' | 'empty'
   /** Drop the link when the next alarm or buzz command arrives, before answering it. */
@@ -289,8 +291,12 @@ interface OpenBatch {
   kept: Uint8Array[]
 }
 
-/** The alarm record's fixed bytes after the wake time (PROTOCOL.md 3.11), as GET_ALARM_TIME reports them. */
-const ALARM_TAIL = [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x1e, 0x00]
+/** The alarm record's bytes after the wake time (PROTOCOL.md 3.11) for a buzz of up to `seconds`, as GET_ALARM_TIME reports them. */
+function alarmTail(seconds: number): number[] {
+  return [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, seconds, 0x00]
+}
+/** Offset of the duration byte in the alarm record. */
+const ALARM_DURATION_AT = 19
 /** The only buzz body the simulated band plays (the test buzz). */
 const BUZZ_BODY = [0x01, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
 /** Longest wait setTimeout takes. */
@@ -352,6 +358,8 @@ export class SimTransport implements Transport {
   private epoch = 0
   /** Alarm slot 1: the wake time by the band's clock (unix s), or null. Kept across connections, like a band does. */
   private alarmUnix: number | null = null
+  /** How long the stored alarm buzzes at most, seconds (byte 19 of its record). */
+  private alarmSeconds = 120
   private alarmTimer: ReturnType<typeof setTimeout> | undefined
   /** Events that happened while nothing listened; the next history batch carries them. */
   private keptEvents: Uint8Array[] = []
@@ -751,8 +759,14 @@ export class SimTransport implements Transport {
     }
     switch (cmd) {
       case Cmd.SET_ALARM_TIME: {
-        if (body.length < 21 || body[0] !== 0x04 || !ALARM_TAIL.every((value, i) => body[6 + i] === value)) {
+        const seconds = body[ALARM_DURATION_AT] ?? 0
+        if (body.length < 21 || body[0] !== 0x04 || !alarmTail(seconds).every((value, i) => body[6 + i] === value)) {
           this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x02])
+          return
+        }
+        // With overall repeat 7 a WHOOP 5.0 takes 30 to 120 s [B: NOOP]; this one may take only 30.
+        if (seconds < 30 || seconds > (this.faults.alarmShortOnly ? 30 : 120)) {
+          this.respond(cmd, seq, ResultCode.FAILURE, [0x04, 0x04])
           return
         }
         if (body[1] !== 0x01) {
@@ -771,6 +785,7 @@ export class SimTransport implements Transport {
           return
         }
         this.alarmUnix = wake
+        this.alarmSeconds = seconds
         this.armAlarmTimer()
         this.respond(cmd, seq, ResultCode.SUCCESS, [0x04, 0x01])
         this.event(EventId.STRAP_DRIVEN_ALARM_SET, [0x01, ...u32(wake)])
@@ -786,7 +801,7 @@ export class SimTransport implements Transport {
         let wake = this.alarmUnix ?? 0
         if (fault === 'other-time') wake += 3600
         if (fault === 'empty') wake = 0
-        this.respond(cmd, seq, ResultCode.SUCCESS, [0x04, wake === 0 ? 0x00 : 0x01, ...u32(wake), ...ALARM_TAIL])
+        this.respond(cmd, seq, ResultCode.SUCCESS, [0x04, wake === 0 ? 0x00 : 0x01, ...u32(wake), ...alarmTail(this.alarmSeconds)])
         return
       }
       case Cmd.DISABLE_ALARM: {

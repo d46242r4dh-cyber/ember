@@ -119,11 +119,26 @@ export const ALARM_SLOT = 1
 const ALARM_RECORD_HEAD: readonly number[] = [0x04, ALARM_SLOT]
 
 /**
- * Bytes 6 to 20 of the WHOOP 5.0 alarm record, after the wake time: sub-seconds 00 00, the
- * effects 2F 98 and six zeros, effect loop 00 00, overall repeat 07, duration 1E (30 s), last
- * byte 00. The official app's wake pattern; PROTOCOL.md 3.11 has the evidence.
+ * The longest the alarm buzzes, in seconds, unless a double tap on the band stops it first: the
+ * owner asked for an alarm that keeps buzzing until they double-tap the band. With overall repeat
+ * 7 the band takes 30 to 120 s; 120 rests on documentation only (PROTOCOL.md 3.11).
  */
-const ALARM_RECORD_TAIL: readonly number[] = [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x1e, 0x00]
+export const ALARM_BUZZ_SECONDS = 120
+/** The duration of the official app's captured record (30 s): set instead when the band refuses 120. */
+export const ALARM_BUZZ_SECONDS_FALLBACK = 30
+/** The two durations Ember ever sends. */
+const ALARM_DURATIONS: readonly number[] = [ALARM_BUZZ_SECONDS, ALARM_BUZZ_SECONDS_FALLBACK]
+/** Offset of the duration byte in the record. */
+const ALARM_DURATION_AT = 19
+
+/**
+ * Bytes 6 to 20 of the WHOOP 5.0 alarm record, after the wake time: sub-seconds 00 00, the
+ * effects 2F 98 and six zeros, effect loop 00 00, overall repeat 07, the duration (78, 120 s; or
+ * 1E, 30 s, as in the official app's record), last byte 00. PROTOCOL.md 3.11 has the evidence.
+ */
+function alarmRecordTail(seconds: number): number[] {
+  return [0x00, 0x00, 0x2f, 0x98, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, seconds, 0x00]
+}
 
 /** Length of the WHOOP 5.0 alarm record. The 20-byte spelling (without the last 00) is refused. */
 export const ALARM_RECORD_LENGTH = 21
@@ -141,8 +156,11 @@ function checkAlarmRecord(data: Uint8Array): string | null {
   for (let i = 0; i < ALARM_RECORD_HEAD.length; i++) {
     if (data[i] !== ALARM_RECORD_HEAD[i]) return 'body must start with 04 01 (revision 4, slot 1)'
   }
-  for (let i = 0; i < ALARM_RECORD_TAIL.length; i++) {
-    if (data[6 + i] !== ALARM_RECORD_TAIL[i]) return 'bytes 6 to 20 must be 00 00 2f 98 00 00 00 00 00 00 00 00 07 1e 00 (the wake pattern)'
+  const tail = alarmRecordTail(ALARM_BUZZ_SECONDS)
+  for (let i = 0; i < tail.length; i++) {
+    const at = 6 + i
+    const ok = at === ALARM_DURATION_AT ? ALARM_DURATIONS.includes(data[at] ?? -1) : data[at] === tail[i]
+    if (!ok) return 'bytes 6 to 20 must be 00 00 2f 98 00 00 00 00 00 00 00 00 07, then 78 (120 s) or 1e (30 s), then 00 (the wake pattern)'
   }
   return clockSecondsProblem(data, 2)
 }
@@ -284,7 +302,7 @@ export const SAFE_COMMANDS: readonly SafeCommand[] = [
     name: 'SET_ALARM_TIME',
     generations: ['whoop5'],
     effect: 'persistent',
-    body: '[04 01][wake time u32 LE, unix seconds UTC][00 00 2f 98 00 00 00 00 00 00 00 00 07 1e 00]: slot 1, the wake pattern, 21 bytes',
+    body: '[04 01][wake time u32 LE, unix seconds UTC][00 00 2f 98 00 00 00 00 00 00 00 00 07][78 or 1e][00]: slot 1, the wake pattern buzzing for up to 120 s (or 30 s), 21 bytes',
     check: checkAlarmRecord,
     reply: 'response',
   },
@@ -686,17 +704,20 @@ export function getAdvertisingName(generation: WhoopGeneration, seq: number): Bu
 /**
  * WHOOP 5.0 only: stores a one-shot alarm in slot 1 for `unixSeconds`, the absolute UTC unix
  * second of the local wake instant (2026-12-20 06:30 at UTC-7 is 13:30:00Z, 1797773400). The
- * record is the official app's wake pattern with sub-seconds 00 00 (PROTOCOL.md 3.11). The
- * band refuses a time not later than its own clock; the caller checks the time is ahead.
- * Throws CommandRefusedError for a WHOOP 4.0 and for a time that is not a whole, plausible second.
+ * record is the official app's wake pattern with sub-seconds 00 00 (PROTOCOL.md 3.11), buzzing
+ * for up to `seconds` (120, or 30 as in the official app's record) unless a double tap on the
+ * band stops it. The band refuses a time not later than its own clock; the caller checks the
+ * time is ahead. Throws CommandRefusedError for a WHOOP 4.0, for a time that is not a whole,
+ * plausible second, and for any other duration.
  */
-export function armAlarm(generation: WhoopGeneration, seq: number, unixSeconds: number): BuiltCommand {
+export function armAlarm(generation: WhoopGeneration, seq: number, unixSeconds: number, seconds: number = ALARM_BUZZ_SECONDS): BuiltCommand {
   if (!Number.isInteger(unixSeconds)) throw new CommandRefusedError(generation, Cmd.SET_ALARM_TIME, 'wake time must be a whole unix second')
   if (unixSeconds < MIN_PLAUSIBLE_UNIX || unixSeconds >= MAX_PLAUSIBLE_UNIX) {
     throw new CommandRefusedError(generation, Cmd.SET_ALARM_TIME, 'wake time is outside 2023-11-14..2100')
   }
+  if (!ALARM_DURATIONS.includes(seconds)) throw new CommandRefusedError(generation, Cmd.SET_ALARM_TIME, 'the buzz lasts 120 or 30 seconds, nothing else')
   const time = [unixSeconds & 0xff, (unixSeconds >>> 8) & 0xff, (unixSeconds >>> 16) & 0xff, (unixSeconds >>> 24) & 0xff]
-  return buildCommand(generation, Cmd.SET_ALARM_TIME, seq, [...ALARM_RECORD_HEAD, ...time, ...ALARM_RECORD_TAIL])
+  return buildCommand(generation, Cmd.SET_ALARM_TIME, seq, [...ALARM_RECORD_HEAD, ...time, ...alarmRecordTail(seconds)])
 }
 
 /** WHOOP 5.0 only: asks what alarm slot 1 holds (GET_ALARM_TIME, body 04 01). Reads only. */

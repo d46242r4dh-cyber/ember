@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import type { BandGeneration } from '@/lib/types'
 import { nextWakeInstant } from './alarmtime'
 import { bytesToHex } from './bytes'
-import { ALARM_CAVEAT, ALARM_STOP_HINT, ALARM_UNSUPPORTED_WHOOP4, BandClient, HANDED_OVER } from './client'
+import { ALARM_CAVEAT, ALARM_SHORT_NOTE, ALARM_STOP_HINT, ALARM_STOP_HINT_SHORT, ALARM_UNSUPPORTED_WHOOP4, BandClient, HANDED_OVER } from './client'
 import type { AlarmEventNotice, BandBusyBoard, BandOwnerGuard, BandTimings } from './client'
 import { CommandRefusedError, armAlarm, clearAlarm, readAlarm, testBuzz } from './commands'
 import { Cmd } from './constants'
@@ -186,7 +186,7 @@ describe('setting the band alarm', () => {
     // Every reply logged with its bytes, and the band's event 56.
     await until(() => r.events.some((e) => e.kind === 'alarm-set'))
     const notes = r.notes()
-    expect(notes).toMatch(/alarm: SET_ALARM_TIME seq \d+ for .* \(\d+\), firmware 50\.42\.1\.0, sent .*: answered success \(result 1, body 0401/)
+    expect(notes).toMatch(/alarm: SET_ALARM_TIME seq \d+ for .* \(\d+\), buzzing up to 120 s, firmware 50\.42\.1\.0, sent .*: answered success \(result 1, body 0401/)
     expect(notes).toMatch(/alarm: GET_ALARM_TIME seq \d+ slot 1, expecting .*: answered success .*raw aa01/)
     expect(notes).toContain('alarm event: the band stored an alarm (56)')
     expect(r.client.lastAlarmUnix).toBe(wake)
@@ -242,6 +242,43 @@ describe('setting the band alarm', () => {
     const refused = await slot.client.setAlarm('06:30')
     expect(refused).toMatchObject({ outcome: 'refused', detail: 11 })
     expect(refused.message).toContain("The band didn't take the alarm: the band did not accept the alarm slot.")
+  })
+
+  it('sends the 120-second buzz first, and the 30-second record once when the band refuses the length', async () => {
+    const r = rig()
+    await r.client.connect(r.band)
+    const wake = wakeOf('06:30')
+    await r.client.setAlarm('06:30')
+    const first = r.sim.writes.find((w) => w.cmd === Cmd.SET_ALARM_TIME)
+    expect(bytesToHex(first?.bytes ?? new Uint8Array())).toBe(bytesToHex(armAlarm('whoop5', first?.seq ?? 0, wake, 120).bytes))
+
+    const short = rig({ faults: { alarmShortOnly: true } })
+    await short.client.connect(short.band)
+    const before = short.band.written.length
+    const result = await short.client.setAlarm('06:30')
+    expect(result).toMatchObject({ outcome: 'confirmed', wakeUnix: wake, detail: null })
+    expect(result.message).toBe(`The band accepted an alarm for ${shown(wake * 1000)} tomorrow. ${ALARM_SHORT_NOTE} ${ALARM_CAVEAT} ${ALARM_STOP_HINT_SHORT}`)
+    expect(short.band.written.slice(before)).toEqual([Cmd.SET_ALARM_TIME, Cmd.SET_ALARM_TIME, Cmd.GET_ALARM_TIME])
+    const sets = short.sim.writes.filter((w) => w.cmd === Cmd.SET_ALARM_TIME)
+    expect(sets.map((w) => bytesToHex(w.bytes))).toEqual([bytesToHex(armAlarm('whoop5', sets[0]?.seq ?? 0, wake, 120).bytes), bytesToHex(armAlarm('whoop5', sets[1]?.seq ?? 0, wake, 30).bytes)])
+    expect(short.sim.alarm).toBe(wake)
+    expect(short.notes()).toContain('alarm: the band refused a 120 s buzz (detail 4); sending the 30 s record instead')
+
+    // Refused again: two writes at most, and the band's reason in words.
+    const both = rig({ faults: { alarmShortOnly: true, alarmRefuse: 4 } })
+    await both.client.connect(both.band)
+    const start = both.band.written.length
+    const refused = await both.client.setAlarm('06:30')
+    expect(refused).toMatchObject({ outcome: 'refused', detail: 4 })
+    expect(refused.message).toContain("The band didn't take the alarm: the band did not accept the buzz length.")
+    expect(both.band.written.slice(start)).toEqual([Cmd.SET_ALARM_TIME, Cmd.SET_ALARM_TIME])
+
+    // Any other refusal is not followed by the 30-second record.
+    const clock = rig({ faults: { alarmRefuse: 11 } })
+    await clock.client.connect(clock.band)
+    const from = clock.band.written.length
+    await clock.client.setAlarm('06:30')
+    expect(clock.band.written.slice(from)).toEqual([Cmd.SET_ALARM_TIME])
   })
 
   it('treats no answer within the reply time as unknown, never accepted, and does not send it again', async () => {

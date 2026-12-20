@@ -361,14 +361,20 @@ describe('allowlist', () => {
 describe('the WHOOP 5.0 alarm commands (PROTOCOL.md 3.11)', () => {
   // 2026-12-20 06:30 at UTC-7 is 13:30:00Z: 1797773400, little-endian 58 d8 27 6b.
   const WAKE = 1797773400
-  const RECORD = '040158d8276b00002f980000000000000000071e00'
+  // The 120-second buzz (78): what Ember sends first. The 30-second one (1E) is the official app's record.
+  const RECORD = '040158d8276b00002f980000000000000000077800'
+  const RECORD_30 = '040158d8276b00002f980000000000000000071e00'
 
   it('builds the four allowed frames byte for byte (vectors computed independently, PROTOCOL.md 3.11)', () => {
     const arm = armAlarm('whoop5', 0x20, WAKE)
-    expect(bytesToHex(arm.bytes)).toBe('aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac')
+    expect(bytesToHex(arm.bytes)).toBe('aa011c000001e381232042040158d8276b00002f980000000000000000077800d08d4c9f')
+    expect(bytesToHex(armAlarm('whoop5', 0x20, WAKE, 120).bytes)).toBe(bytesToHex(arm.bytes))
     expect(arm).toMatchObject({ name: 'SET_ALARM_TIME', cmd: 66, seq: 0x20, effect: 'persistent', reply: 'response' })
     // 06:30 in New York on the same day is 11:30:00Z: 1797766200, 38 bc 27 6b.
-    expect(bytesToHex(armAlarm('whoop5', 0x20, 1797766200).bytes)).toBe('aa011c000001e381232042040138bc276b00002f980000000000000000071e009bc4042b')
+    expect(bytesToHex(armAlarm('whoop5', 0x20, 1797766200).bytes)).toBe('aa011c000001e381232042040138bc276b00002f980000000000000000077800ba08a318')
+    // The 30-second record, byte for byte the frame of PROTOCOL.md 3.11's example.
+    expect(bytesToHex(armAlarm('whoop5', 0x20, WAKE, 30).bytes)).toBe('aa011c000001e381232042040158d8276b00002f980000000000000000071e00f141ebac')
+    expect(bytesToHex(armAlarm('whoop5', 0x20, 1797766200, 30).bytes)).toBe('aa011c000001e381232042040138bc276b00002f980000000000000000071e009bc4042b')
     const read = readAlarm('whoop5', 0x21)
     expect(bytesToHex(read.bytes)).toBe('aa010c000001e74123214304010000009331e1bf')
     expect(read).toMatchObject({ name: 'GET_ALARM_TIME', cmd: 67, effect: 'read' })
@@ -420,6 +426,7 @@ describe('the WHOOP 5.0 alarm commands (PROTOCOL.md 3.11)', () => {
   it('refuses SET_ALARM_TIME in any shape but the 21-byte slot-1 record with a plausible time', () => {
     const good = hexToBytes(RECORD)
     expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, good)).not.toThrow()
+    expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, hexToBytes(RECORD_30))).not.toThrow()
     const variant = (at: number, value: number) => {
       const body = Uint8Array.from(good)
       body[at] = value
@@ -431,7 +438,7 @@ describe('the WHOOP 5.0 alarm commands (PROTOCOL.md 3.11)', () => {
     for (const revision of [0x01, 0x03, 0x05]) expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, variant(0, revision))).toThrow(/revision 4, slot 1/)
     // any change to a fixed byte after the time: sub-seconds, the pattern, the loop, repeat, duration, last byte
     for (let at = 6; at < 21; at++) {
-      for (const value of [0x00, 0x01, 0x2f, 0x98, 0xff]) {
+      for (const value of [0x00, 0x01, 0x2f, 0x98, 0xff, ...(at === 19 ? [0x1d, 0x1f, 0x3c, 0x77, 0x79] : [0x78, 0x1e])]) {
         if (value === good[at]) continue
         expect(() => buildCommand('whoop5', Cmd.SET_ALARM_TIME, 1, variant(at, value)), `byte ${at} = ${value}`).toThrow(/the wake pattern/)
       }
@@ -452,6 +459,8 @@ describe('the WHOOP 5.0 alarm commands (PROTOCOL.md 3.11)', () => {
       if (Number.isInteger(seconds) && seconds <= 0xffffffff) expect(() => armAlarm('whoop5', 1, seconds)).toThrow(CommandRefusedError)
     }
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, WAKE + 0.5, -WAKE]) expect(() => armAlarm('whoop5', 1, bad)).toThrow(CommandRefusedError)
+    // a buzz of any length but 120 or 30 seconds
+    for (const seconds of [0, 1, 29, 31, 60, 119, 121, 255, 0.5, Number.NaN]) expect(() => armAlarm('whoop5', 1, WAKE, seconds), String(seconds)).toThrow(/120 or 30 seconds/)
     expect(bytesToHex(armAlarm('whoop5', 1, 1_700_000_000).bytes)).toHaveLength(72)
   })
 
