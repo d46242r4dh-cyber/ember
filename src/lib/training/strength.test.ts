@@ -13,6 +13,10 @@ import {
   isAssisted,
   keytelKcalPerMin,
   lastPerformance,
+  estimateGolfKcal,
+  GOLF_IDS,
+  golfHolesOf,
+  MET_GOLF,
   MET_ICE_HOCKEY_GAME,
   MET_ICE_HOCKEY_PRACTICE,
   plateBreakdown,
@@ -475,6 +479,37 @@ describe('estimateHockeyKcal', () => {
         }
       }
     }
+  })
+})
+
+describe('estimateGolfKcal', () => {
+  it('uses the Compendium golf value, 4.5 MET', () => {
+    expect(MET_GOLF).toBe(4.5)
+    // 4.5 x 80 kg x 2 h, 4.5 x 80 x 4, 4.5 x 70 x 4.5.
+    expect(estimateGolfKcal({ durationMin: 120, bodyWeightKg: 80 })).toBe(720)
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80 })).toBe(1440)
+    expect(estimateGolfKcal({ durationMin: 270, bodyWeightKg: 70 })).toBe(1418)
+  })
+
+  it('averages with the Keytel figure, kept between half and 1.5 times 4.5 MET', () => {
+    // Keytel for an 80 kg man of 30 at 100 bpm: 7.1578 kcal/min x 240 = 1717.9; (1440 + 1717.9) / 2.
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, avgHr: 100, sex: 'male', ageYears: 30 })).toBe(1579)
+    // 150 bpm for 4 hours: blended 2477.1, held at 6.75 MET x 80 kg x 4 h = 2160.
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, avgHr: 150, sex: 'male', ageYears: 30 })).toBe(2160)
+    expect(estimateGolfKcal({ durationMin: 0, bodyWeightKg: 80 })).toBe(0)
+    for (let hr = 40; hr <= 230; hr += 10) {
+      const kcal = estimateGolfKcal({ durationMin: 120, bodyWeightKg: 80, avgHr: hr, sex: 'female', ageYears: 40 })
+      expect(Number.isInteger(kcal)).toBe(true)
+      expect(kcal).toBeGreaterThanOrEqual(360)
+      expect(kcal).toBeLessThanOrEqual(1080)
+    }
+  })
+
+  it('tells the two golf entries apart from everything else', () => {
+    expect(golfHolesOf(GOLF_IDS[9])).toBe(9)
+    expect(golfHolesOf(GOLF_IDS[18])).toBe(18)
+    expect(golfHolesOf('ember_ice_hockey_game')).toBeNull()
+    expect(golfHolesOf(undefined)).toBeNull()
   })
 })
 

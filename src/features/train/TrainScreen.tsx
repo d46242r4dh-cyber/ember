@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { HockeyStick, Play, Plus, RotateCcw, Search, Whistle } from 'lucide-react'
+import { GolfBall, HockeyStick, Play, Plus, RotateCcw, Search, Whistle } from 'lucide-react'
 import { navigate } from '@/app/router'
 import { formatClock, formatDay, formatMonthDay, formatTime, todayISO } from '@/lib/dates'
 import { useWorkouts } from '@/lib/queries'
@@ -13,10 +13,12 @@ import { Button, Card, EmptyState, ListRow, Rows, Screen, Section, Sheet, Skelet
 import { BarChart, type BarDatum } from '@/ui/charts'
 import { startEmptyWorkout, startRepeat } from './actions'
 import { ExercisePicker } from './ExercisePicker'
+import { GolfSheet } from './GolfSheet'
 import { HockeySheet } from './HockeySheet'
 import { exercisePath, useNow, workoutPath } from './hooks'
 import { findInProgress, repeatCandidates, workoutTotals } from './logic/draft'
 import { recordCounts } from './logic/history'
+import { golfRowSubtitle } from './logic/golf'
 import { hockeyRowSubtitle, type HockeySession } from './logic/hockey'
 import { plural, workoutContents } from './logic/labels'
 import { elapsedSec } from './logic/timer'
@@ -66,6 +68,7 @@ export function TrainScreen(_props: Record<string, never>) {
   const [startOpen, setStartOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [hockey, setHockey] = useState<HockeySession | null>(null)
+  const [golf, setGolf] = useState(false)
   const [shown, setShown] = useState(RECENT_STEP)
   const [busy, setBusy] = useState(false)
 
@@ -156,6 +159,18 @@ export function TrainScreen(_props: Record<string, never>) {
                 leading={<Whistle size={22} strokeWidth={2.1} aria-hidden="true" />}
                 chevron
                 onClick={() => setHockey('practice')}
+              />
+            </Rows>
+          </Section>
+
+          <Section title="Golf" variant="list">
+            <Rows>
+              <ListRow
+                title="Log a round"
+                subtitle={golfRowSubtitle(workouts, today)}
+                leading={<GolfBall size={22} strokeWidth={2.1} aria-hidden="true" />}
+                chevron
+                onClick={() => setGolf(true)}
               />
             </Rows>
           </Section>
@@ -277,6 +292,7 @@ export function TrainScreen(_props: Record<string, never>) {
       </Sheet>
 
       {hockey ? <HockeySheet session={hockey} catalog={catalog} onClose={() => setHockey(null)} /> : null}
+      {golf ? <GolfSheet catalog={catalog} onClose={() => setGolf(false)} /> : null}
 
       {libraryOpen ? (
         <ExercisePicker

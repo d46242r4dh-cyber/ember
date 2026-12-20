@@ -1,6 +1,6 @@
 /**
  * What the train screens do to stored data: start, repeat, finish and delete
- * workouts, log a hockey game or practice afterwards, redo an energy estimate
+ * workouts, log a hockey game or practice or a round of golf afterwards, redo an energy estimate
  * with the band's heart rate, and add an exercise to "the right" workout.
  * Reads go straight to the database (these run in event handlers, not in
  * render); writes go through the functions in lib/queries.
@@ -10,10 +10,11 @@ import { db } from '@/lib/db'
 import { deletePhoto, savePhoto, type PreparedImage } from '@/lib/images'
 import { deleteWorkout, latestWeightKg, saveWorkout } from '@/lib/queries'
 import { getKv, getProfile, setKv, useKv } from '@/lib/settings'
-import { estimateHockeyKcal, estimateWorkoutKcal, lastPerformance } from '@/lib/training/strength'
+import { estimateGolfKcal, estimateHockeyKcal, estimateWorkoutKcal, lastPerformance } from '@/lib/training/strength'
 import type { ExerciseDef, Sex, Workout } from '@/lib/types'
 import { bandHeartRate } from './logic/band'
 import { addExercise, defaultMode, exerciseFromDef, findInProgress, finishTime, finishWorkout, newWorkout, repeatWorkout, startingSets, updateExercise } from './logic/draft'
+import { buildGolfWorkout, GOLF_LENGTH, golfWorkoutHoles, type GolfEntry } from './logic/golf'
 import { buildHockeyWorkout, HOCKEY_LENGTH, hockeyWorkoutSession, type HockeyEntry } from './logic/hockey'
 import { flushWorkoutSaves } from './store'
 
@@ -131,9 +132,24 @@ export async function logHockey(entry: Omit<HockeyEntry, 'kcal' | 'heart'>, now:
 }
 
 /**
+ * Save a round of golf that is already over, and return it: as logHockey,
+ * with the golf estimate (estimateGolfKcal) for its energy.
+ */
+export async function logGolf(entry: Omit<GolfEntry, 'kcal' | 'heart'>, now: number = Date.now()): Promise<Workout> {
+  const lengthMin = Math.min(Math.max(Math.round(entry.lengthMin), GOLF_LENGTH.min), GOLF_LENGTH.max)
+  const endedAt = entry.startedAt + lengthMin * MINUTE_MS
+  const body = await energyBody(now)
+  const rows = await db.hrMinutes.where('t').between(entry.startedAt, endedAt, true, false).toArray()
+  const heart = bandHeartRate(rows, entry.startedAt, endedAt)
+  const kcal = estimateGolfKcal({ durationMin: lengthMin, avgHr: heart?.avgHr, ...body })
+  return saveWorkout(buildGolfWorkout({ ...entry, lengthMin, kcal, heart }, now))
+}
+
+/**
  * The energy estimate of a finished workout worked out again with the
  * band's average heart rate: estimateHockeyKcal for a workout of nothing but
- * ice hockey, estimateWorkoutKcal (as when it was finished) for anything else.
+ * ice hockey, estimateGolfKcal for one of nothing but golf, estimateWorkoutKcal
+ * (as when it was finished) for anything else.
  * The age is the person's when the workout ended. 0 when it is not finished.
  */
 export async function bandKcal(workout: Workout, avgHr: number): Promise<number> {
@@ -141,7 +157,9 @@ export async function bandKcal(workout: Workout, avgHr: number): Promise<number>
   const body = await energyBody(workout.endedAt)
   const durationMin = (workout.endedAt - workout.startedAt) / MINUTE_MS
   const session = hockeyWorkoutSession(workout)
-  return session ? estimateHockeyKcal({ session, durationMin, avgHr, ...body }) : estimateWorkoutKcal({ durationMin, avgHr, ...body })
+  if (session) return estimateHockeyKcal({ session, durationMin, avgHr, ...body })
+  if (golfWorkoutHoles(workout) !== null) return estimateGolfKcal({ durationMin, avgHr, ...body })
+  return estimateWorkoutKcal({ durationMin, avgHr, ...body })
 }
 
 /** Delete a workout and return it so the caller can offer Undo (restore with restoreWorkout). */

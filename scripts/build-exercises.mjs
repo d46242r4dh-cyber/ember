@@ -464,6 +464,33 @@ const EXTRA = [
       'Finish with a few slow laps and a stretch for your hips and legs.',
     ],
   },
+  // Golf, as the owner plays it: a round of 9 or 18 holes is logged as one timed set, and its
+  // energy uses the Compendium's golf value (src/lib/training/strength.ts).
+  // The built-in copy in src/features/train/logic/golf.ts must match these two entries.
+  {
+    id: 'ember_golf_9_holes',
+    name: 'Golf Round (9 Holes)',
+    force: 'pull', level: 'beginner', mechanic: 'compound', equipment: 'other', category: 'cardio',
+    primaryMuscles: ['quadriceps'], secondaryMuscles: ['glutes', 'calves', 'abdominals', 'lower back'],
+    aliases: ['golf', 'golf round', 'golfing', '9 holes', 'nine holes', 'front nine', 'back nine'],
+    instructions: [
+      'Warm up before the first tee with a few minutes of walking, arm circles, trunk turns and some easy half swings.',
+      'Walk between shots if you can, and keep a steady pace between holes.',
+      'Drink water as you go, and stretch your back, hips and shoulders after the round.',
+    ],
+  },
+  {
+    id: 'ember_golf_18_holes',
+    name: 'Golf Round (18 Holes)',
+    force: 'pull', level: 'beginner', mechanic: 'compound', equipment: 'other', category: 'cardio',
+    primaryMuscles: ['quadriceps'], secondaryMuscles: ['glutes', 'calves', 'abdominals', 'lower back'],
+    aliases: ['golf 18', '18 holes', 'eighteen holes', 'full round', 'full round of golf'],
+    instructions: [
+      'Warm up before the first tee with a few minutes of walking, arm circles, trunk turns and some easy half swings.',
+      'Walk between shots if you can, eat something at the turn, and keep drinking water.',
+      'Stretch your back, hips and shoulders after the round.',
+    ],
+  },
 ]
 
 const KEY_ORDER = ['id', 'name', 'equipment', 'primaryMuscles', 'secondaryMuscles', 'category', 'aliases', 'level', 'mechanic', 'force', 'instructions', 'images']

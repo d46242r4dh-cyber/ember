@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { clearAllData } from '@/lib/demo'
 import { toISODate } from '@/lib/dates'
 import type { ExerciseDef, HrMinute, Workout } from '@/lib/types'
-import { addExerciseToWorkout, bandKcal, buildFinished, logHockey } from './actions'
+import { addExerciseToWorkout, bandKcal, buildFinished, logGolf, logHockey } from './actions'
 import { addBandHeartRate } from './logic/band'
 import { findInProgress } from './logic/draft'
 
@@ -98,5 +98,27 @@ describe('a hockey game logged after it was played', () => {
     // A lifting session of the same hour keeps the lifting estimate: (3.5 x 80 + 899.2) / 2.
     expect(await bandKcal({ ...lastNight, endedAt: EVENING + 60 * MIN }, 150)).toBe(590)
     expect(await bandKcal(lastNight, 150)).toBe(0)
+  })
+})
+
+describe('a round of golf logged after it was played', () => {
+  // Yesterday 08:00-12:00; the profile is an 80 kg man born in 1990 (36 this year).
+  const TEE = new Date(2026, 11, 18, 8, 0).getTime()
+  const minute = (t: number, hr: number): HrMinute => ({ t, hr, hrMin: hr - 10, hrMax: hr + 15, n: 60, rrN: 0, rrSsd: 0, rrSsdN: 0, rrMean: 0, motion: -1, src: 'history' })
+
+  it('is saved finished, with the energy of golf (4.5 MET) and no heart rate while the band has not synced', async () => {
+    const saved = await logGolf({ holes: 18, startedAt: TEE, lengthMin: 240, note: 'Shot 92' }, MORNING)
+    expect(await db.workouts.get(saved.id)).toEqual(saved)
+    // 4.5 x 80 kg x 4 h.
+    expect(saved).toMatchObject({ title: 'Golf, 18 holes', date: '2026-12-18', startedAt: TEE, endedAt: TEE + 240 * MIN, note: 'Shot 92', kcal: 1440 })
+    expect(saved.avgHr).toBeUndefined()
+  })
+
+  it('takes the band\'s heart rate when the band already covers it, and is worked out again when rows arrive later', async () => {
+    await db.hrMinutes.bulkPut(Array.from({ length: 120 }, (_, i) => minute(TEE + i * MIN, 100)))
+    const nine = await logGolf({ holes: 9, startedAt: TEE, lengthMin: 120 }, MORNING)
+    // Keytel at 100 bpm for a man of 36 at 80 kg: (-55.0969 + 63.09 + 15.904 + 7.2612) / 4.184 x 120 = 893.6; with 4.5 x 80 x 2 = 720: 806.8.
+    expect(nine).toMatchObject({ title: 'Golf, 9 holes', avgHr: 100, maxHr: 115, kcal: 807 })
+    expect(await bandKcal(nine, 100)).toBe(807)
   })
 })

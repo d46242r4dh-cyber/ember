@@ -7,7 +7,7 @@
 import { HOUR_MS, MINUTE_MS, toISODate } from '@/lib/dates'
 import { newId } from '@/lib/id'
 import { canonicalEquipment } from '@/lib/training/muscles'
-import { hockeySessionOf, lastPerformance, workoutVolumeKg } from '@/lib/training/strength'
+import { golfHolesOf, hockeySessionOf, lastPerformance, workoutVolumeKg } from '@/lib/training/strength'
 import type { ExerciseDef, SetEntry, Workout, WorkoutExercise } from '@/lib/types'
 import { retitle, timeOfDayTitle } from './titles'
 import { cleanRpe, MAX_DISTANCE_M, MAX_DURATION_SEC, MAX_LOAD_KG, MAX_REPS } from './weights'
@@ -304,7 +304,8 @@ export function repeatWorkout(source: Workout, history: readonly Workout[], now:
  * the same workout), empty workouts left out. So are workouts with ice hockey
  * in them: a game or practice is logged afterwards from the Train tab's
  * Hockey section, and repeating one would start a gym session with an
- * unticked hour of hockey in it.
+ * unticked hour of hockey in it. Golf rounds are left out the same way (they
+ * are logged from the Golf section).
  */
 export function repeatCandidates(workouts: readonly Workout[] | undefined, limit = 6): Workout[] {
   const max = finite(limit) ? Math.max(0, Math.floor(limit)) : 6
@@ -314,7 +315,7 @@ export function repeatCandidates(workouts: readonly Workout[] | undefined, limit
   for (const workout of newestFirst) {
     if (out.length >= max) break
     if (workout.exercises.length === 0) continue
-    if (workout.exercises.some((e) => hockeySessionOf(e.exerciseId) !== null)) continue
+    if (workout.exercises.some((e) => hockeySessionOf(e.exerciseId) !== null || golfHolesOf(e.exerciseId) !== null)) continue
     const key = workout.exercises.map((e) => e.exerciseId).join('|')
     if (seen.has(key)) continue
     seen.add(key)

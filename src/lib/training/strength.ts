@@ -543,6 +543,39 @@ export function hockeySessionOf(exerciseId: string | undefined): HockeySession |
 const HOCKEY_FLOOR = 0.5
 const HOCKEY_CEILING = 1.25
 
+/**
+ * Golf, from the 2024 Adult Compendium of Physical Activities (as above):
+ * 15255 "Golf, general" = 4.5, used for a round however it was played. For
+ * comparison: 15285 walking and pulling clubs = 4.5, 15265 walking and
+ * carrying clubs = 4.3, 15290 using a power cart = 3.5.
+ */
+export const MET_GOLF = 4.5
+
+export type GolfHoles = 9 | 18
+
+/** Catalogue ids of Ember's two golf entries (scripts/build-exercises.mjs). */
+export const GOLF_IDS: Readonly<Record<GolfHoles, string>> = {
+  9: 'ember_golf_9_holes',
+  18: 'ember_golf_18_holes',
+}
+
+/** 9 or 18 for one of the golf entries, null for any other exercise. */
+export function golfHolesOf(exerciseId: string | undefined): GolfHoles | null {
+  if (exerciseId === GOLF_IDS[9]) return 9
+  if (exerciseId === GOLF_IDS[18]) return 18
+  return null
+}
+
+/**
+ * Bounds for a round, as multiples of MET_GOLF. The floor, half (2.25 MET),
+ * stays below the Compendium's cart round (3.5), so a round ridden in a cart
+ * that the heart rate shows as easy comes out lower than a walked one. The
+ * ceiling, half as much again (6.75 MET), leaves room for a hilly course
+ * walked with the bag on the back.
+ */
+const GOLF_FLOOR = 0.5
+const GOLF_CEILING = 1.5
+
 export interface WorkoutKcalInput {
   durationMin: number
   bodyWeightKg: number
@@ -616,6 +649,18 @@ export interface HockeyKcalInput extends Omit<WorkoutKcalInput, 'effort'> {
 export function estimateHockeyKcal(input: HockeyKcalInput): number {
   const met = input.session === 'game' ? MET_ICE_HOCKEY_GAME : MET_ICE_HOCKEY_PRACTICE
   return blendedKcal(input, met, HOCKEY_FLOOR * met, HOCKEY_CEILING * met)
+}
+
+/**
+ * Estimated energy burned in a round of golf, whole kcal (gross, like
+ * estimateWorkoutKcal, and worked out the same way): MET_GOLF x kg x hours,
+ * averaged with the Keytel heart-rate figure when the average heart rate, the
+ * sex and the age allow, and kept between GOLF_FLOOR and GOLF_CEILING times
+ * MET_GOLF. Example: an 80 kg man of 30 who averaged 100 bpm over a 4-hour
+ * round: (4.5 x 80 x 4 + 7.16 x 240) / 2 = 1579 kcal.
+ */
+export function estimateGolfKcal(input: Omit<WorkoutKcalInput, 'effort'>): number {
+  return blendedKcal(input, MET_GOLF, GOLF_FLOOR * MET_GOLF, GOLF_CEILING * MET_GOLF)
 }
 
 /** The shared sum: MET x kg x hours, averaged with Keytel when heart rate, sex and age allow, clamped to [floorMet, ceilingMet]. */
