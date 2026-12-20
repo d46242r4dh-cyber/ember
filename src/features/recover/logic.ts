@@ -298,6 +298,26 @@ export interface BandTexts {
   bandBusy: string
 }
 
+/**
+ * Where the band's alarm is set when this browser cannot reach the band: one sentence for the
+ * alarm card, so the person who looks for the alarm here learns where it is. Null where this
+ * browser can reach a band.
+ */
+export function alarmBlockedReason(hint: SupportHint): string | null {
+  switch (hint) {
+    case 'ok':
+      return null
+    case 'ios-home-screen':
+      return "The alarm is set from Ember in Safari, because the Home Screen app can't reach the band. Open Ember in Safari, connect, and set it there."
+    case 'ios-needs-extension':
+      return 'The alarm is set over Bluetooth, which Safari gets from the free beacio extension. Set that up as shown above, connect, then set the alarm.'
+    case 'ios-other-browser':
+      return 'The alarm is set from Ember in Safari, the only iPhone browser that can reach the band. Open Ember in Safari, connect, and set it there.'
+    default:
+      return 'The alarm is set over Bluetooth, which this browser cannot use. Open Ember in a browser that can reach the band, connect, and set it there.'
+  }
+}
+
 /** The band screen's buttons. The band module's sentences name some of them ("tap Reconnect"), so these labels are fixed. */
 export const BAND_BUTTONS = {
   reconnect: 'Reconnect',

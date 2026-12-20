@@ -43,7 +43,19 @@ function Line({ id, line }: { id?: string; line: AlarmLine | string | null }) {
  * that); otherwise it goes with Set alarm. `preview` (development only) shows the card as it is
  * for another band.
  */
-export function AlarmCard({ view, preview = null }: { view: BandView; preview?: Pick<BandAlarmSnapshot, 'supported' | 'reason'> | null }) {
+export function AlarmCard({
+  view,
+  preview = null,
+  scrollTo = false,
+  elsewhere = null,
+}: {
+  view: BandView
+  preview?: Pick<BandAlarmSnapshot, 'supported' | 'reason'> | null
+  /** Brings the card into view once, as the screen opens (from the Recover screen's Band alarm row). */
+  scrollTo?: boolean
+  /** Where the alarm is set when this browser cannot reach the band; the card then says only that. */
+  elsewhere?: string | null
+}) {
   const snapshot = useBandValue((s) => s.alarm)
   const mode = useBandValue((s) => s.mode)
   const downloading = useBandValue((s) => s.sync.running || s.state === 'syncing' || s.work.download || s.autoSync.running)
@@ -91,11 +103,24 @@ export function AlarmCard({ view, preview = null }: { view: BandView; preview?: 
   const reasonId = useId()
   const buzzId = useId()
 
-  if (!card.usable) {
+  // Opened to set the alarm: the card is scrolled to once, after the screen has laid itself out.
+  const anchorRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!scrollTo) return
+    const timer = window.setTimeout(() => {
+      const calm = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      anchorRef.current?.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' })
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [scrollTo])
+
+  if (elsewhere !== null || !card.usable) {
     return (
-      <Section title="Band alarm">
-        <p className="t-muted">{card.reason}</p>
-      </Section>
+      <div ref={anchorRef} id="band-alarm" className="recover-alarm-anchor">
+        <Section title="Band alarm">
+          <p className="t-muted">{elsewhere ?? card.reason}</p>
+        </Section>
+      </div>
     )
   }
 
@@ -118,80 +143,82 @@ export function AlarmCard({ view, preview = null }: { view: BandView; preview?: 
   const status = card.status
 
   return (
-    <Section title="Band alarm" action={<Tag>Experimental</Tag>}>
-      <div className="stack">
-        <div ref={statusRef} className="recover-alarm__status stack stack--tight" aria-live="polite">
-          {status ? (
-            <Banner kind={status.tone === 'warn' ? 'warn' : 'info'} title={status.title ?? undefined}>
-              {[...status.lines, card.armedAhead ? ALARM_OFFICIAL_APP_HINT : null, setAgainHint(card, form) ? ALARM_SET_AGAIN_HINT : null].filter(Boolean).join(' ')}
-            </Banner>
-          ) : null}
-          {card.ran ? <p className="t-small">{card.ran}</p> : null}
-          {card.notice ? <Banner kind="warn">{card.notice}</Banner> : null}
-          {card.asked ? (
-            <Rows className="recover-device">
-              <Row label="You asked for" value={card.asked} />
-            </Rows>
-          ) : null}
-        </div>
+    <div ref={anchorRef} id="band-alarm" className="recover-alarm-anchor">
+      <Section title="Band alarm" action={<Tag>Experimental</Tag>}>
+        <div className="stack">
+          <div ref={statusRef} className="recover-alarm__status stack stack--tight" aria-live="polite">
+            {status ? (
+              <Banner kind={status.tone === 'warn' ? 'warn' : 'info'} title={status.title ?? undefined}>
+                {[...status.lines, card.armedAhead ? ALARM_OFFICIAL_APP_HINT : null, setAgainHint(card, form) ? ALARM_SET_AGAIN_HINT : null].filter(Boolean).join(' ')}
+              </Banner>
+            ) : null}
+            {card.ran ? <p className="t-small">{card.ran}</p> : null}
+            {card.notice ? <Banner kind="warn">{card.notice}</Banner> : null}
+            {card.asked ? (
+              <Rows className="recover-device">
+                <Row label="You asked for" value={card.asked} />
+              </Rows>
+            ) : null}
+          </div>
 
-        <p className="t-small t-muted">{ALARM_CAVEAT}</p>
+          <p className="t-small t-muted">{ALARM_CAVEAT}</p>
 
-        <Field label="Wake time" hint={form.hint}>
-          {({ id, describedBy }) => (
-            <div className="input">
-              <input id={id} className="input__control recover-alarm__time" type="time" step={60} required value={time} onChange={(e) => setTime(e.target.value)} aria-describedby={describedBy} />
-            </div>
-          )}
-        </Field>
+          <Field label="Wake time" hint={form.hint}>
+            {({ id, describedBy }) => (
+              <div className="input">
+                <input id={id} className="input__control recover-alarm__time" type="time" step={60} required value={time} onChange={(e) => setTime(e.target.value)} aria-describedby={describedBy} />
+              </div>
+            )}
+          </Field>
 
-        <div className="recover-switch">
-          <SettingRow title="Every day" description={ALARM_EVERY_DAY}>
-            <Toggle
-              label="Every day"
-              checked={everyDay}
-              disabled={card.disabled !== null || busy}
-              aria-describedby={card.disabled !== null ? reasonId : undefined}
-              onChange={setEveryDay}
-            />
-          </SettingRow>
-        </div>
+          <div className="recover-switch">
+            <SettingRow title="Every day" description={ALARM_EVERY_DAY}>
+              <Toggle
+                label="Every day"
+                checked={everyDay}
+                disabled={card.disabled !== null || busy}
+                aria-describedby={card.disabled !== null ? reasonId : undefined}
+                onChange={setEveryDay}
+              />
+            </SettingRow>
+          </div>
 
-        <div className="recover-actions">
-          <Button
-            block
-            loading={running === 'set'}
-            disabled={card.disabled !== null || busy || !form.valid}
-            aria-describedby={underButtons ? reasonId : undefined}
-            onClick={() => tap('set', () => actions.setAlarm(time, everyDay ? 'daily' : 'once'))}
-          >
-            {form.label}
-          </Button>
-          {card.turnOff ? (
+          <div className="recover-actions">
             <Button
               block
-              variant="ghost"
-              loading={running === 'clear'}
-              disabled={card.disabled !== null || busy}
+              loading={running === 'set'}
+              disabled={card.disabled !== null || busy || !form.valid}
               aria-describedby={underButtons ? reasonId : undefined}
-              onClick={() => tap('clear', () => actions.clearAlarm())}
+              onClick={() => tap('set', () => actions.setAlarm(time, everyDay ? 'daily' : 'once'))}
             >
-              {ALARM_BUTTONS.off}
+              {form.label}
             </Button>
-          ) : null}
-          <Line id={reasonId} line={underButtons} />
-        </div>
+            {card.turnOff ? (
+              <Button
+                block
+                variant="ghost"
+                loading={running === 'clear'}
+                disabled={card.disabled !== null || busy}
+                aria-describedby={underButtons ? reasonId : undefined}
+                onClick={() => tap('clear', () => actions.clearAlarm())}
+              >
+                {ALARM_BUTTONS.off}
+              </Button>
+            ) : null}
+            <Line id={reasonId} line={underButtons} />
+          </div>
 
-        <p className="t-small t-muted">{ALARM_STOP_HINT}</p>
+          <p className="t-small t-muted">{ALARM_STOP_HINT}</p>
 
-        <div className="recover-alarm__buzz stack stack--tight">
-          <p className="t-small t-muted">Test buzz asks the band for one short buzz, so you know what it feels like.</p>
-          <Button block loading={running === 'buzz'} disabled={card.buzzDisabled !== null || busy} aria-describedby={buzzDescribedBy} onClick={() => tap('buzz', () => actions.testBuzz())}>
-            {ALARM_BUTTONS.buzz}
-          </Button>
-          <Line id={buzzId} line={underBuzz} />
+          <div className="recover-alarm__buzz stack stack--tight">
+            <p className="t-small t-muted">Test buzz asks the band for one short buzz, so you know what it feels like.</p>
+            <Button block loading={running === 'buzz'} disabled={card.buzzDisabled !== null || busy} aria-describedby={buzzDescribedBy} onClick={() => tap('buzz', () => actions.testBuzz())}>
+              {ALARM_BUTTONS.buzz}
+            </Button>
+            <Line id={buzzId} line={underBuzz} />
+          </div>
         </div>
-      </div>
-    </Section>
+      </Section>
+    </div>
   )
 }

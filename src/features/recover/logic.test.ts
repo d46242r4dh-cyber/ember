@@ -39,6 +39,7 @@ import {
   type BandScreenFacts,
   type BandScreenPlan,
   type BandTexts,
+  alarmBlockedReason,
 } from './logic'
 
 const DAY: ISODate = '2026-06-10'
@@ -744,5 +745,21 @@ describe('mainSleep', () => {
     expect(mainSleep([nap, auto])?.id).toBe('a')
     expect(mainSleep([nap])).toBeUndefined()
     expect(mainSleep([])).toBeUndefined()
+  })
+})
+
+describe('alarmBlockedReason', () => {
+  it('says nothing where the browser can reach the band', () => {
+    expect(alarmBlockedReason('ok')).toBeNull()
+  })
+
+  it('sends the Home Screen app and other iPhone browsers to Safari', () => {
+    expect(alarmBlockedReason('ios-home-screen')).toMatch(/Safari.*Home Screen app can't reach the band/)
+    expect(alarmBlockedReason('ios-other-browser')).toMatch(/Safari/)
+    expect(alarmBlockedReason('ios-needs-extension')).toMatch(/beacio/)
+  })
+
+  it('has a sentence for every other browser', () => {
+    for (const hint of ['unsupported-browser', 'insecure-context'] as const) expect(alarmBlockedReason(hint)).toMatch(/Bluetooth/)
   })
 })

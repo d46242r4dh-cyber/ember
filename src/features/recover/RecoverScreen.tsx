@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Watch } from 'lucide-react'
+import { AlarmClock, Watch } from 'lucide-react'
 import { navigate, useRoute } from '@/app/router'
 import { band, preferredDevice, useBandValue } from '@/band'
 import { HOUR_MS, addDays, formatDay, startOfDayMs, todayISO } from '@/lib/dates'
@@ -13,6 +13,7 @@ import { hasBandData, useDailyHealth, useDailyHealthBetween, useDevices, useSlee
 import { useProfile } from '@/lib/settings'
 import type { ISODate } from '@/lib/types'
 import { Button, Card, DaySwitcher, Dial, EmptyState, IconButton, Screen, Skeleton, useToast } from '@/ui'
+import { AlarmRow } from './AlarmRow'
 import { BandStatus } from './BandStatus'
 import { dayBounds, mainSleep, nightOf, recoveryBreakdown } from './logic'
 import { ExplainSheet } from './parts'
@@ -137,9 +138,11 @@ function Day({ date, today, onInfo, onDate }: { date: ISODate; today: ISODate; o
       ) : (
         <>
           <SleepSection session={session} naps={naps} minutes={minutes} isToday={isToday} onInfo={onInfo} onPrevious={() => onDate(addDays(date, -1))} />
+          {isToday ? <AlarmRow /> : null}
           <HeartSection date={date} health={health} minutes={minutes} zones={zones} maxHr={maxHr} restingHr={restingHr} onInfo={onInfo} />
         </>
       )}
+      {nothing && isToday ? <AlarmRow /> : null}
       <TrendsSection history={history} date={date} onInfo={onInfo} />
       {health?.sleepMin !== undefined ? <RecoverySection health={health} breakdown={breakdown} onInfo={onInfo} /> : null}
       <p className="t-small t-faint recover-note">These numbers are estimates for training guidance, not medical measurements.</p>
@@ -168,9 +171,14 @@ export function RecoverScreen(_props: Record<string, never>) {
     <Screen
       title="Recover"
       actions={
-        <IconButton label="Band" onClick={() => navigate('/recover/band')}>
-          <Watch size={24} strokeWidth={2} aria-hidden="true" />
-        </IconButton>
+        <>
+          <IconButton label="Band alarm" onClick={() => navigate('/recover/band?show=alarm')}>
+            <AlarmClock size={24} strokeWidth={2} aria-hidden="true" />
+          </IconButton>
+          <IconButton label="Band" onClick={() => navigate('/recover/band')}>
+            <Watch size={24} strokeWidth={2} aria-hidden="true" />
+          </IconButton>
+        </>
       }
       subheader={hasData ? <DaySwitcher date={date} onChange={setDate} max={today} /> : undefined}
     >

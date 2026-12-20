@@ -32,7 +32,7 @@ export const EXPLANATIONS: Record<HealthMetric, MetricExplanation> = {
     caveat:
       'Sleep times are estimated from wrist movement and heart rate: in a sleep-lab comparison of this method the typical error was about 7 minutes for falling asleep, half an hour for waking and 45 minutes for total sleep, and lying still awake counts as sleep.',
     evidence:
-      'The method was checked against one sleep-lab night each of 31 adults wearing an Apple Watch, not against this band, and its stillness threshold has not been tuned for it. Naps and sleep found from heart rate alone are unvalidated guesses to confirm; sleep stages are not shown because no method reads them reliably from a wrist; the sleep need starts from a default of 7 h 51 min, not from you.',
+      'The method was checked against one sleep-lab night each of 31 adults wearing an Apple Watch, not against this band, and its stillness threshold has not been tuned for it. Naps and sleep found from heart rate alone are unvalidated guesses to confirm. Sleep stages (deep, REM, light) are an experimental estimate from heart rate, its beat-to-beat variability and movement, checked only on made-up nights: no wrist band reads stages the way a sleep lab does, so they are not used in any score. The sleep need starts from a default of 7 h 51 min, not from you.',
   },
   restingHr: {
     title: 'Resting heart rate',

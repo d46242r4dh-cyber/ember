@@ -587,6 +587,22 @@ async function band(browser) {
   check('band: Recover shows recovery, strain and sleep', recovered, recovered ? '' : (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 160))
   await checkFits(page, 'band: /recover')
   await shot(page, 'band-recover')
+  // The night's estimated stages: last night's, or the night before when today's is not in yet.
+  if (/No finished sleep yet/.test(await bodyText(page))) await page.getByRole('button', { name: 'See yesterday' }).click()
+  const staged = await seen(page, /SLEEP STAGES/i, 8000)
+  check('band: Recover shows the night\'s estimated stages', staged && /Estimated/.test(await bodyText(page)) && /Deep[\s\S]*REM[\s\S]*Light[\s\S]*Awake/.test(await bodyText(page)), staged ? '' : 'no Sleep stages block')
+  await shot(page, 'band-recover-stages')
+  // The alarm is found from Recover: its button in the top bar opens the band screen at the alarm card.
+  await page.getByRole('button', { name: 'Band alarm' }).first().click()
+  const alarmInView = await page
+    .waitForFunction(() => {
+      const h = [...document.querySelectorAll('h2')].find((el) => el.textContent.trim() === 'Band alarm')
+      if (!h) return false
+      const r = h.getBoundingClientRect()
+      return r.top >= 0 && r.bottom <= window.innerHeight
+    }, null, { timeout: 8000 })
+    .then(() => true, () => false)
+  check('band: the Band alarm button on Recover opens the band screen at the alarm', alarmInView && /show=alarm/.test(await page.evaluate(() => location.hash)))
   check('band: no errors in the console', problems.filter((p) => !/Failed to load resource|net::ERR/.test(p)).length === 0, problems.join(' || '))
   await context.close()
 

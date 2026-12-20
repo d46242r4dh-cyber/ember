@@ -390,6 +390,11 @@
   scroll-margin-bottom: calc(var(--safe-bottom) + var(--s4));
 }
 
+/* The alarm card, scrolled to when the Recover screen's Band alarm row opens the band screen. */
+.recover-alarm-anchor {
+  scroll-margin-top: calc(var(--safe-top) + 72px);
+}
+
 /* The alarm's report takes no space while there is nothing to report. */
 .recover-alarm__status:empty {
   display: none;
@@ -449,4 +454,12 @@
   .recover-check .row__value {
     text-align: left;
   }
+}
+
+/* The estimated sleep stages under the night's figures: a caption with its "Estimated" tag. */
+.recover-stages__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
 }

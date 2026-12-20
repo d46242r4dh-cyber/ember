@@ -50,6 +50,7 @@ import {
   type BandProblem,
   type BandScreenPlan,
   type BandTexts,
+  alarmBlockedReason,
 } from './logic'
 import { AlarmCard } from './AlarmCard'
 import { AutoDownloadCard } from './AutoDownload'
@@ -755,6 +756,13 @@ export function BandScreen(_props: Record<string, never>) {
   // to: the simulated one, or a real one in a browser that can reach it; never the sample band of the demo data.
   const kind = deviceKind(device)
   const ownBand = kind === 'simulator' || (kind === 'real' && (supported || connected))
+  // The alarm card is also shown before any band was connected here (it says to connect first) and
+  // where this browser cannot reach the band (it says where the alarm is set): the person looking
+  // for the alarm always finds it, with what to do. Never for the sample band of the demo data.
+  const alarmShown = ownBand || (kind === null && supported)
+  const alarmElsewhere = !supported && !connected && (kind === null || kind === 'real') ? alarmBlockedReason(hint) : null
+  // #/recover/band?show=alarm, from the Recover screen: the alarm card is brought into view.
+  const showAlarm = route.query.get('show') === 'alarm'
   // A heart-rate strap is never checked: a check on screen would be of a WHOOP band used earlier.
   const checked = ownBand && device?.generation !== 'hrs'
 
@@ -775,8 +783,8 @@ export function BandScreen(_props: Record<string, never>) {
       {connected ? <SyncCard mode={b.mode} state={state} sync={b.sync} /> : null}
       {connected && ownBand ? (
         <>
+          <AlarmCard view={view} preview={alarmPreview} scrollTo={showAlarm} />
           <AutoDownloadCard connected />
-          <AlarmCard view={view} preview={alarmPreview} />
           {checked ? <BandCheckCard connected /> : null}
         </>
       ) : null}
@@ -786,15 +794,16 @@ export function BandScreen(_props: Record<string, never>) {
           {plan.checklist ? <Checklist /> : null}
           <ConnectButtons plan={plan} />
           {/* Right under the buttons that connect, so the alarm's "Connect to the band" has them at hand. */}
+          {alarmElsewhere === null && alarmShown ? <AlarmCard view={view} preview={alarmPreview} scrollTo={showAlarm} /> : null}
           {ownBand ? (
             <>
-              <AlarmCard view={view} preview={alarmPreview} />
               <AutoDownloadCard connected={false} />
               {checked ? <BandCheckCard connected={false} /> : null}
             </>
           ) : null}
         </>
       ) : null}
+      {alarmElsewhere !== null ? <AlarmCard view={view} preview={alarmPreview} scrollTo={showAlarm} elsewhere={alarmElsewhere} /> : null}
 
       <Advanced supported={supported} state={state} device={device} mode={b.mode} syncing={b.sync.running} detailedLog={b.detailedLog} showShare={!logShown} />
 

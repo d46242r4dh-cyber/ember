@@ -15,7 +15,7 @@ you log it on, and it keeps working without a connection.
 | **Food** | Photograph a meal and get an estimate of what is on the plate, with calories and macros for each item. Correct anything by hand or in a sentence ("the rice was about half that") before saving. Also: describe a meal in words, scan a barcode, photograph a nutrition label, search 1,900 built-in foods and packaged products, reuse saved meals, track water. |
 | **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. |
 | **Progress** | Weigh-ins, a smoothed trend, pace against your goal, a projected date, and a calorie target that follows what your own data says you burn. Short coaching notes on Today. |
-| **Recover** | Sleep, recovery, strain and heart rate from a band you already own, read over Bluetooth. Experimental: see [The band](#the-band). |
+| **Recover** | Sleep with estimated stages (deep, REM, light), recovery, strain and heart rate from a band you already own, read over Bluetooth, and the band's own alarm on a WHOOP 5.0. Experimental: see [The band](#the-band). |
 | **Your data** | One backup file holds everything, photos included. Import it on another phone or browser. |
 
 ## Put it on an iPhone
@@ -113,7 +113,10 @@ it. The band then needs about 15 seconds before the next download.
 ### The band's alarm (WHOOP 5.0)
 
 **This is experimental.** On a WHOOP 5.0, **Band alarm** on the band screen asks the band to
-store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone alarm.
+store an alarm. Ember can't promise it will vibrate or wake you, so keep a phone alarm. To get
+there, tap the alarm clock at the top of Recover, or **Band alarm** under last night's sleep;
+both open the band screen at the alarm. The Home Screen app can't reach the band, so there the
+card says to set the alarm from Ember in Safari.
 
 - Choose the **Wake time** and tap **Set alarm**. The card keeps what the band reported apart
   from what you asked for: "The band accepted an alarm for 6:30 AM tomorrow", and whether the
@@ -235,6 +238,16 @@ first history records of each connection with their readings.
 - **Sleep, recovery and strain** are Ember's own calculations from heart rate, heart-rate
   variability and movement. They are in the spirit of what fitness bands show, they are not the
   same formulas, and the numbers will differ from any official app.
+- **Sleep stages** (deep, REM, light, awake) are an experimental estimate. Each minute asleep is
+  scored from signs sleep research associates with each stage, measured against the same night:
+  deep sleep has the steadiest, lowest heart rate and the highest beat-to-beat variability and
+  comes mostly early in the night; REM has a slightly higher, irregular heart rate and lower
+  variability, starts about an hour after you fall asleep and grows towards the morning. A
+  Viterbi pass then picks the likeliest sequence given how long stages usually last. Awake
+  minutes are the sleep detector's own. The method has only been checked on made-up nights, and
+  no wrist band reads stages the way a sleep lab does, so stages feed no score; look at the
+  pattern over several nights. The approach follows the stager described by the
+  [whoop-rs](https://github.com/tanarchytan/whoop-rs) project; its fitted weights are not used.
 
 Ember is not a medical device and gives no medical advice.
 

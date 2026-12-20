@@ -1,7 +1,9 @@
+import { useMemo } from 'react'
 import { Info } from 'lucide-react'
 import { formatDuration, formatTime } from '@/lib/dates'
 import { baselineLabel, explain, recoveryStatus, sleepCaveat, sleepStatus, strainStatus, type HealthMetric } from '@/lib/health/explain'
 import { SLEEP_NEED_BASELINE_MIN } from '@/lib/health/sleepscore'
+import { estimateStages, type SleepStage, type SleepStages } from '@/lib/health/stages'
 import { isPartialDay } from '@/lib/health/strain'
 import { timeInZones, type HeartZone } from '@/lib/health/zones'
 import type { DailyHealth, HrMinute, ISODate, SleepSession } from '@/lib/types'
@@ -148,7 +150,48 @@ export function SleepSection({ session, naps, minutes, isToday, onInfo, onPrevio
       </Section>
     )
   }
-  const timeline = nightTimeline(minutes, session)
+  return <NightDetail session={session} naps={naps} minutes={minutes} title={title} onInfo={onInfo} />
+}
+
+/** How each estimated stage is named and drawn: its row in the timeline (higher is lighter sleep) and its colour, deepest the strongest. */
+const STAGE_LOOK: Record<SleepStage, { label: string; level: number; color: string }> = {
+  awake: { label: 'Awake', level: 4, color: 'var(--ink-3)' },
+  rem: { label: 'REM', level: 3, color: 'var(--sleep-3)' },
+  light: { label: 'Light', level: 2, color: 'var(--sleep-2)' },
+  deep: { label: 'Deep', level: 1, color: 'var(--sleep-4)' },
+}
+/** The order of the parts in the stage bar and its legend: deepest first. */
+const STAGE_ORDER: readonly SleepStage[] = ['deep', 'rem', 'light', 'awake']
+
+const formatStageMinutes = (value: number) => formatDuration(value)
+
+/** The night's estimated stages: how long in each, and when. */
+function StageDetail({ stages, session }: { stages: SleepStages; session: SleepSession }) {
+  const spans: StageSpan[] = stages.spans.map((span) => ({ start: span.start, end: span.end, ...STAGE_LOOK[span.stage] }))
+  return (
+    <div className="stack stack--tight recover-stages">
+      <div className="recover-stages__head">
+        <span className="t-label">Sleep stages</span>
+        <Tag>Estimated</Tag>
+      </div>
+      <SegmentBar
+        segments={STAGE_ORDER.map((stage) => ({ id: stage, label: STAGE_LOOK[stage].label, value: stages.minutes[stage], color: STAGE_LOOK[stage].color }))}
+        formatValue={formatStageMinutes}
+        ariaLabel="Time in each sleep stage"
+        partLabel="Stage"
+      />
+      <StageTimeline spans={spans} domain={[session.start, session.end]} ariaLabel="Sleep stages through the night" spanLabel="Stage" />
+      <p className="t-small t-faint">
+        Experimental: estimated from your heart rate, its beat-to-beat variability and your movement. No wrist band reads stages the way a sleep lab does, so look at the
+        pattern over several nights rather than one night&rsquo;s minutes.
+      </p>
+    </div>
+  )
+}
+
+function NightDetail({ session, naps, minutes, title, onInfo }: { session: SleepSession; naps: readonly SleepSession[]; minutes: readonly HrMinute[]; title: string; onInfo: OpenInfo }) {
+  const timeline = useMemo(() => nightTimeline(minutes, session), [minutes, session])
+  const stages = useMemo(() => (timeline && !session.isNap && session.method !== 'hr-only' ? estimateStages(minutes, session, timeline.spans) : null), [minutes, session, timeline])
   const lowest = lowestSustainedHr(minutes, session.start, session.end)
   const hours = Math.floor(session.asleepMin / 60)
   const rest = Math.round(session.asleepMin) % 60
@@ -182,7 +225,9 @@ export function SleepSection({ session, naps, minutes, isToday, onInfo, onPrevio
           <Stat label="Efficiency" value={formatNumber(session.efficiency * 100)} unit="%" />
           <Stat label="Awakenings" value={formatNumber(session.awakenings)} />
         </Stats>
-        {timeline ? (
+        {stages ? (
+          <StageDetail stages={stages} session={session} />
+        ) : timeline ? (
           <StageTimeline spans={spans} domain={[session.start, session.end]} ariaLabel="Asleep and awake through the night" spanLabel="State" />
         ) : (
           <p className="t-small t-faint">
