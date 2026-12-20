@@ -186,6 +186,16 @@ async function setup(browser) {
   await go(page, '/train')
   check('train: the finished workout is listed', await seen(page, /Barbell Bench Press|1 exercise|480/i), (await bodyText(page)).slice(0, 200))
   await checkFits(page, 'train')
+
+  // Hockey: a game logged afterwards from the Train tab, with the sheet's defaults (an hour that
+  // just ended, so in the first hour after midnight it lands on yesterday)
+  await page.getByRole('button', { name: /Log a game/ }).click()
+  await page.getByRole('button', { name: 'Save game' }).click()
+  await page.waitForURL(/train\/workout\//, { timeout: 10000 })
+  check('hockey: a game is saved and opens', await seen(page, /Ice Hockey Game/), (await bodyText(page)).slice(0, 200))
+  await shot(page, 'hockey-game')
+  await go(page, '/train')
+  check('hockey: the game is listed with its length', await seen(page, /Hockey game\s*(Today|Yesterday) · 1 h/), (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 300))
   await go(page, '/progress')
   check('progress: opens with the goal', await seen(page, /79 kg/))
   await checkFits(page, 'progress')
