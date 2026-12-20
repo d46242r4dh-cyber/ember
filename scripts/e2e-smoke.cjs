@@ -599,8 +599,8 @@ async function band(browser) {
   await shot(page, 'band-recover')
   // The night's estimated stages: last night's, or the night before when today's is not in yet.
   if (/No finished sleep yet/.test(await bodyText(page))) await page.getByRole('button', { name: 'See yesterday' }).click()
-  const staged = await seen(page, /SLEEP STAGES/i, 8000)
-  check('band: Recover shows the night\'s estimated stages', staged && /Estimated/.test(await bodyText(page)) && /Deep[\s\S]*REM[\s\S]*Light[\s\S]*Awake/.test(await bodyText(page)), staged ? '' : 'no Sleep stages block')
+  const staged = await seen(page, /SLEEP STAGES\s*Estimated/i, 8000)
+  check('band: Recover shows the night\'s estimated stages', staged && /Estimated/.test(await bodyText(page)) && /Deep[\s\S]*REM[\s\S]*Light[\s\S]*Awake/.test(await bodyText(page)), staged ? '' : (await bodyText(page)).replace(/\s+/g, ' ').replace(/^[\s\S]*?(The night before|Last night)/, '$1').slice(0, 300))
   await shot(page, 'band-recover-stages')
   // The alarm is found from Recover: its button in the top bar opens the band screen at the alarm card.
   await page.getByRole('button', { name: 'Band alarm' }).first().click()
@@ -722,6 +722,29 @@ async function band(browser) {
     check(`band: ${name} is told what to do`, await seen(phone.page, pattern))
     await checkFits(phone.page, `band: ${name}`)
     await shot(phone.page, `band-iphone-${standalone ? 'home' : 'safari'}`)
+    if (standalone) {
+      // As on a real iPhone, where the Home Screen app keeps its own data: no band has synced here.
+      await phone.page.evaluate(
+        () =>
+          new Promise((resolve, reject) => {
+            const open = indexedDB.open('ember')
+            open.onsuccess = () => {
+              const tx = open.result.transaction(['dailyHealth', 'sleeps', 'hrMinutes', 'devices'], 'readwrite')
+              for (const name of ['dailyHealth', 'sleeps', 'hrMinutes', 'devices']) tx.objectStore(name).clear()
+              tx.oncomplete = () => resolve()
+              tx.onerror = () => reject(tx.error)
+            }
+            open.onerror = () => reject(open.error)
+          }),
+      )
+      await go(phone.page, '/recover')
+      check(
+        'band: Recover in the Home Screen app says the sleep and the alarm are in Safari',
+        (await seen(phone.page, /Your sleep and band alarm are in Safari/)) && (await phone.page.getByRole('link', { name: 'Open Ember in Safari' }).getAttribute('href'))?.startsWith('x-safari-http'),
+        (await bodyText(phone.page)).replace(/\s+/g, ' ').slice(0, 200),
+      )
+      await shot(phone.page, 'recover-iphone-home')
+    }
     await phone.context.close()
   }
 }

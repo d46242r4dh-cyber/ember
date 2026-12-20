@@ -228,12 +228,21 @@ function NightDetail({ session, naps, minutes, title, onInfo }: { session: Sleep
         {stages ? (
           <StageDetail stages={stages} session={session} />
         ) : timeline ? (
-          <StageTimeline spans={spans} domain={[session.start, session.end]} ariaLabel="Asleep and awake through the night" spanLabel="State" />
+          <>
+            <StageTimeline spans={spans} domain={[session.start, session.end]} ariaLabel="Asleep and awake through the night" spanLabel="State" />
+            {!session.isNap ? (
+              <p className="t-small t-faint">
+                {session.method === 'hr-only'
+                  ? 'No sleep stages for this night: it was found from heart rate alone, without movement.'
+                  : 'No sleep stages for this night: they need at least an hour and a half asleep, with the band reading your heart rate for most of it.'}
+              </p>
+            ) : null}
+          </>
         ) : (
           <p className="t-small t-faint">
             {session.method === 'hr-only'
-              ? 'This night was found from heart rate alone, so there is no movement to draw a timeline from.'
-              : 'The minute-by-minute record of this night is not on this device, so there is no timeline.'}
+              ? 'This night was found from heart rate alone, so there is no movement to draw a timeline or sleep stages from.'
+              : 'The minute-by-minute record of this night is not on this device, so there is no timeline and no sleep stages.'}
           </p>
         )}
         <Rows>

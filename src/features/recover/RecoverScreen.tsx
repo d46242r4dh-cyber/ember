@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { AlarmClock, Watch } from 'lucide-react'
+import { AlarmClock, Compass, Watch } from 'lucide-react'
 import { navigate, useRoute } from '@/app/router'
 import { band, preferredDevice, useBandValue } from '@/band'
 import { HOUR_MS, addDays, formatDay, startOfDayMs, todayISO } from '@/lib/dates'
@@ -46,8 +46,51 @@ function Loading() {
   )
 }
 
+/**
+ * The tab in the iPhone Home Screen app, or another iPhone browser, with nothing from a band: the
+ * band syncs only in Safari, which keeps its data apart, so the night and the alarm are there.
+ * Says so up front instead of offering a connect button that cannot work here.
+ */
+function InSafari({ homeScreen }: { homeScreen: boolean }) {
+  const address = `${window.location.origin}${window.location.pathname}#/recover`
+  return (
+    <Card>
+      <div className="dials" aria-hidden="true">
+        <Dial label="Recovery" value={null} />
+        <Dial label="Strain" value={null} />
+        <Dial label="Sleep" value={null} />
+      </div>
+      <EmptyState
+        title="Your sleep and band alarm are in Safari"
+        action={
+          <div className="recover-welcome__actions">
+            {/* The x-safari- form of an address makes iOS hand it to Safari. */}
+            <a className="btn btn--ember btn--block" href={`x-safari-${address}`}>
+              <Compass size={18} strokeWidth={2.2} aria-hidden="true" />
+              Open Ember in Safari
+            </a>
+            <Button variant="ghost" block onClick={() => navigate('/recover/band')}>
+              How to keep one Ember
+            </Button>
+          </div>
+        }
+      >
+        {homeScreen
+          ? "On an iPhone the Home Screen app can't use Bluetooth, and it keeps its own data, apart from Safari. Your band syncs in Ember in Safari, so your sleep, sleep stages and band alarm are there."
+          : "On an iPhone only Safari can reach the band, and each browser keeps its own data. Your band syncs in Ember in Safari, so your sleep, sleep stages and band alarm are there."}
+      </EmptyState>
+    </Card>
+  )
+}
+
 /** What the tab is for, before any band has been here. */
 function Welcome() {
+  const hint = useBandValue((s) => s.supportHint)
+  if (hint === 'ios-home-screen' || hint === 'ios-other-browser') return <InSafari homeScreen={hint === 'ios-home-screen'} />
+  return <ConnectWelcome />
+}
+
+function ConnectWelcome() {
   const state = useBandValue((s) => s.state)
   const sync = useBandValue((s) => s.sync)
   const toast = useToast()
@@ -73,28 +116,31 @@ function Welcome() {
   }
 
   return (
-    <Card>
-      <div className="dials" aria-hidden="true">
-        <Dial label="Recovery" value={null} />
-        <Dial label="Strain" value={null} />
-        <Dial label="Sleep" value={null} />
-      </div>
-      <EmptyState
-        title="Your band's numbers appear here"
-        action={
-          <div className="recover-welcome__actions">
-            <Button variant="ember" block icon={<Watch size={18} strokeWidth={2.2} aria-hidden="true" />} onClick={() => navigate('/recover/band')}>
-              Connect your band
-            </Button>
-            <Button variant="ghost" block loading={working} onClick={() => void trySimulator()}>
-              {working ? 'Loading sample data' : 'See it with a simulated band'}
-            </Button>
-          </div>
-        }
-      >
-        Sleep, resting heart rate, heart-rate variability, strain and recovery, worked out on this device from what your own band records.
-      </EmptyState>
-    </Card>
+    <>
+      <Card>
+        <div className="dials" aria-hidden="true">
+          <Dial label="Recovery" value={null} />
+          <Dial label="Strain" value={null} />
+          <Dial label="Sleep" value={null} />
+        </div>
+        <EmptyState
+          title="Your band's numbers appear here"
+          action={
+            <div className="recover-welcome__actions">
+              <Button variant="ember" block icon={<Watch size={18} strokeWidth={2.2} aria-hidden="true" />} onClick={() => navigate('/recover/band')}>
+                Connect your band
+              </Button>
+              <Button variant="ghost" block loading={working} onClick={() => void trySimulator()}>
+                {working ? 'Loading sample data' : 'See it with a simulated band'}
+              </Button>
+            </div>
+          }
+        >
+          Sleep, resting heart rate, heart-rate variability, strain and recovery, worked out on this device from what your own band records.
+        </EmptyState>
+      </Card>
+      <AlarmRow />
+    </>
   )
 }
 
@@ -106,7 +152,11 @@ function Day({ date, today, onInfo, onDate }: { date: ISODate; today: ISODate; o
   // The night starts the evening before, so the minute rows are read from noon of the previous day.
   const from = startOfDayMs(date) - 12 * HOUR_MS
   const to = dayBounds(date).to
-  const minutes = useLiveQuery(() => db.hrMinutes.where('t').between(from, to, true, false).toArray(), [from, to])
+  // A live query keeps its last answer while the next one loads, so after a change of day the rows
+  // would still be the other day's for a moment, and the night would read as having no record.
+  // The answer carries its range, and an answer for another range counts as still loading.
+  const read = useLiveQuery(async () => ({ from, to, rows: await db.hrMinutes.where('t').between(from, to, true, false).toArray() }), [from, to])
+  const minutes = read && read.from === from && read.to === to ? read.rows : undefined
 
   const breakdown = useMemo(() => (health === undefined || history === undefined ? undefined : recoveryBreakdown(health, history, date)), [health, history, date])
 
