@@ -1,17 +1,20 @@
 /**
  * What the train screens do to stored data: start, repeat, finish and delete
- * workouts, and add an exercise to "the right" workout. Reads go straight to
- * the database (these run in event handlers, not in render); writes go through
- * the functions in lib/queries.
+ * workouts, log a hockey game or practice afterwards, redo an energy estimate
+ * with the band's heart rate, and add an exercise to "the right" workout.
+ * Reads go straight to the database (these run in event handlers, not in
+ * render); writes go through the functions in lib/queries.
  */
 import { ageFromBirthYear, MINUTE_MS } from '@/lib/dates'
 import { db } from '@/lib/db'
 import { deletePhoto, savePhoto, type PreparedImage } from '@/lib/images'
 import { deleteWorkout, latestWeightKg, saveWorkout } from '@/lib/queries'
 import { getKv, getProfile, setKv, useKv } from '@/lib/settings'
-import { estimateWorkoutKcal, lastPerformance } from '@/lib/training/strength'
-import type { ExerciseDef, Workout } from '@/lib/types'
+import { estimateHockeyKcal, estimateWorkoutKcal, lastPerformance } from '@/lib/training/strength'
+import type { ExerciseDef, Sex, Workout } from '@/lib/types'
+import { bandHeartRate } from './logic/band'
 import { addExercise, defaultMode, exerciseFromDef, findInProgress, finishTime, finishWorkout, newWorkout, repeatWorkout, startingSets, updateExercise } from './logic/draft'
+import { buildHockeyWorkout, HOCKEY_LENGTH, hockeyWorkoutSession, type HockeyEntry } from './logic/hockey'
 import { flushWorkoutSaves } from './store'
 
 /** Start an empty workout now and return it. */
@@ -83,6 +86,19 @@ export async function addExerciseToWorkout(input: AddExerciseInput): Promise<Add
   return { workoutId: next.id, entryId, started, existing: Boolean(found) }
 }
 
+interface EnergyBody {
+  bodyWeightKg: number
+  sex?: Sex
+  ageYears?: number
+}
+
+/** What the energy estimates need about the person: the latest body weight, the sex, and the age at `at`. No profile gives 0 kg, so no estimate. */
+async function energyBody(at: number): Promise<EnergyBody> {
+  const profile = await getProfile()
+  const bodyWeightKg = profile ? await latestWeightKg(profile.startWeightKg) : 0
+  return { bodyWeightKg, sex: profile?.sex, ageYears: profile ? ageFromBirthYear(profile.birthYear, at) : undefined }
+}
+
 /**
  * The workout as it should be stored once finished at `now`: with its end
  * time (see finishTime) and the energy estimate for its length at the
@@ -91,17 +107,41 @@ export async function addExerciseToWorkout(input: AddExerciseInput): Promise<Add
  * average heart rate). Nothing is written; the caller saves the result.
  */
 export async function buildFinished(workout: Workout, now: number = Date.now()): Promise<Workout> {
-  const profile = await getProfile()
+  const body = await energyBody(now)
   const endedAt = finishTime(workout, now)
-  const bodyWeightKg = profile ? await latestWeightKg(profile.startWeightKg) : 0
-  const kcal = estimateWorkoutKcal({
-    durationMin: (endedAt - workout.startedAt) / MINUTE_MS,
-    bodyWeightKg,
-    avgHr: workout.avgHr,
-    sex: profile?.sex,
-    ageYears: profile ? ageFromBirthYear(profile.birthYear, now) : undefined,
-  })
+  const kcal = estimateWorkoutKcal({ durationMin: (endedAt - workout.startedAt) / MINUTE_MS, avgHr: workout.avgHr, ...body })
   return finishWorkout(workout, endedAt, kcal)
+}
+
+/**
+ * Save an ice hockey game or practice that is already over, and return it.
+ * Its energy comes from estimateHockeyKcal with the person's body as
+ * buildFinished reads it, and its heart rate from the band when the band's
+ * minute rows already cover at least half of it (bandHeartRate); rows that
+ * arrive later are added when the workout is opened (bandKcal).
+ */
+export async function logHockey(entry: Omit<HockeyEntry, 'kcal' | 'heart'>, now: number = Date.now()): Promise<Workout> {
+  const lengthMin = Math.min(Math.max(Math.round(entry.lengthMin), HOCKEY_LENGTH.min), HOCKEY_LENGTH.max)
+  const endedAt = entry.startedAt + lengthMin * MINUTE_MS
+  const body = await energyBody(now)
+  const rows = await db.hrMinutes.where('t').between(entry.startedAt, endedAt, true, false).toArray()
+  const heart = bandHeartRate(rows, entry.startedAt, endedAt)
+  const kcal = estimateHockeyKcal({ session: entry.session, durationMin: lengthMin, avgHr: heart?.avgHr, ...body })
+  return saveWorkout(buildHockeyWorkout({ ...entry, lengthMin, kcal, heart }, now))
+}
+
+/**
+ * The energy estimate of a finished workout worked out again with the
+ * band's average heart rate: estimateHockeyKcal for a workout of nothing but
+ * ice hockey, estimateWorkoutKcal (as when it was finished) for anything else.
+ * The age is the person's when the workout ended. 0 when it is not finished.
+ */
+export async function bandKcal(workout: Workout, avgHr: number): Promise<number> {
+  if (workout.endedAt === undefined) return 0
+  const body = await energyBody(workout.endedAt)
+  const durationMin = (workout.endedAt - workout.startedAt) / MINUTE_MS
+  const session = hockeyWorkoutSession(workout)
+  return session ? estimateHockeyKcal({ session, durationMin, avgHr, ...body }) : estimateWorkoutKcal({ durationMin, avgHr, ...body })
 }
 
 /** Delete a workout and return it so the caller can offer Undo (restore with restoreWorkout). */

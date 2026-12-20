@@ -12,26 +12,26 @@
     "note": "Linked by URL, not copied. The source README says the images came from an upstream project and must not be assumed to be public domain."
   },
   "counts": {
-    "total": 903,
+    "total": 905,
     "fromSource": 887,
-    "added": 16,
-    "withAliases": 190,
-    "aliases": 607,
+    "added": 18,
+    "withAliases": 192,
+    "aliases": 623,
     "withImages": 873,
-    "withInstructions": 901,
+    "withInstructions": 903,
     "byCategory": {
       "strength": 596,
       "stretching": 123,
       "plyometrics": 61,
       "powerlifting": 38,
       "olympic weightlifting": 35,
-      "cardio": 29,
+      "cardio": 31,
       "strongman": 21
     },
     "byEquipment": {
       "body only": 188,
       "barbell": 170,
-      "other": 134,
+      "other": 136,
       "dumbbell": 123,
       "cable": 81,
       "machine": 81,
@@ -44,7 +44,7 @@
     }
   },
   "bytes": {
-    "raw": 1089566,
-    "gzip": 176189
+    "raw": 1091015,
+    "gzip": 176572
   }
 }

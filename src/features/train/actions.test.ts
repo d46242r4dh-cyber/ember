@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '@/lib/db'
 import { clearAllData } from '@/lib/demo'
 import { toISODate } from '@/lib/dates'
-import type { ExerciseDef, Workout } from '@/lib/types'
-import { addExerciseToWorkout, buildFinished } from './actions'
+import type { ExerciseDef, HrMinute, Workout } from '@/lib/types'
+import { addExerciseToWorkout, bandKcal, buildFinished, logHockey } from './actions'
+import { addBandHeartRate } from './logic/band'
 import { findInProgress } from './logic/draft'
 
 // A workout started at 19:30, last changed at 20:40 and never finished; the next morning at 07:00.
@@ -65,5 +66,37 @@ describe('the next morning, last night\'s unfinished workout', () => {
     await db.workouts.put(recent)
     const added = await addExerciseToWorkout({ def: legPress, now: MORNING })
     expect(added).toMatchObject({ workoutId: 'w-now', started: false })
+  })
+})
+
+describe('a hockey game logged after it was played', () => {
+  // Last night 19:30-20:30; the profile is an 80 kg man born in 1990 (36 this year).
+  const minute = (t: number, hr: number): HrMinute => ({ t, hr, hrMin: hr - 10, hrMax: hr + 15, n: 60, rrN: 0, rrSsd: 0, rrSsdN: 0, rrMean: 0, motion: -1, src: 'history' })
+  const band = (minutes: number) => Array.from({ length: minutes }, (_, i) => minute(EVENING + i * MIN, 150))
+
+  it('is saved finished, with the energy of a game and no heart rate while the band has not synced', async () => {
+    const saved = await logHockey({ session: 'game', startedAt: EVENING, lengthMin: 60, note: 'Won 4-2' }, MORNING)
+    expect(await db.workouts.get(saved.id)).toEqual(saved)
+    expect(saved).toMatchObject({ title: 'Hockey game', date: '2026-12-18', startedAt: EVENING, endedAt: EVENING + 60 * MIN, note: 'Won 4-2', kcal: 800 })
+    expect(saved.avgHr).toBeUndefined()
+    expect(findInProgress(await db.workouts.toArray(), MORNING + MIN)?.id).not.toBe(saved.id)
+  })
+
+  it('takes the band\'s heart rate when the band already covers it', async () => {
+    await db.hrMinutes.bulkPut(band(45))
+    const saved = await logHockey({ session: 'practice', startedAt: EVENING, lengthMin: 60 }, MORNING)
+    // Keytel at 150 bpm for a man of 36 at 80 kg: (-55.0969 + 94.635 + 15.904 + 7.2612) / 4.184 x 60 = 899.2; with 8 x 80 = 640: 769.6.
+    expect(saved).toMatchObject({ title: 'Hockey practice', avgHr: 150, maxHr: 165, kcal: 770 })
+  })
+
+  it('gets its energy worked out again once the band\'s rows arrive', async () => {
+    const saved = await logHockey({ session: 'game', startedAt: EVENING, lengthMin: 60 }, MORNING)
+    const kcal = await bandKcal(saved, 150)
+    // (800 + 899.2) / 2.
+    expect(kcal).toBe(850)
+    expect(addBandHeartRate(saved, { avgHr: 150, maxHr: 165 }, kcal)).toMatchObject({ avgHr: 150, maxHr: 165, kcal: 850 })
+    // A lifting session of the same hour keeps the lifting estimate: (3.5 x 80 + 899.2) / 2.
+    expect(await bandKcal({ ...lastNight, endedAt: EVENING + 60 * MIN }, 150)).toBe(590)
+    expect(await bandKcal(lastNight, 150)).toBe(0)
   })
 })

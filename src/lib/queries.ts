@@ -3,7 +3,7 @@ import { db } from './db'
 import { addDays, todayISO } from './dates'
 import { newId } from './id'
 import { itemTotals, sumNutrients, ZERO_NUTRIENTS } from './nutrients'
-import type { BandDevice, DailyHealth, ISODate, MealEntry, MealSlot, Nutrients, SavedFood, SleepSession, WaterEntry, WeightEntry, Workout } from './types'
+import type { BandDevice, DailyHealth, HrMinute, ISODate, MealEntry, MealSlot, Nutrients, SavedFood, SleepSession, WaterEntry, WeightEntry, Workout } from './types'
 
 // ---------------------------------------------------------------- meals
 
@@ -197,6 +197,15 @@ export function useDailyHealthBetween(from: ISODate, to: ISODate): DailyHealth[]
 /** Sleeps (naps included) that ended on days in the span, oldest first. */
 export function useSleepsBetween(from: ISODate, to: ISODate): SleepSession[] | undefined {
   return useLiveQuery(() => db.sleeps.where('date').between(from, to, true, true).sortBy('start'), [from, to])
+}
+
+/**
+ * The band's minute rows that start from `from` up to `to` (epoch ms, the end
+ * not included), oldest first; an empty list when the span is missing or empty.
+ * Live, so rows from a later download appear without reopening the screen.
+ */
+export function useHrMinutesBetween(from: number | undefined, to: number | undefined): HrMinute[] | undefined {
+  return useLiveQuery(async () => (from === undefined || to === undefined || !(to > from) ? [] : db.hrMinutes.where('t').between(from, to, true, false).toArray()), [from, to])
 }
 
 /**

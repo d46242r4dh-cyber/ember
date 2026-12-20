@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Play, Plus, RotateCcw, Search } from 'lucide-react'
+import { HockeyStick, Play, Plus, RotateCcw, Search, Whistle } from 'lucide-react'
 import { navigate } from '@/app/router'
 import { formatClock, formatDay, formatMonthDay, formatTime, todayISO } from '@/lib/dates'
 import { useWorkouts } from '@/lib/queries'
@@ -13,10 +13,12 @@ import { Button, Card, EmptyState, ListRow, Rows, Screen, Section, Sheet, Skelet
 import { BarChart, type BarDatum } from '@/ui/charts'
 import { startEmptyWorkout, startRepeat } from './actions'
 import { ExercisePicker } from './ExercisePicker'
+import { HockeySheet } from './HockeySheet'
 import { exercisePath, useNow, workoutPath } from './hooks'
 import { findInProgress, repeatCandidates, workoutTotals } from './logic/draft'
 import { recordCounts } from './logic/history'
-import { plural } from './logic/labels'
+import { hockeyRowSubtitle, type HockeySession } from './logic/hockey'
+import { plural, workoutContents } from './logic/labels'
 import { elapsedSec } from './logic/timer'
 import { formatVolumeLoad, volumeValue } from './logic/weights'
 import './train.css'
@@ -31,7 +33,7 @@ function compact(value: number, use: 'tick' | 'detail'): string {
 }
 
 function recentSubtitle(workout: Workout, today: string): string {
-  return `${formatDay(workout.date, today)} · ${plural(workout.exercises.length, 'exercise')}`
+  return `${formatDay(workout.date, today)} · ${workoutContents(workout)}`
 }
 
 function repeatSubtitle(workout: Workout, today: string): string {
@@ -63,6 +65,7 @@ export function TrainScreen(_props: Record<string, never>) {
   const { exercises: catalog } = useExerciseCatalog()
   const [startOpen, setStartOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
+  const [hockey, setHockey] = useState<HockeySession | null>(null)
   const [shown, setShown] = useState(RECENT_STEP)
   const [busy, setBusy] = useState(false)
 
@@ -74,11 +77,13 @@ export function TrainScreen(_props: Record<string, never>) {
 
   const weeks = useMemo(() => (workouts ? weeklyTraining(workouts, WEEKS, today, catalog.length > 0 ? catalog : undefined) : []), [workouts, today, catalog])
   const thisWeek = weeks[weeks.length - 1]
+  const lifted = weeks.some((week) => week.volumeKg > 0)
   const bars: BarDatum[] = weeks.map((week, i) => ({
     key: week.weekStart,
     label: formatMonthDay(week.weekStart),
     detail: i === weeks.length - 1 ? 'This week' : `Week of ${formatMonthDay(week.weekStart)}`,
-    value: week.sessions > 0 ? volumeValue(week.volumeKg, units) : null,
+    // Weeks of hockey or cardio alone lift nothing; with no load in any week there is no axis worth drawing.
+    value: week.sessions > 0 && lifted ? volumeValue(week.volumeKg, units) : null,
     tone: i === weeks.length - 1 ? 'muted' : 'default',
   }))
 
@@ -135,6 +140,26 @@ export function TrainScreen(_props: Record<string, never>) {
             </Card>
           ) : null}
 
+          {/* Most of the owner's training is ice hockey, logged after the session: it comes first, workouts or not. */}
+          <Section title="Hockey" variant="list">
+            <Rows>
+              <ListRow
+                title="Log a game"
+                subtitle={hockeyRowSubtitle(workouts, 'game', today)}
+                leading={<HockeyStick size={22} strokeWidth={2.1} aria-hidden="true" />}
+                chevron
+                onClick={() => setHockey('game')}
+              />
+              <ListRow
+                title="Log a practice"
+                subtitle={hockeyRowSubtitle(workouts, 'practice', today)}
+                leading={<Whistle size={22} strokeWidth={2.1} aria-hidden="true" />}
+                chevron
+                onClick={() => setHockey('practice')}
+              />
+            </Rows>
+          </Section>
+
           {total > 0 || stillLive ? (
             <Section title="This week">
               <Stats>
@@ -152,7 +177,7 @@ export function TrainScreen(_props: Record<string, never>) {
                   valueLabel="Volume"
                   categoryLabel="Week"
                   ariaLabel={`Training volume per week in ${weightUnit(units)}, last ${WEEKS} weeks`}
-                  emptyText="No sets logged in the last 8 weeks"
+                  emptyText={weeks.some((week) => week.sessions > 0) ? 'No weights lifted in the last 8 weeks' : 'No sets logged in the last 8 weeks'}
                 />
               </div>
             </Section>
@@ -250,6 +275,8 @@ export function TrainScreen(_props: Record<string, never>) {
           </Rows>
         </div>
       </Sheet>
+
+      {hockey ? <HockeySheet session={hockey} catalog={catalog} onClose={() => setHockey(null)} /> : null}
 
       {libraryOpen ? (
         <ExercisePicker

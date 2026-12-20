@@ -1,5 +1,6 @@
 /** Default workout titles: named after what was trained, or after the time of day. */
 import { catalogMusclesFor, MUSCLE_TO_GROUP, type CatalogMuscle, type MuscleGroup } from '@/lib/training/muscles'
+import { hockeySessionOf, type HockeySession } from '@/lib/training/strength'
 import type { Workout, WorkoutExercise } from '@/lib/types'
 
 type Split = 'push' | 'pull' | 'legs' | 'core' | 'cardio'
@@ -32,6 +33,12 @@ const GROUP_DAY: Partial<Record<MuscleGroup, string>> = {
   arms: 'Arm day',
 }
 
+/** What a session of ice hockey is called, and the default title of any workout with one in it. */
+export const HOCKEY_TITLE: Readonly<Record<HockeySession, string>> = {
+  game: 'Hockey game',
+  practice: 'Hockey practice',
+}
+
 /** "Morning workout", "Afternoon workout", "Evening workout" or "Night workout" for a local time. */
 export function timeOfDayTitle(ms: number): string {
   const hour = Number.isFinite(ms) ? new Date(ms).getHours() : 12
@@ -51,13 +58,25 @@ function firstMuscle(exercise: Pick<WorkoutExercise, 'primaryMuscles'>): Catalog
 
 const isTimed = (exercise: Pick<WorkoutExercise, 'sets'>) => (exercise.sets ?? []).some((set) => set.durationSec !== undefined)
 
+/** "Hockey game" when a game is among the exercises, else "Hockey practice" when a practice is; null without hockey. */
+function hockeyTitle(exercises: readonly { exerciseId?: string }[]): string | null {
+  const sessions = exercises.map((e) => hockeySessionOf(e.exerciseId))
+  if (sessions.includes('game')) return HOCKEY_TITLE.game
+  return sessions.includes('practice') ? HOCKEY_TITLE.practice : null
+}
+
 /**
  * A title from the muscles the exercises train: "Push day", "Pull day",
  * "Leg day", "Upper body", "Full body", "Chest day" when one area fills the
  * session, "Core", "Cardio"; the time of day when there is nothing to go on.
  * Core and cardio work only name the session when there is nothing else in it.
+ * A workout with ice hockey in it is "Hockey game" or "Hockey practice", as
+ * the quick log on the Train tab names it: whatever else was done that day,
+ * the game is what the session was.
  */
-export function defaultTitle(exercises: readonly Pick<WorkoutExercise, 'primaryMuscles' | 'sets'>[], startedAt: number): string {
+export function defaultTitle(exercises: readonly (Pick<WorkoutExercise, 'primaryMuscles' | 'sets'> & { exerciseId?: string })[], startedAt: number): string {
+  const hockey = hockeyTitle(exercises ?? [])
+  if (hockey) return hockey
   const splits = new Set<Split>()
   const groups = new Set<MuscleGroup>()
   for (const exercise of exercises ?? []) {

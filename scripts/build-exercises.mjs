@@ -437,6 +437,33 @@ const EXTRA = [
       'Continue for the planned time or distance.',
     ],
   },
+  // Ice hockey, as the owner plays it: a game and a practice are logged as one timed set each,
+  // and their energy uses the Compendium's ice hockey values (src/lib/training/strength.ts).
+  // The built-in copy in src/features/train/logic/hockey.ts must match these two entries.
+  {
+    id: 'ember_ice_hockey_game',
+    name: 'Ice Hockey Game',
+    force: 'push', level: 'intermediate', mechanic: 'compound', equipment: 'other', category: 'cardio',
+    primaryMuscles: ['quadriceps'], secondaryMuscles: ['glutes', 'hamstrings', 'calves', 'abdominals'],
+    aliases: ['hockey', 'hockey game', 'ice hockey', 'hockey match', 'pickup hockey', 'drop-in hockey', 'beer league', 'rec league hockey'],
+    instructions: [
+      'Warm up off the ice with a few minutes of light jogging, leg swings and hip circles, then take some easy laps once you are on.',
+      'Play short shifts of about 45 to 60 seconds at full effort and recover on the bench between them.',
+      'Drink water between periods, and stretch your hips, groin and hamstrings after the game while they are warm.',
+    ],
+  },
+  {
+    id: 'ember_ice_hockey_practice',
+    name: 'Ice Hockey Practice',
+    force: 'push', level: 'intermediate', mechanic: 'compound', equipment: 'other', category: 'cardio',
+    primaryMuscles: ['quadriceps'], secondaryMuscles: ['glutes', 'hamstrings', 'calves', 'abdominals'],
+    aliases: ['hockey practice', 'skate', 'skating practice', 'scrimmage', 'hockey training', 'hockey drills', 'stick and puck', 'power skating'],
+    instructions: [
+      'Start with a few easy laps, then build speed through skating drills such as crossovers, stops and starts, and backward skating.',
+      'Work through passing, puck-handling and shooting drills with your knees bent and your head up.',
+      'Finish with a few slow laps and a stretch for your hips and legs.',
+    ],
+  },
 ]
 
 const KEY_ORDER = ['id', 'name', 'equipment', 'primaryMuscles', 'secondaryMuscles', 'category', 'aliases', 'level', 'mechanic', 'force', 'instructions', 'images']

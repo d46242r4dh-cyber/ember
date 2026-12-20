@@ -4,17 +4,18 @@ import { useCapture } from '@/app/capture'
 import { goBack, navigate, useRoute } from '@/app/router'
 import { useWork } from '@/app/work'
 import { formatClock, formatDay, formatDuration, formatTime, todayISO } from '@/lib/dates'
-import { useWorkouts } from '@/lib/queries'
+import { useHrMinutesBetween, useWorkouts } from '@/lib/queries'
 import { useProfile, useSettings } from '@/lib/settings'
 import { exercisesById, useExerciseCatalog } from '@/lib/training/exercises'
 import { isAssisted, lastPerformance, standardPlates, warmupSets, type LastPerformance, type NextSetSuggestion } from '@/lib/training/strength'
 import type { ExerciseDef, SetEntry, UnitSystem, Workout } from '@/lib/types'
 import { formatKcal, lbToKg } from '@/lib/units'
 import { Button, Card, EmptyState, IconButton, Screen, Skeleton, useConfirm, useToast } from '@/ui'
-import { buildFinished, dismissTips, removeWorkout, restoreWorkout, useTips } from './actions'
+import { bandKcal, buildFinished, dismissTips, removeWorkout, restoreWorkout, useTips } from './actions'
 import { ExercisePicker } from './ExercisePicker'
 import { focusEntryField, holdKeyboard } from './focus'
 import { exercisePath, useNow, workoutPath } from './hooks'
+import { addBandHeartRate, bandHeartRate, needsBandHeartRate } from './logic/band'
 import {
   addExercise,
   addSet,
@@ -50,6 +51,7 @@ import { defaultTitle } from './logic/titles'
 import { changedFields } from './logic/weights'
 import { unlockSound } from './sound'
 import { useWorkoutDraft } from './store'
+import { BandCard } from './workout/BandCard'
 import { ExerciseCard } from './workout/ExerciseCard'
 import { RestBar } from './workout/RestBar'
 import { DetailsSheet, ExerciseMenuSheet, FinishSheet, PlateSheet, SetMenuSheet, WorkoutMenuSheet } from './workout/sheets'
@@ -153,6 +155,30 @@ export function WorkoutScreen({ workoutId }: { workoutId: string }) {
     for (const id of exerciseKey.split('|')) if (id) map.set(id, lastPerformance(history, id, startedAt))
     return map
   }, [history, exerciseKey, startedAt])
+
+  // ---------------------------------------------------------------- the band
+
+  // The band's minutes for a finished workout. They usually arrive at the band's next download,
+  // hours after the session, so the query stays live while the workout is open.
+  const endedAt = workout?.endedAt
+  const bandRows = useHrMinutesBetween(endedAt !== undefined ? startedAt : undefined, endedAt)
+  const heart = useMemo(() => (bandRows && startedAt !== undefined && endedAt !== undefined ? bandHeartRate(bandRows, startedAt, endedAt) : null), [bandRows, startedAt, endedAt])
+
+  // Once the band covers a finished workout that has no heart rate yet, store it and redo the energy
+  // estimate with it, once per visit. addBandHeartRate leaves a workout in progress, or one that
+  // already has a heart rate, untouched, so this cannot repeat itself or meet the logger's edits.
+  const bandTried = useRef<string | null>(null)
+  const wantsBand = workout ? needsBandHeartRate(workout) : false
+  useEffect(() => {
+    const current = latest.current
+    if (!heart || !wantsBand || !current || bandTried.current === current.id) return
+    bandTried.current = current.id
+    bandKcal(current, heart.avgHr)
+      .then((kcal) => change((w) => (w.id === current.id ? addBandHeartRate(w, heart, kcal) : w)))
+      .catch(() => {
+        // The estimate could not be read (storage blocked): the heart rate still shows on the card; next visit tries again.
+      })
+  }, [heart, wantsBand, change])
 
   const updateRest = useCallback((next: RestTimer | null) => {
     setRest(next)
@@ -413,6 +439,8 @@ export function WorkoutScreen({ workoutId }: { workoutId: string }) {
           <span className="t-small t-muted" style={{ display: 'block', whiteSpace: 'pre-wrap' }}>{workout.note}</span>
         </Card>
       ) : null}
+
+      {workout.endedAt !== undefined && heart && bandRows ? <BandCard workout={workout} rows={bandRows} heart={heart} profile={profile} /> : null}
 
       {workout.exercises.length === 0 ? (
         <Card>

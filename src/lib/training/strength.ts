@@ -506,6 +506,43 @@ const MET_FLOOR = 2.0
 const MET_CEILING = 8.0
 const KJ_PER_KCAL = 4.184
 
+/**
+ * Ice hockey (the owner plays on ice, not on the street or the field), from
+ * the 2024 Adult Compendium of Physical Activities (Herrmann et al., J Sport
+ * Health Sci 13(1):6-12; pacompendium.com, Sports):
+ * 15362 "Hockey, ice, competitive" = 10.0, used for a game,
+ * 15360 "Hockey, ice, general" = 8.0, used for a practice.
+ */
+export const MET_ICE_HOCKEY_GAME = 10.0
+export const MET_ICE_HOCKEY_PRACTICE = 8.0
+
+export type HockeySession = 'game' | 'practice'
+
+/** Catalogue ids of Ember's two ice hockey entries (scripts/build-exercises.mjs). */
+export const ICE_HOCKEY_IDS: Readonly<Record<HockeySession, string>> = {
+  game: 'ember_ice_hockey_game',
+  practice: 'ember_ice_hockey_practice',
+}
+
+/** 'game' or 'practice' for one of the ice hockey entries, null for any other exercise. */
+export function hockeySessionOf(exerciseId: string | undefined): HockeySession | null {
+  if (exerciseId === ICE_HOCKEY_IDS.game) return 'game'
+  if (exerciseId === ICE_HOCKEY_IDS.practice) return 'practice'
+  return null
+}
+
+/**
+ * Bounds for a hockey session, as multiples of its own MET. The floor, half,
+ * is where the heart-rate blend bottoms out anyway (it is the mean of the MET
+ * figure and a positive heart-rate figure), so it only guards odd inputs. The
+ * ceiling, a quarter above, lets a fast game that the heart rate shows reach
+ * 12.5 MET and a hard practice 10 MET, the game's own value; beyond that a
+ * loose strap or a wrong age would be doing the talking, since a game is
+ * mostly shifts of under a minute with longer rests on the bench.
+ */
+const HOCKEY_FLOOR = 0.5
+const HOCKEY_CEILING = 1.25
+
 export interface WorkoutKcalInput {
   durationMin: number
   bodyWeightKg: number
@@ -553,18 +590,47 @@ export function keytelKcalPerMin(avgHr: number, bodyWeightKg: number, ageYears: 
  * when the duration or the body weight is missing or not positive.
  */
 export function estimateWorkoutKcal(input: WorkoutKcalInput): number {
+  const met = input.effort === 'vigorous' ? MET_RESISTANCE_VIGOROUS : MET_RESISTANCE_MODERATE
+  return blendedKcal(input, met, MET_FLOOR, MET_CEILING)
+}
+
+export interface HockeyKcalInput extends Omit<WorkoutKcalInput, 'effort'> {
+  session: HockeySession
+}
+
+/**
+ * Estimated energy burned in an ice hockey game or practice, whole kcal
+ * (gross, like estimateWorkoutKcal, and worked out the same way).
+ *
+ * Base: kcal = MET x kg x hours with 10.0 MET for a game and 8.0 for a
+ * practice (MET_ICE_HOCKEY_GAME, MET_ICE_HOCKEY_PRACTICE). With an average
+ * heart rate of 90-220 bpm, the sex and an age of 15-90, the result is the
+ * mean of that and the Keytel heart-rate figure. It is then kept between half
+ * the session's MET and a quarter above it (5-12.5 MET for a game, 4-10 MET
+ * for a practice; HOCKEY_FLOOR says why). Example: an 80 kg man of 30
+ * who averaged 140 bpm over a 60-minute game: (800 + 13.19 x 60) / 2 = 796 kcal.
+ *
+ * Inputs are clamped as in estimateWorkoutKcal; returns 0 without a positive
+ * duration and body weight.
+ */
+export function estimateHockeyKcal(input: HockeyKcalInput): number {
+  const met = input.session === 'game' ? MET_ICE_HOCKEY_GAME : MET_ICE_HOCKEY_PRACTICE
+  return blendedKcal(input, met, HOCKEY_FLOOR * met, HOCKEY_CEILING * met)
+}
+
+/** The shared sum: MET x kg x hours, averaged with Keytel when heart rate, sex and age allow, clamped to [floorMet, ceilingMet]. */
+function blendedKcal(input: Omit<WorkoutKcalInput, 'effort'>, met: number, floorMet: number, ceilingMet: number): number {
   const { durationMin, bodyWeightKg, avgHr, sex, ageYears } = input
   if (!finite(durationMin) || durationMin <= 0 || !finite(bodyWeightKg) || bodyWeightKg <= 0) return 0
   const minutes = Math.min(durationMin, 360)
   const kg = clamp(bodyWeightKg, 30, 300)
   const perMetKcal = kg * (minutes / 60)
-  const met = input.effort === 'vigorous' ? MET_RESISTANCE_VIGOROUS : MET_RESISTANCE_MODERATE
   let kcal = met * perMetKcal
   if (finite(avgHr) && avgHr >= 90 && avgHr <= 220 && (sex === 'male' || sex === 'female') && finite(ageYears) && ageYears >= 15 && ageYears <= 90) {
     const byHeartRate = keytelKcalPerMin(avgHr, kg, ageYears, sex) * minutes
     if (finite(byHeartRate) && byHeartRate > 0) kcal = (kcal + byHeartRate) / 2
   }
-  const result = Math.round(clamp(kcal, MET_FLOOR * perMetKcal, MET_CEILING * perMetKcal))
+  const result = Math.round(clamp(kcal, floorMet * perMetKcal, ceilingMet * perMetKcal))
   return finite(result) ? result : 0
 }
 

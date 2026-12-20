@@ -6,12 +6,15 @@ import {
   BAR_LB_KG,
   bestSet,
   estimate1RM,
+  estimateHockeyKcal,
   estimateWorkoutKcal,
   exerciseVolumeKg,
   findRecords,
   isAssisted,
   keytelKcalPerMin,
   lastPerformance,
+  MET_ICE_HOCKEY_GAME,
+  MET_ICE_HOCKEY_PRACTICE,
   plateBreakdown,
   PLATES_KG,
   PLATES_LB_KG,
@@ -418,6 +421,56 @@ describe('estimateWorkoutKcal', () => {
             expect(Number.isInteger(kcal)).toBe(true)
             expect(kcal).toBeGreaterThanOrEqual(Math.floor(2 * kg * (50 / 60)))
             expect(kcal).toBeLessThanOrEqual(Math.ceil(8 * kg * (50 / 60)))
+          }
+        }
+      }
+    }
+  })
+})
+
+describe('estimateHockeyKcal', () => {
+  it('uses the Compendium ice hockey values: 10.0 MET for a game, 8.0 for a practice', () => {
+    expect(MET_ICE_HOCKEY_GAME).toBe(10)
+    expect(MET_ICE_HOCKEY_PRACTICE).toBe(8)
+    // 10 x 80 kg x 1 h, 8 x 80 x 1, 10 x 75 x 1.5.
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80 })).toBe(800)
+    expect(estimateHockeyKcal({ session: 'practice', durationMin: 60, bodyWeightKg: 80 })).toBe(640)
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 90, bodyWeightKg: 75 })).toBe(1125)
+  })
+
+  it('averages with the Keytel figure exactly as the lifting estimate does', () => {
+    // Keytel for an 80 kg man of 30 at 140 bpm: 13.1893 kcal/min x 60 = 791.36.
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80, avgHr: 140, sex: 'male', ageYears: 30 })).toBe(796) // (800 + 791.36) / 2
+    expect(estimateHockeyKcal({ session: 'practice', durationMin: 60, bodyWeightKg: 80, avgHr: 140, sex: 'male', ageYears: 30 })).toBe(716) // (640 + 791.36) / 2
+    // A woman of 30, 65 kg, at 140 bpm for 45 minutes: (8 x 65 x 0.75 + 8.6559 x 45) / 2 = (390 + 389.52) / 2.
+    expect(estimateHockeyKcal({ session: 'practice', durationMin: 45, bodyWeightKg: 65, avgHr: 140, sex: 'female', ageYears: 30 })).toBe(390)
+    // Without sex, age or a believable heart rate: the MET figure alone.
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80, avgHr: 140 })).toBe(800)
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80, avgHr: 60, sex: 'male', ageYears: 30 })).toBe(800)
+  })
+
+  it('lets heart rate lift a session up to a quarter above its MET, past the lifting ceiling', () => {
+    // 165 bpm: Keytel 1017.5 kcal, blended 908.8, inside the bounds.
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80, avgHr: 165, sex: 'male', ageYears: 30 })).toBe(909)
+    // 190 bpm: blended 1021.9, held at 12.5 MET x 80 kg = 1000; the same heart rate in the gym stops at 8 MET (640).
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 60, bodyWeightKg: 80, avgHr: 190, sex: 'male', ageYears: 30 })).toBe(1000)
+    expect(estimateWorkoutKcal({ durationMin: 60, bodyWeightKg: 80, avgHr: 190, sex: 'male', ageYears: 30 })).toBe(640)
+    // A practice at 175 bpm: blended 874.0, held at 10 MET x 80 kg = 800, the game's own value.
+    expect(estimateHockeyKcal({ session: 'practice', durationMin: 60, bodyWeightKg: 80, avgHr: 175, sex: 'male', ageYears: 30 })).toBe(800)
+  })
+
+  it('stays within half to 1.25 times its MET and never returns NaN or a fraction', () => {
+    expect(estimateHockeyKcal({ session: 'game', durationMin: 0, bodyWeightKg: 80 })).toBe(0)
+    expect(estimateHockeyKcal({ session: 'practice', durationMin: 60, bodyWeightKg: Number.NaN })).toBe(0)
+    for (const session of ['game', 'practice'] as const) {
+      const met = session === 'game' ? 10 : 8
+      for (const sex of ['male', 'female'] as const) {
+        for (let hr = 40; hr <= 230; hr += 10) {
+          for (const kg of [35, 60, 90, 150]) {
+            const kcal = estimateHockeyKcal({ session, durationMin: 60, bodyWeightKg: kg, avgHr: hr, sex, ageYears: 30 })
+            expect(Number.isInteger(kcal)).toBe(true)
+            expect(kcal).toBeGreaterThanOrEqual(Math.floor(0.5 * met * kg))
+            expect(kcal).toBeLessThanOrEqual(Math.ceil(1.25 * met * kg))
           }
         }
       }

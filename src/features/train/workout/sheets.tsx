@@ -332,7 +332,7 @@ export function FinishSheet({ workout, records, units, onClose }: FinishSheetPro
 
         {workout.kcal ? (
           <p className="t-small t-muted">
-            About {formatKcal(workout.kcal)} kcal, estimated from the length of the session and your body weight. Finished {formatMonthDay(workout.date)}.
+            About {formatKcal(workout.kcal)} kcal, estimated from the length of the session{workout.avgHr ? ', your body weight and your heart rate' : ' and your body weight'}. Finished {formatMonthDay(workout.date)}.
           </p>
         ) : null}
       </div>
