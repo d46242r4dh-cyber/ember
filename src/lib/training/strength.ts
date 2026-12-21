@@ -3,7 +3,7 @@
  * 'YYYY-MM-DD', and the current time or day always comes in as a parameter.
  */
 import { addDays, isISODate, weekStart } from '@/lib/dates'
-import type { ExerciseDef, ISODate, SetEntry, Sex, UnitSystem, Workout, WorkoutExercise } from '@/lib/types'
+import type { ExerciseDef, GolfTransport, ISODate, SetEntry, Sex, UnitSystem, Workout, WorkoutExercise } from '@/lib/types'
 import { clamp, kgToLb, lbToKg, round, weightUnit, weightValue } from '@/lib/units'
 import { canonicalEquipment, MUSCLE_GROUPS, muscleGroupsOf, type MuscleGroup } from './muscles'
 
@@ -545,11 +545,29 @@ const HOCKEY_CEILING = 1.25
 
 /**
  * Golf, from the 2024 Adult Compendium of Physical Activities (as above):
- * 15255 "Golf, general" = 4.5, used for a round however it was played. For
- * comparison: 15285 walking and pulling clubs = 4.5, 15265 walking and
- * carrying clubs = 4.3, 15290 using a power cart = 3.5.
+ * 15255 "Golf, general" = 4.5, for a round when it is not known how it was
+ * played (one added from the exercise list, or logged before Ember asked).
  */
 export const MET_GOLF = 4.5
+
+/**
+ * By how the round was played, as the quick log asks, from the same
+ * Compendium: 15265 walking and carrying clubs = 4.3, 15285 walking and
+ * pulling clubs (a push or pull cart) = 4.5, 15290 using a power cart = 3.5.
+ */
+export const GOLF_TRANSPORT_MET: Readonly<Record<GolfTransport, number>> = { carried: 4.3, pushed: 4.5, cart: 3.5 }
+
+export type { GolfTransport }
+
+/** True for one of the three ways a round can be played. */
+export function isGolfTransport(value: unknown): value is GolfTransport {
+  return value === 'carried' || value === 'pushed' || value === 'cart'
+}
+
+/** The MET value for a round played that way; MET_GOLF when it is not known. */
+export function golfMet(transport: GolfTransport | null | undefined): number {
+  return isGolfTransport(transport) ? GOLF_TRANSPORT_MET[transport] : MET_GOLF
+}
 
 export type GolfHoles = 9 | 18
 
@@ -567,11 +585,11 @@ export function golfHolesOf(exerciseId: string | undefined): GolfHoles | null {
 }
 
 /**
- * Bounds for a round, as multiples of MET_GOLF. The floor, half (2.25 MET),
- * stays below the Compendium's cart round (3.5), so a round ridden in a cart
- * that the heart rate shows as easy comes out lower than a walked one. The
- * ceiling, half as much again (6.75 MET), leaves room for a hilly course
- * walked with the bag on the back.
+ * Bounds for a round, as multiples of its MET value (golfMet). The floor is
+ * half of it (2.25 MET for 4.5, 1.75 for a cart) and the ceiling half as much
+ * again (6.75 MET for 4.5, 6.45 for a bag carried), which leaves room for a
+ * hilly course walked with the bag on the back while keeping a loose strap
+ * from doing the talking.
  */
 const GOLF_FLOOR = 0.5
 const GOLF_CEILING = 1.5
@@ -651,16 +669,24 @@ export function estimateHockeyKcal(input: HockeyKcalInput): number {
   return blendedKcal(input, met, HOCKEY_FLOOR * met, HOCKEY_CEILING * met)
 }
 
+export interface GolfKcalInput extends Omit<WorkoutKcalInput, 'effort'> {
+  /** How the round was played; MET_GOLF when absent. */
+  transport?: GolfTransport | null
+}
+
 /**
  * Estimated energy burned in a round of golf, whole kcal (gross, like
- * estimateWorkoutKcal, and worked out the same way): MET_GOLF x kg x hours,
- * averaged with the Keytel heart-rate figure when the average heart rate, the
- * sex and the age allow, and kept between GOLF_FLOOR and GOLF_CEILING times
- * MET_GOLF. Example: an 80 kg man of 30 who averaged 100 bpm over a 4-hour
- * round: (4.5 x 80 x 4 + 7.16 x 240) / 2 = 1579 kcal.
+ * estimateWorkoutKcal, and worked out the same way): the MET value for how it
+ * was played (golfMet) x kg x hours, averaged with the Keytel heart-rate
+ * figure when the average heart rate, the sex and the age allow, and kept
+ * between GOLF_FLOOR and GOLF_CEILING times that value. Example: an 80 kg man
+ * of 30 who averaged 100 bpm over a 4-hour round pushing a cart:
+ * (4.5 x 80 x 4 + 7.16 x 240) / 2 = 1579 kcal; in a golf cart without the
+ * band, 3.5 x 80 x 4 = 1120 kcal.
  */
-export function estimateGolfKcal(input: Omit<WorkoutKcalInput, 'effort'>): number {
-  return blendedKcal(input, MET_GOLF, GOLF_FLOOR * MET_GOLF, GOLF_CEILING * MET_GOLF)
+export function estimateGolfKcal(input: GolfKcalInput): number {
+  const met = golfMet(input.transport)
+  return blendedKcal(input, met, GOLF_FLOOR * met, GOLF_CEILING * met)
 }
 
 /** The shared sum: MET x kg x hours, averaged with Keytel when heart rate, sex and age allow, clamped to [floorMet, ceilingMet]. */

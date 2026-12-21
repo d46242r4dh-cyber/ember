@@ -44,6 +44,7 @@ import {
   workoutTotals,
   type TrackingMode,
 } from './logic/draft'
+import { golfTransportLabel } from './logic/golf'
 import { workoutRecords } from './logic/history'
 import { plural } from './logic/labels'
 import { adjustRest, elapsedSec, isRestOver, parseRest, serializeRest, startRest, type RestTimer } from './logic/timer'
@@ -116,7 +117,9 @@ function subtitle(workout: Workout, inProgress: boolean, today: string) {
   }
   const minutes = durationMin(workout)
   if (minutes === null) return `${formatDay(workout.date, today)} · not finished`
-  return `${formatDay(workout.date, today)} · ${formatDuration(Math.max(1, minutes))}${workout.kcal ? ` · ${formatKcal(workout.kcal)} kcal` : ''}`
+  // A round of golf says how it was played, which its energy depends on.
+  const golf = golfTransportLabel(workout)
+  return `${formatDay(workout.date, today)} · ${formatDuration(Math.max(1, minutes))}${golf ? ` · ${golf}` : ''}${workout.kcal ? ` · ${formatKcal(workout.kcal)} kcal` : ''}`
 }
 
 export function WorkoutScreen({ workoutId }: { workoutId: string }) {

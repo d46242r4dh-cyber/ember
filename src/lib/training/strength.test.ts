@@ -14,8 +14,11 @@ import {
   keytelKcalPerMin,
   lastPerformance,
   estimateGolfKcal,
+  GOLF_TRANSPORT_MET,
+  golfMet,
   GOLF_IDS,
   golfHolesOf,
+  isGolfTransport,
   MET_GOLF,
   MET_ICE_HOCKEY_GAME,
   MET_ICE_HOCKEY_PRACTICE,
@@ -503,6 +506,25 @@ describe('estimateGolfKcal', () => {
       expect(kcal).toBeGreaterThanOrEqual(360)
       expect(kcal).toBeLessThanOrEqual(1080)
     }
+  })
+
+  it('uses the Compendium value for how the round was played', () => {
+    expect(GOLF_TRANSPORT_MET).toEqual({ carried: 4.3, pushed: 4.5, cart: 3.5 })
+    // 4.3 x 80 x 4, 4.5 x 80 x 4, 3.5 x 80 x 4; unknown is golf, general (4.5).
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, transport: 'carried' })).toBe(1376)
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, transport: 'pushed' })).toBe(1440)
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, transport: 'cart' })).toBe(1120)
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, transport: null })).toBe(1440)
+    expect(golfMet('cart')).toBe(3.5)
+    expect(golfMet(undefined)).toBe(MET_GOLF)
+    expect(golfMet('jogged' as never)).toBe(MET_GOLF)
+    expect(isGolfTransport('pushed')).toBe(true)
+    expect(isGolfTransport('walked')).toBe(false)
+    // In a cart at 100 bpm: (1120 + 1717.9) / 2 = 1419; the bounds follow the cart's 3.5 (1.75 to 5.25 MET).
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, avgHr: 100, sex: 'male', ageYears: 30, transport: 'cart' })).toBe(1419)
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, avgHr: 150, sex: 'male', ageYears: 30, transport: 'cart' })).toBe(1680)
+    // Carrying the bag, the ceiling is 1.5 x 4.3 = 6.45 MET: 6.45 x 80 x 4 = 2064.
+    expect(estimateGolfKcal({ durationMin: 240, bodyWeightKg: 80, avgHr: 150, sex: 'male', ageYears: 30, transport: 'carried' })).toBe(2064)
   })
 
   it('tells the two golf entries apart from everything else', () => {

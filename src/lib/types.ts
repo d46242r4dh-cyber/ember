@@ -168,6 +168,9 @@ export interface WorkoutExercise {
   photoId?: string
 }
 
+/** How a round of golf was played: walking with the bag carried, walking with a push cart, or riding a golf cart. */
+export type GolfTransport = 'carried' | 'pushed' | 'cart'
+
 export interface Workout {
   id: string
   date: ISODate
@@ -180,6 +183,8 @@ export interface Workout {
   kcal?: number
   avgHr?: number
   maxHr?: number
+  /** A round of golf logged from the Train tab: how it was played, which sets its energy (estimateGolfKcal). Absent on rounds logged before Ember asked. */
+  golfTransport?: GolfTransport
   createdAt: number
   updatedAt: number
 }

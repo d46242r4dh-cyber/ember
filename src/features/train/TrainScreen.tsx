@@ -18,7 +18,7 @@ import { HockeySheet } from './HockeySheet'
 import { exercisePath, useNow, workoutPath } from './hooks'
 import { findInProgress, repeatCandidates, workoutTotals } from './logic/draft'
 import { recordCounts } from './logic/history'
-import { golfRowSubtitle } from './logic/golf'
+import { golfRowSubtitle, lastGolfTransport } from './logic/golf'
 import { hockeyRowSubtitle, type HockeySession } from './logic/hockey'
 import { plural, workoutContents } from './logic/labels'
 import { elapsedSec } from './logic/timer'
@@ -292,7 +292,7 @@ export function TrainScreen(_props: Record<string, never>) {
       </Sheet>
 
       {hockey ? <HockeySheet session={hockey} catalog={catalog} onClose={() => setHockey(null)} /> : null}
-      {golf ? <GolfSheet catalog={catalog} onClose={() => setGolf(false)} /> : null}
+      {golf ? <GolfSheet transport={lastGolfTransport(workouts)} catalog={catalog} onClose={() => setGolf(false)} /> : null}
 
       {libraryOpen ? (
         <ExercisePicker

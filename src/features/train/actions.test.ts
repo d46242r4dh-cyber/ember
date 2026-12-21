@@ -106,12 +106,16 @@ describe('a round of golf logged after it was played', () => {
   const TEE = new Date(2026, 11, 18, 8, 0).getTime()
   const minute = (t: number, hr: number): HrMinute => ({ t, hr, hrMin: hr - 10, hrMax: hr + 15, n: 60, rrN: 0, rrSsd: 0, rrSsdN: 0, rrMean: 0, motion: -1, src: 'history' })
 
-  it('is saved finished, with the energy of golf (4.5 MET) and no heart rate while the band has not synced', async () => {
-    const saved = await logGolf({ holes: 18, startedAt: TEE, lengthMin: 240, note: 'Shot 92' }, MORNING)
+  it('is saved finished, with the energy of how it was played and no heart rate while the band has not synced', async () => {
+    const saved = await logGolf({ holes: 18, transport: 'pushed', startedAt: TEE, lengthMin: 240, note: 'Shot 92' }, MORNING)
     expect(await db.workouts.get(saved.id)).toEqual(saved)
-    // 4.5 x 80 kg x 4 h.
-    expect(saved).toMatchObject({ title: 'Golf, 18 holes', date: '2026-12-18', startedAt: TEE, endedAt: TEE + 240 * MIN, note: 'Shot 92', kcal: 1440 })
+    // 4.5 x 80 kg x 4 h with a push cart.
+    expect(saved).toMatchObject({ title: 'Golf, 18 holes', date: '2026-12-18', startedAt: TEE, endedAt: TEE + 240 * MIN, golfTransport: 'pushed', note: 'Shot 92', kcal: 1440 })
     expect(saved.avgHr).toBeUndefined()
+    // 3.5 x 80 x 4 in a golf cart, 4.3 x 80 x 4 carrying the bag; 4.5 (golf, general) when it is not known.
+    expect((await logGolf({ holes: 18, transport: 'cart', startedAt: TEE, lengthMin: 240 }, MORNING)).kcal).toBe(1120)
+    expect((await logGolf({ holes: 18, transport: 'carried', startedAt: TEE, lengthMin: 240 }, MORNING)).kcal).toBe(1376)
+    expect((await logGolf({ holes: 18, startedAt: TEE, lengthMin: 240 }, MORNING)).kcal).toBe(1440)
   })
 
   it('takes the band\'s heart rate when the band already covers it, and is worked out again when rows arrive later', async () => {
@@ -120,5 +124,9 @@ describe('a round of golf logged after it was played', () => {
     // Keytel at 100 bpm for a man of 36 at 80 kg: (-55.0969 + 63.09 + 15.904 + 7.2612) / 4.184 x 120 = 893.6; with 4.5 x 80 x 2 = 720: 806.8.
     expect(nine).toMatchObject({ title: 'Golf, 9 holes', avgHr: 100, maxHr: 115, kcal: 807 })
     expect(await bandKcal(nine, 100)).toBe(807)
+    // In a golf cart: with 3.5 x 80 x 2 = 560, (560 + 893.6) / 2 = 726.8, both when saved and when worked out again.
+    const cart = await logGolf({ holes: 9, transport: 'cart', startedAt: TEE, lengthMin: 120 }, MORNING)
+    expect(cart).toMatchObject({ golfTransport: 'cart', avgHr: 100, kcal: 727 })
+    expect(await bandKcal(cart, 100)).toBe(727)
   })
 })

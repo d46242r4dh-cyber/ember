@@ -133,7 +133,7 @@ export async function logHockey(entry: Omit<HockeyEntry, 'kcal' | 'heart'>, now:
 
 /**
  * Save a round of golf that is already over, and return it: as logHockey,
- * with the golf estimate (estimateGolfKcal) for its energy.
+ * with the golf estimate for how it was played (estimateGolfKcal) for its energy.
  */
 export async function logGolf(entry: Omit<GolfEntry, 'kcal' | 'heart'>, now: number = Date.now()): Promise<Workout> {
   const lengthMin = Math.min(Math.max(Math.round(entry.lengthMin), GOLF_LENGTH.min), GOLF_LENGTH.max)
@@ -141,7 +141,7 @@ export async function logGolf(entry: Omit<GolfEntry, 'kcal' | 'heart'>, now: num
   const body = await energyBody(now)
   const rows = await db.hrMinutes.where('t').between(entry.startedAt, endedAt, true, false).toArray()
   const heart = bandHeartRate(rows, entry.startedAt, endedAt)
-  const kcal = estimateGolfKcal({ durationMin: lengthMin, avgHr: heart?.avgHr, ...body })
+  const kcal = estimateGolfKcal({ durationMin: lengthMin, avgHr: heart?.avgHr, transport: entry.transport, ...body })
   return saveWorkout(buildGolfWorkout({ ...entry, lengthMin, kcal, heart }, now))
 }
 
@@ -158,7 +158,7 @@ export async function bandKcal(workout: Workout, avgHr: number): Promise<number>
   const durationMin = (workout.endedAt - workout.startedAt) / MINUTE_MS
   const session = hockeyWorkoutSession(workout)
   if (session) return estimateHockeyKcal({ session, durationMin, avgHr, ...body })
-  if (golfWorkoutHoles(workout) !== null) return estimateGolfKcal({ durationMin, avgHr, ...body })
+  if (golfWorkoutHoles(workout) !== null) return estimateGolfKcal({ durationMin, avgHr, transport: workout.golfTransport, ...body })
   return estimateWorkoutKcal({ durationMin, avgHr, ...body })
 }
 

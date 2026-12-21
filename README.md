@@ -13,7 +13,7 @@ you log it on, and it keeps working without a connection.
 | | |
 |---|---|
 | **Food** | Photograph a meal and get an estimate of what is on the plate, with calories and macros for each item. Correct anything by hand or in a sentence ("the rice was about half that") before saving. Also: describe a meal in words, scan a barcode, photograph a nutrition label, search 1,900 built-in foods and packaged products, reuse saved meals, track water. |
-| **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. Log an ice hockey game or practice, or a round of golf (9 or 18 holes), afterwards in a few taps; the band's heart rate is added once it syncs. |
+| **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. Log an ice hockey game or practice, or a round of golf (9 or 18 holes, carrying the bag, with a push cart or in a golf cart), afterwards in a few taps; the band's heart rate is added once it syncs. |
 | **Progress** | Weigh-ins, a smoothed trend, pace against your goal, a projected date, and a calorie target that follows what your own data says you burn. Short coaching notes on Today. |
 | **Recover** | Sleep with estimated stages (deep, REM, light), recovery, strain and heart rate from a band you already own, read over Bluetooth, and the band's own alarm on a WHOOP 5.0. Experimental: see [The band](#the-band). |
 | **Your data** | One backup file holds everything, photos included. Import it on another phone or browser. |
@@ -259,7 +259,8 @@ first history records of each connection with their readings.
   pattern over several nights. The approach follows the stager described by the
   [whoop-rs](https://github.com/tanarchytan/whoop-rs) project; its fitted weights are not used.
 - **Workout energy.** A gym session uses the MET values for resistance training; an ice hockey
-  game uses 10.0 MET and a practice 8.0 MET, and a round of golf 4.5 MET ("golf, general"), from the
+  game uses 10.0 MET and a practice 8.0 MET; a round of golf 4.3 MET carrying the bag, 4.5 with a
+  push cart and 3.5 in a golf cart (4.5, "golf, general", for a round that doesn't say), from the
   [2024 Adult Compendium of Physical Activities](https://pacompendium.com/sports/). When the band
   recorded the session, the result is averaged with an estimate from your heart rate (the Keytel
   equation).

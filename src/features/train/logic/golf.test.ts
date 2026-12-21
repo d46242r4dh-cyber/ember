@@ -15,11 +15,15 @@ import {
   golfErrors,
   golfRowSubtitle,
   golfStart,
+  GOLF_TRANSPORTS,
+  golfTransportLabel,
   golfWorkoutHoles,
   hasGolfErrors,
   initialGolfDraft,
   lastGolf,
+  lastGolfTransport,
   type GolfDraft,
+  type GolfTransport,
 } from './golf'
 import { buildHockeyWorkout } from './hockey'
 import { exerciseSessions, workoutRecords } from './history'
@@ -38,8 +42,8 @@ function ids(prefix = 'id'): () => string {
 
 const BENCH: ExerciseDef = { id: 'bench', name: 'Bench press', equipment: 'barbell', primaryMuscles: ['chest'], category: 'strength' }
 
-function round(holes: 9 | 18, startedAt: number, lengthMin = holes === 9 ? 120 : 240): Workout {
-  return buildGolfWorkout({ holes, startedAt, lengthMin }, startedAt, ids(`r${holes}-${startedAt}-`))
+function round(holes: 9 | 18, startedAt: number, lengthMin = holes === 9 ? 120 : 240, transport?: GolfTransport): Workout {
+  return buildGolfWorkout({ holes, startedAt, lengthMin, transport }, startedAt, ids(`r${holes}-${startedAt}-`))
 }
 
 describe('the golf entries', () => {
@@ -75,10 +79,31 @@ describe('the golf form', () => {
   it('opens on 18 holes that ended about now: 4 hours, rounded down to 5 minutes', () => {
     expect(defaultGolfStart(NOW, 240)).toBe(at(19, 9, 5))
     expect(defaultGolfStart(NOW, 120)).toBe(at(19, 11, 5))
-    expect(initialGolfDraft(18, NOW)).toEqual({ holes: 18, date: '2026-12-19', clock: '09:05', lengthMin: 240, note: '', datePicked: false, clockPicked: false, lengthPicked: false })
+    expect(initialGolfDraft(18, NOW)).toEqual({ holes: 18, transport: 'cart', date: '2026-12-19', clock: '09:05', lengthMin: 240, note: '', datePicked: false, clockPicked: false, lengthPicked: false })
     expect(initialGolfDraft(9, NOW)).toMatchObject({ holes: 9, clock: '11:05', lengthMin: 120 })
     expect(golfErrors(initialGolfDraft(18, NOW), NOW)).toEqual({})
     expect(golfErrors(initialGolfDraft(9, NOW), NOW)).toEqual({})
+  })
+
+  it('asks how the round was played, starting as the last round was played, else in a golf cart', () => {
+    expect(GOLF_TRANSPORTS).toEqual([
+      { value: 'carried', label: 'Carried bag' },
+      { value: 'pushed', label: 'Push cart' },
+      { value: 'cart', label: 'Golf cart' },
+    ])
+    expect(initialGolfDraft(9, NOW, 'carried').transport).toBe('carried')
+    expect(initialGolfDraft(9, NOW, 'jogged' as never).transport).toBe('cart')
+    // Changing it moves nothing else.
+    const draft = editGolfDraft(initialGolfDraft(18, NOW), { transport: 'pushed' }, NOW)
+    expect(draft).toEqual({ ...initialGolfDraft(18, NOW), transport: 'pushed' })
+    const old = round(18, at(10, 9), 240, 'carried')
+    const newer = round(9, at(17, 9), 120, 'pushed')
+    // A round from before Ember asked says nothing, and neither does a workout with golf and something else.
+    const unknown = round(9, at(18, 9))
+    const mixed: Workout = { ...round(18, at(19, 7), 240, 'cart'), exercises: [...round(18, at(19, 7)).exercises, { ...exerciseFromDef(BENCH, []), id: 'e-b' }] }
+    expect(lastGolfTransport([old, newer, unknown, mixed])).toBe('pushed')
+    expect(lastGolfTransport([unknown])).toBeNull()
+    expect(lastGolfTransport(undefined)).toBeNull()
   })
 
   it('starts an earlier day at 09:00 and today at now minus the length', () => {
@@ -136,7 +161,7 @@ describe('the golf workout', () => {
   const start = at(18, 8, 30)
 
   it('is a finished workout with one ticked timed set as long as the round', () => {
-    const workout = buildGolfWorkout({ holes: 18, startedAt: start, lengthMin: 250, note: '  Shot 92 ', kcal: 1579.4, heart: { avgHr: 100, maxHr: 131 } }, NOW, ids())
+    const workout = buildGolfWorkout({ holes: 18, transport: 'pushed', startedAt: start, lengthMin: 250, note: '  Shot 92 ', kcal: 1579.4, heart: { avgHr: 100, maxHr: 131 } }, NOW, ids())
     expect(workout).toEqual({
       id: 'id1',
       date: '2026-12-18',
@@ -153,6 +178,7 @@ describe('the golf workout', () => {
           sets: [{ id: 'id2', reps: 0, weightKg: 0, done: true, durationSec: 15000 }],
         },
       ],
+      golfTransport: 'pushed',
       note: 'Shot 92',
       kcal: 1579,
       avgHr: 100,
@@ -166,7 +192,8 @@ describe('the golf workout', () => {
     const workout = buildGolfWorkout({ holes: 9, startedAt: at(19, 16, 0), lengthMin: 105, note: '   ', kcal: 0, heart: null }, NOW, ids())
     expect(workout).toMatchObject({ date: '2026-12-19', title: 'Golf, 9 holes', endedAt: at(19, 17, 45) })
     expect(workout.exercises[0]?.exerciseId).toBe('ember_golf_9_holes')
-    for (const key of ['note', 'kcal', 'avgHr', 'maxHr'] as const) expect(workout[key]).toBeUndefined()
+    for (const key of ['golfTransport', 'note', 'kcal', 'avgHr', 'maxHr'] as const) expect(workout[key]).toBeUndefined()
+    expect(buildGolfWorkout({ holes: 9, transport: 'walked' as never, startedAt: start, lengthMin: 120 }, NOW).golfTransport).toBeUndefined()
   })
 
   it('uses the catalogue entry it is given, but never the wrong one', () => {
@@ -230,5 +257,19 @@ describe('the golf row on the Train tab', () => {
     expect(golfRowSubtitle(workouts, today)).toBe('Last one yesterday, 18 holes, 4 h 10 min')
     expect(golfRowSubtitle([round(9, at(19, 7))], today)).toBe('Last one today, 9 holes, 2 h')
     expect(golfRowSubtitle([round(9, at(10, 9))], today)).toMatch(/^Last one on .+, 9 holes, 2 h$/)
+    // The row stays short enough for one line on a phone: how the round was played is on the round's own screen.
+    expect(golfRowSubtitle([round(18, at(18, 8), 250, 'cart')], today)).toBe('Last one yesterday, 18 holes, 4 h 10 min')
+  })
+
+  it('names how a round was played under its title, in the switch\'s words', () => {
+    const bench = { ...exerciseFromDef(BENCH, []), id: 'e-bench' }
+    expect(golfTransportLabel(round(18, at(18, 8), 240, 'cart'))).toBe('Golf cart')
+    expect(golfTransportLabel(round(9, at(18, 8), 120, 'carried'))).toBe('Carried bag')
+    expect(golfTransportLabel(round(9, at(18, 8), 120, 'pushed'))).toBe('Push cart')
+    // Not for a round from before Ember asked, a bad stored value, or a workout with more than golf in it.
+    expect(golfTransportLabel(round(9, at(18, 8)))).toBeNull()
+    expect(golfTransportLabel({ ...round(9, at(18, 8)), golfTransport: 'jogged' as never })).toBeNull()
+    const mixed = round(9, at(18, 8), 120, 'cart')
+    expect(golfTransportLabel({ ...mixed, exercises: [...mixed.exercises, bench] })).toBeNull()
   })
 })

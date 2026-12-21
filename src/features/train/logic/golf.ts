@@ -1,8 +1,9 @@
 /**
  * Golf, logged in one go after the round, the way hockey is (./hockey): the
- * owner asked for a golf round of 9 or 18 holes. The quick log on the Train
- * tab asks for the holes, the day, the start and the length, and saves a
- * finished workout with one timed set.
+ * owner asked for a golf round of 9 or 18 holes, and for how it was played
+ * (walking with the bag carried, with a push cart, or riding a golf cart). The
+ * quick log on the Train tab asks for those, the day, the start and the
+ * length, and saves a finished workout with one timed set.
  *
  * Everything here is pure: the clock and the id generator come in as
  * arguments. The sheet (GolfSheet) keeps a GolfDraft and saving goes through
@@ -10,15 +11,15 @@
  */
 import { formatDay, formatDuration, formatTime, isISODate, MINUTE_MS, toISODate } from '@/lib/dates'
 import { newId } from '@/lib/id'
-import { GOLF_IDS, golfHolesOf, type GolfHoles } from '@/lib/training/strength'
-import type { ExerciseDef, ISODate, SetEntry, Workout } from '@/lib/types'
+import { GOLF_IDS, golfHolesOf, isGolfTransport, type GolfHoles } from '@/lib/training/strength'
+import type { ExerciseDef, GolfTransport, ISODate, SetEntry, Workout } from '@/lib/types'
 import type { BandHeartRate } from './band'
 import { durationMin, exerciseFromDef } from './draft'
 import { hockeyStart } from './hockey'
 import { GOLF_TITLE } from './titles'
 
 export { GOLF_TITLE }
-export type { GolfHoles }
+export type { GolfHoles, GolfTransport }
 
 type MakeId = () => string
 
@@ -61,9 +62,34 @@ export const EARLIER_DAY_START = '09:00'
 /** Default start times are rounded down to this many minutes. */
 const ROUND_MIN = 5
 
+/** The three ways to play, in the order the sheet shows them, with the switch's words. */
+export const GOLF_TRANSPORTS: readonly { value: GolfTransport; label: string }[] = [
+  { value: 'carried', label: 'Carried bag' },
+  { value: 'pushed', label: 'Push cart' },
+  { value: 'cart', label: 'Golf cart' },
+]
+
+/**
+ * How the sheet's switch starts: as the last round that says how it was played
+ * (people mostly play the same way), else a golf cart, which gives the lowest
+ * estimate, so a round is not counted as more exercise than it was.
+ */
+export const DEFAULT_GOLF_TRANSPORT: GolfTransport = 'cart'
+
+/**
+ * How a round was played, in the switch's words ("Golf cart"), for the line
+ * under the round's title; null for a workout that is not only golf or a round
+ * from before Ember asked.
+ */
+export function golfTransportLabel(workout: Pick<Workout, 'exercises' | 'golfTransport'>): string | null {
+  if (!isGolfTransport(workout.golfTransport) || golfWorkoutHoles(workout) === null) return null
+  return GOLF_TRANSPORTS.find((t) => t.value === workout.golfTransport)?.label ?? null
+}
+
 /** What the sheet holds while it is open. */
 export interface GolfDraft {
   holes: GolfHoles
+  transport: GolfTransport
   date: ISODate
   /** "HH:MM", as a time input gives it. */
   clock: string
@@ -76,7 +102,7 @@ export interface GolfDraft {
   lengthPicked: boolean
 }
 
-export type GolfDraftPatch = Partial<Pick<GolfDraft, 'holes' | 'date' | 'clock' | 'lengthMin' | 'note'>>
+export type GolfDraftPatch = Partial<Pick<GolfDraft, 'holes' | 'transport' | 'date' | 'clock' | 'lengthMin' | 'note'>>
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -110,11 +136,21 @@ export function defaultGolfClock(date: ISODate, lengthMin: number | null, holes:
   return date < startDay ? EARLIER_DAY_START : '00:00'
 }
 
-/** The sheet as it opens at `now`: a round of `holes` that ended at about now. */
-export function initialGolfDraft(holes: GolfHoles, now: number): GolfDraft {
+/** The sheet as it opens at `now`: a round of `holes`, played as `transport` (see lastGolfTransport), that ended at about now. */
+export function initialGolfDraft(holes: GolfHoles, now: number, transport: GolfTransport = DEFAULT_GOLF_TRANSPORT): GolfDraft {
   const lengthMin = GOLF_LENGTH.initial[holes]
   const start = defaultGolfStart(now, lengthMin)
-  return { holes, date: toISODate(start), clock: clockOf(start), lengthMin, note: '', datePicked: false, clockPicked: false, lengthPicked: false }
+  return {
+    holes,
+    transport: isGolfTransport(transport) ? transport : DEFAULT_GOLF_TRANSPORT,
+    date: toISODate(start),
+    clock: clockOf(start),
+    lengthMin,
+    note: '',
+    datePicked: false,
+    clockPicked: false,
+    lengthPicked: false,
+  }
 }
 
 /**
@@ -176,6 +212,8 @@ export function hasGolfErrors(errors: GolfErrors): boolean {
 
 export interface GolfEntry {
   holes: GolfHoles
+  /** How it was played; the workout leaves it out when absent. */
+  transport?: GolfTransport
   startedAt: number
   /** Whole minutes, 20-360. */
   lengthMin: number
@@ -192,8 +230,8 @@ export interface GolfEntry {
  * A finished workout for one round: titled "Golf, 9 holes" or "Golf, 18
  * holes", dated by the local day it started, holding the golf entry with one
  * ticked timed set as long as the round (no reps, no load, so it adds no
- * volume and sets no records), the note, the energy estimate and the band's
- * heart rate when there is one.
+ * volume and sets no records), how it was played, the note, the energy
+ * estimate and the band's heart rate when there is one.
  */
 export function buildGolfWorkout(entry: GolfEntry, now: number, makeId: MakeId = newId): Workout {
   const def = entry.def && entry.def.id === GOLF_IDS[entry.holes] ? entry.def : GOLF_DEFS[entry.holes]
@@ -210,6 +248,7 @@ export function buildGolfWorkout(entry: GolfEntry, now: number, makeId: MakeId =
     createdAt: now,
     updatedAt: now,
   }
+  if (isGolfTransport(entry.transport)) workout.golfTransport = entry.transport
   const note = entry.note?.trim()
   if (note) workout.note = note
   if (finite(entry.kcal) && entry.kcal > 0) workout.kcal = Math.round(entry.kcal)
@@ -233,9 +272,24 @@ export function lastGolf(workouts: readonly Workout[] | undefined): Workout | un
 }
 
 /**
+ * How the most recent round that says so was played (newest by start, finished
+ * or not, golf only), for the sheet's switch; null when none says.
+ */
+export function lastGolfTransport(workouts: readonly Workout[] | undefined): GolfTransport | null {
+  let found: Workout | undefined
+  for (const workout of workouts ?? []) {
+    if (!isGolfTransport(workout.golfTransport) || golfWorkoutHoles(workout) === null) continue
+    if (!found || workout.startedAt > found.startedAt) found = workout
+  }
+  return found?.golfTransport ?? null
+}
+
+/**
  * The line under "Log a round": when the last one was, its holes and how long
  * it ran ("Last one yesterday, 18 holes, 4 h"), so a round is not logged
- * twice; before the first one, what the log asks for.
+ * twice; before the first one, what the log asks for. It is one line that is
+ * cut short on a narrow phone, so how the round was played is left to the
+ * round's own screen (golfTransportLabel) and the sheet, which starts there.
  */
 export function golfRowSubtitle(workouts: readonly Workout[] | undefined, today: ISODate): string {
   const last = lastGolf(workouts)
