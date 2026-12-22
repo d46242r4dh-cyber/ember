@@ -835,7 +835,8 @@ async function offline(browser) {
   await page.goto(BASE, { waitUntil: 'networkidle' })
   const registered = await page.evaluate(async () => {
     if (!('serviceWorker' in navigator)) return false
-    const registration = await Promise.race([navigator.serviceWorker.ready, new Promise((resolve) => setTimeout(() => resolve(null), 15000))])
+    // Ready means every file is stored: against the live site that is a download, not a local copy.
+    const registration = await Promise.race([navigator.serviceWorker.ready, new Promise((resolve) => setTimeout(() => resolve(null), 90000))])
     return Boolean(registration)
   })
   check('offline: service worker registered', registered)
