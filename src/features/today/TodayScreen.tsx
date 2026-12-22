@@ -12,6 +12,7 @@ import { useNow } from '@/features/train/hooks'
 import { BackupNudge } from './BackupNudge'
 import { CoachNote } from './CoachNote'
 import { kgToGo } from './goal'
+import { StepsCard } from './StepsCard'
 import { Button, Card, Dial, IconButton, ListRow, MacroRow, Photo, Ring, Rows, Rule, Screen, Section, Skeleton, Stat, Stats, Tile } from '@/ui'
 
 /** Recovery reads as a status: green when ready, amber when middling, red when run down. */
@@ -124,6 +125,8 @@ export function TodayScreen(_props: Record<string, never>) {
       }
     >
       <BodyCard health={health} />
+
+      <StepsCard today={today} />
 
       <TodayAlarm />
 

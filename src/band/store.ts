@@ -327,6 +327,8 @@ export function cleanSample(sample: BandSample, worn: boolean | undefined): Band
   const out: BandSample = { ts: Math.floor(sample.ts), hr: hrOk ? Math.round(sample.hr) : 0, rr }
   const a = sample.accel
   if (a && a.every((v) => Number.isFinite(v))) out.accel = [a[0], a[1], a[2]]
+  // Off the wrist the band may still count the steps of whoever carries it; those are not taken.
+  if (worn !== false && sample.stepCount !== undefined && Number.isFinite(sample.stepCount)) out.stepCount = sample.stepCount
   return out
 }
 
@@ -517,6 +519,8 @@ export interface ReprocessOptions {
   /** Epoch ms. */
   now?: number
   onProgress?: (done: number, total: number) => void
+  /** Awaited before each page of chunks: a long run in the background waits here while something else needs the band's storage. */
+  pause?: () => Promise<void>
 }
 
 export interface ReprocessResult {
@@ -548,6 +552,7 @@ export async function reprocessRawChunks(options: ReprocessOptions = {}): Promis
   const batcher = new MinuteBatcher('history', ingest)
   const PAGE = 40
   for (let at = 0; at < ids.length; at += PAGE) {
+    if (options.pause) await options.pause()
     const page = await db.rawChunks.bulkGet(ids.slice(at, at + PAGE))
     for (const chunk of page) {
       if (!chunk || chunk.id === undefined || chunk.kind !== 'history') continue
@@ -569,6 +574,9 @@ export async function reprocessRawChunks(options: ReprocessOptions = {}): Promis
   const totals = batcher.totals
   result.minutes = totals.minutes
   result.days = totals.days
-  if (totals.days.length > 0) await recompute(totals.days, now)
+  if (totals.days.length > 0) {
+    if (options.pause) await options.pause()
+    await recompute(totals.days, now)
+  }
   return result
 }

@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { startWork } from '@/app/work'
 import type { Work } from '@/app/work'
+import { addDays, toISODate } from '@/lib/dates'
 import { ingestSamples, recomputeHealth } from '@/lib/health/store'
 import { getKv, setKv } from '@/lib/settings'
 import type { BandDevice } from '@/lib/types'
@@ -55,6 +56,7 @@ import { SimTransport } from './sim'
 import type { SimOptions } from './sim'
 import { SAMPLE_DEVICE_ID, forgetDevice, hasRealDevice, isRealDevice, listDevices, noteSimulatedRange, preferredDevice, purgeSimulatedData, reprocessRawChunks } from './store'
 import type { BandDeviceRecord, IngestFn, RecomputeFn, ReprocessResult } from './store'
+import { countStoredSteps, stepsNote } from './steps'
 import { SIM_DEVICE_ID, TransportError, WebBluetoothTransport, detectSupport, supportMessage } from './transport'
 import type { RememberResult, SupportHint, Transport } from './transport'
 
@@ -891,6 +893,33 @@ export class BandController {
     this.refresh()
     if (this.mayTryAuto('page-open')) await this.autoReconnect('page-open')
     else await this.noteRemembered()
+    void this.countStoredSteps()
+  }
+
+  /**
+   * Once per device: reads the band's step count out of the records downloaded before Ember used
+   * it. It runs beside everything else and waits while a download runs, so neither slows the other.
+   */
+  private async countStoredSteps(): Promise<void> {
+    try {
+      const pause = async (): Promise<void> => {
+        while (this.client.state === 'syncing') await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      const done = await countStoredSteps({ recompute: this.recompute, pause })
+      if (done) this.note(`steps: counted once from ${done.records} records already on this device: ${done.days.length > 0 ? await stepsNote(done.days) : 'no new days'}`)
+    } catch (error) {
+      this.note(`steps: ${error instanceof Error ? error.message : 'could not count the stored records'}`)
+    }
+  }
+
+  /** After a download: what the band's step count came to, so a shared log shows whether it works on this band. */
+  private async noteSteps(): Promise<void> {
+    try {
+      const today = toISODate(this.logNow())
+      this.note(`steps: band count for ${await stepsNote([addDays(today, -1), today])}`)
+    } catch {
+      // Only a note.
+    }
   }
 
   /**
@@ -1291,6 +1320,7 @@ export class BandController {
     if (progress.running === this.downloadAnnounced) return
     this.downloadAnnounced = progress.running
     this.ownership.announce(progress.running, progress.records)
+    if (!progress.running) void this.noteSteps()
   }
 
   // -------------------------------------------------------------- automatic reconnect

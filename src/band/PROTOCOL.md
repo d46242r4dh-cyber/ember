@@ -740,7 +740,7 @@ B for the rest: NOOP, LeonardSEO, OpenStrap]:
 | 29 | u8 | second heart-rate estimate | `extra.hrAlt` |
 | 33 | f32 | movement, g | `extra.dynamicAccelG` |
 | 37, 41, 45 | f32 | gravity x, y, z, g | `sample.accel` |
-| 49 | u16 | step counter (wraps) | `extra.stepCounter` |
+| 49 | u16 | step counter (wraps) | `sample.stepCount`, `extra.stepCounter` |
 | 51 | u16 | cadence-like | `extra.cadence` |
 | 55 | u8 | activity: 0 still, 1 walking, 2 running | `extra.activity` |
 | 61, 63 | i16 | two temperatures, tenths of a degree C | `extra.auxTempC` |
@@ -750,6 +750,18 @@ B for the rest: NOOP, LeonardSEO, OpenStrap]:
 | 74 | u8 | SpO2 byte: a percentage or a status code, filled during sleep | `extra.spo2Raw`, `extra.spo2Candidate` (70..100 only) |
 | 98, 99 | u8 | optical baselines; 0 and 0 = off wrist | `extra.opticalBaseline` |
 | 100, 101 | u8 | optical amplitudes; 128 and 128 = no quality | `extra.opticalAmplitude` |
+
+The step count at 49 is a running total, not steps per record: it rises while the wearer moves,
+stands still at rest and wraps at 65536, with no reset at midnight [B: NOOP, OpenStrap].
+Steps are the sum of its rises between records. NOOP first read the low byte alone and summed
+the values, and reported about 24 times too many. OpenStrap points out that only this behaviour
+is established and "steps" is the reading of the client projects. On the owner's band the six
+records logged in full were taken at rest and their count does not move [A: owner log], which fits
+and proves nothing (8, question 22). Ember adds a rise only between records at most 5 s apart and of at most
+100 (`stepsBetween` in `src/lib/health/samples.ts`), so a count that starts again at 0 adds
+nothing, and it takes no count off the wrist. A WHOOP 4.0 has a similar count in its version 24
+records; against hand-counted steps it read 5 to 41 % high, and it credits the start of a walk
+8 to 20 s late, 11 to 13 at once [A4: OpenStrap]. Ember does not read that one.
 
 `worn` is false when the off-wrist bit is set **or** both baselines are zero: one real off-wrist
 record had the bit clear and only the baselines dead [A: NOOP]. Heart rate is not changed by
@@ -1374,6 +1386,12 @@ diagnostics log; until then Ember promises nothing beyond what the band answered
     detail 1 as well.
 21. **Events and charging.** Whether 56, 59, 60 and 100 arrive live or only in the next
     download, how late 56 comes, and whether the band still holds the alarm after a charge.
+
+Steps (4.4).
+
+22. **Does the count at offset 49 count steps on the owner's band, and how close is it?**
+    Experiment: with the phone in a pocket, walk about 1,000 steps, download, and compare the
+    phone's count with the day's (the log has a line "steps: band count for" after each download).
 
 ## 9. Sources
 

@@ -226,6 +226,8 @@ function buildHrDay(date: ISODate, restingHr: number, trained: boolean, r: () =>
     }
     hr = Math.max(38, Math.round(hr))
     const rrMean = 60000 / hr
+    // Walking about by day, a warm-up walk in training; none asleep.
+    const steps = hour < 6.75 || hour >= 23.2 ? 0 : Math.round((trained && hour >= 17.5 && hour < 18.6 ? 22 : 8.4) * Math.max(0, 0.4 + 0.6 * Math.sin((m - 405) / 37)) * 1.6)
     const sd = hour < 6.75 || hour >= 23.2 ? 62 + r() * 26 : 24 + r() * 16
     const rrSsdN = Math.max(1, hr - 2)
     rows.push({
@@ -239,6 +241,7 @@ function buildHrDay(date: ISODate, restingHr: number, trained: boolean, r: () =>
       rrSsdN,
       rrMean: Math.round(rrMean),
       motion: Math.round(motion),
+      steps,
       src: 'history',
     })
   }
@@ -399,7 +402,15 @@ export async function seedDemoData({ now = Date.now(), days = 42, profileOnly = 
     })
 
     // Minute-level heart rate only for the last three days; that is all the charts read closely.
-    if (i >= days - 3) hrMinutes.push(...buildHrDay(date, restingHr, trainedToday, r, now))
+    const summary = daily[daily.length - 1] as DailyHealth
+    if (i >= days - 3) {
+      const rows = buildHrDay(date, restingHr, trainedToday, r, now)
+      hrMinutes.push(...rows)
+      summary.steps = rows.reduce((sum, row) => sum + (row.steps ?? 0), 0)
+    } else {
+      // Its own small pattern, not the shared random numbers, so the rest of the sample stays as it was.
+      summary.steps = 6200 + ((i * 2657) % 4300) + (trainedToday ? 1900 : 0)
+    }
 
     if (isToday) {
       for (const [k, ml] of [300, 500, 350].entries()) {

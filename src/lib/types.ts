@@ -226,6 +226,8 @@ export interface BandSample {
   rr: number[]
   /** Gravity/acceleration vector in g, when the record carries one. */
   accel?: [number, number, number]
+  /** The band's running step count at this second, 0..65535 (it wraps); absent off the wrist and where the band sends none. */
+  stepCount?: number
 }
 
 /** Per-minute roll-up of band samples; the unit of long-term storage. */
@@ -247,6 +249,8 @@ export interface HrMinute {
   rrMean: number
   /** Movement index: mean change of the gravity vector between seconds, in milli-g. -1 when unknown. */
   motion: number
+  /** Steps the band counted in this minute; absent when it sent no step count. */
+  steps?: number
   src: 'history' | 'live'
 }
 
@@ -289,6 +293,8 @@ export interface DailyHealth {
   activeKcal?: number
   /** Minutes with heart-rate data. */
   wornMin?: number
+  /** Steps the band counted from midnight to midnight, local time; absent when it sent no step count. */
+  steps?: number
   computedAt: number
 }
 
@@ -349,6 +355,8 @@ export interface Settings {
   eatBackExercise: boolean
   /** Daily water goal in ml; 0 hides water tracking. */
   waterGoalMl: number
+  /** Daily step goal. */
+  stepGoal: number
   /** Raise or lower the calorie target automatically as measured expenditure becomes known. */
   adaptiveTargets: boolean
   /** Default rest between sets, seconds. 0 turns the rest timer off. */
@@ -369,6 +377,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   eatBackExercise: false,
   waterGoalMl: 0,
+  stepGoal: 10_000,
   adaptiveTargets: true,
   restTimerSec: 120,
   lastBackupAt: 0,

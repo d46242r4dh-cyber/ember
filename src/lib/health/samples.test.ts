@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BandSample, HrMinute } from '../types'
-import { aggregateMinutes, cleanBeats, diffAutocorrelation, mergeMinute, normaliseSamples, rmssd, sameMinute, successiveDiffs } from './samples'
+import { aggregateMinutes, cleanBeats, diffAutocorrelation, mergeMinute, normaliseSamples, rmssd, sameMinute, STEP_MAX_JUMP, stepsBetween, successiveDiffs } from './samples'
 import { gauss, seeded, synthSamples } from './testkit'
 
 const T0 = 1_780_000_020 // a whole minute, unix seconds
@@ -194,5 +194,58 @@ describe('mergeMinute', () => {
     const a = row({ n: 60, motion: -1, src: 'live' })
     const once = mergeMinute(row({ n: 30, motion: 7 }), a)
     expect(sameMinute(mergeMinute(once, a), once)).toBe(true)
+  })
+})
+
+describe('steps', () => {
+  /** One sample per second from `start`, each with the given running count (null: the second has none). */
+  const counted = (counts: (number | null)[], start = T0): BandSample[] => counts.map((c, i) => ({ ts: start + i, hr: 80, rr: [], ...(c === null ? {} : { stepCount: c }) }))
+  const stepsOf = (samples: BandSample[]) => aggregateMinutes(samples, 'history').map((row) => row.steps)
+
+  it('adds up what the running count rises by, not the count itself', () => {
+    expect(stepsOf(counted([5000, 5000, 5002, 5004, 5004, 5017]))).toEqual([17])
+    expect(stepsOf(counted([5000, 5000, 5000]))).toEqual([0])
+  })
+
+  it('counts on when the count wraps at 65536', () => {
+    expect(stepsBetween(65_530, 10)).toBe(16)
+    expect(stepsOf(counted([65_534, 65_535, 1, 2]))).toEqual([4])
+  })
+
+  it('takes a count that starts again, or jumps, for what it is', () => {
+    expect(stepsBetween(4000, 0)).toBe(0)
+    expect(stepsBetween(100, 100 + STEP_MAX_JUMP)).toBe(STEP_MAX_JUMP)
+    expect(stepsBetween(100, 101 + STEP_MAX_JUMP)).toBe(0)
+    expect(stepsOf(counted([4000, 4002, 0, 1, 3]))).toEqual([5])
+  })
+
+  it('books steps to the minute of the later second', () => {
+    const samples = counted([10, 12], T0 + 59)
+    expect(stepsOf(samples)).toEqual([0, 2])
+  })
+
+  it('does not compare across a gap or a second without a count', () => {
+    expect(stepsOf([...counted([10, 12]), ...counted([30, 31], T0 + 20)])).toEqual([3])
+    expect(stepsOf(counted([10, 12, null, 30, 31]))).toEqual([3])
+  })
+
+  it('says nothing about steps when the band sends no count, or an impossible one', () => {
+    expect(aggregateMinutes(beats([[1000], [1000]]), 'live')[0]).not.toHaveProperty('steps')
+    for (const bad of [-1, 65_536, 1.5, Number.NaN]) expect(aggregateMinutes(counted([bad, bad]), 'history')[0]).not.toHaveProperty('steps')
+  })
+
+  it('keeps the higher count when two rows of a minute meet, whichever wins', () => {
+    const [full] = aggregateMinutes(counted(Array.from({ length: 60 }, (_, i) => 100 + i)), 'history') as [HrMinute]
+    const [part] = aggregateMinutes(counted([140, 142]), 'history') as [HrMinute]
+    const live: HrMinute = { ...full, src: 'live' }
+    delete live.steps
+    expect(full.steps).toBe(59)
+    expect(mergeMinute(full, part).steps).toBe(59)
+    expect(mergeMinute(part, full).steps).toBe(59)
+    expect(mergeMinute(live, part)).toMatchObject({ src: 'live', steps: 2 })
+    expect(mergeMinute(live, live)).not.toHaveProperty('steps')
+    // No heart rate all minute: both rows cover 0 seconds and the later one wins.
+    expect(mergeMinute({ ...full, n: 0 }, { ...part, n: 0 }).steps).toBe(59)
+    expect(sameMinute(full, { ...full, steps: 60 })).toBe(false)
   })
 })

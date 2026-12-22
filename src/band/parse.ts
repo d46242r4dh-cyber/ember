@@ -1022,7 +1022,9 @@ function parseGen5Summary(header: RecordHeader, inner: Uint8Array): HistoryRecor
   if (skinOk) extra.skinTempC = round2(skinTempC)
   if (spo2Raw >= 70 && spo2Raw <= 100) extra.spo2Candidate = spo2Raw
   if (Number.isFinite(movement) && movement >= 0 && movement <= MAX_ACCEL_G) extra.dynamicAccelG = movement
-  return known(header, inner, 'summary', rejected, extra, heartSample(header, hr, intervals.rr, gravity))
+  const sample = heartSample(header, hr, intervals.rr, gravity)
+  if (sample) sample.stepCount = extra.stepCounter
+  return known(header, inner, 'summary', rejected, extra, sample)
 }
 
 /**

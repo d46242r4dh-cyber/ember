@@ -205,8 +205,16 @@ function sameDaily(a: DailyHealth, b: DailyHealth): boolean {
     a.strain === b.strain &&
     a.readiness === b.readiness &&
     a.activeKcal === b.activeKcal &&
-    a.wornMin === b.wornMin
+    a.wornMin === b.wornMin &&
+    a.steps === b.steps
   )
+}
+
+/** Steps the band counted over these minutes; undefined when none of them carries a count. */
+function stepsIn(rows: readonly HrMinute[]): number | undefined {
+  let total: number | undefined
+  for (const row of rows) if (row.steps !== undefined) total = (total ?? 0) + row.steps
+  return total
 }
 
 const nightOf = (row: DailyHealth): NightVitals => ({
@@ -244,6 +252,10 @@ async function summariseDay(day: ISODate, history: Map<ISODate, DailyHealth>, pr
     next.sleepMin = main.asleepMin
   }
   if (wornMin > 0) next.wornMin = wornMin
+
+  // Steps run from midnight to midnight, as a phone counts them, not from sleep to sleep.
+  const steps = stepsIn(await loadMinutes(startOfDayMs(day), startOfDayMs(addDays(day, 1))))
+  if (steps !== undefined) next.steps = steps
 
   const nights: NightVitals[] = [...history.values()].filter((r) => r.date !== day).map(nightOf)
   nights.push(nightOf(next))
@@ -288,7 +300,7 @@ async function summariseDay(day: ISODate, history: Map<ISODate, DailyHealth>, pr
   }
 
   const old = await db.dailyHealth.get(day)
-  if (!main && wornMin === 0) {
+  if (!main && wornMin === 0 && !next.steps) {
     history.delete(day)
     if (!old) return false
     await db.dailyHealth.delete(day)

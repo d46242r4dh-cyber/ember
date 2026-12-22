@@ -15,6 +15,7 @@ you log it on, and it keeps working without a connection.
 | **Food** | Photograph a meal and get an estimate of what is on the plate, with calories and macros for each item. Correct anything by hand or in a sentence ("the rice was about half that") before saving. Also: describe a meal in words, scan a barcode, photograph a nutrition label, search 1,900 built-in foods and packaged products, reuse saved meals, track water. |
 | **Train** | Start a workout, photograph a machine to find the exercise (or search 900 of them), then type sets, reps and weight. Rest timer, personal records, estimated one-rep max, a suggestion for the next set, plate loading. Log an ice hockey game or practice, or a round of golf (9 or 18 holes, carrying the bag, with a push cart or in a golf cart), afterwards in a few taps; the band's heart rate is added once it syncs. |
 | **Progress** | Weigh-ins, a smoothed trend, pace against your goal, a projected date, and a calorie target that follows what your own data says you burn. Short coaching notes on Today. |
+| **Steps** | Today's steps against a goal, with the last seven days. A WHOOP 5.0 band counts them; a count from your phone can be typed in for any of those days instead. |
 | **Recover** | Sleep with estimated stages (deep, REM, light), recovery, strain and heart rate from a band you already own, read over Bluetooth, and the band's own alarm on a WHOOP 5.0. Experimental: see [The band](#the-band). |
 | **Your data** | One backup file holds everything, photos included. Import it on another phone or browser. |
 
@@ -205,7 +206,9 @@ something fails, and always under Advanced, **Share diagnostic log** opens the s
 Bluetooth name, which includes its serial number, and the bytes the phone and the band exchanged,
 with the serial number and key in the band's first reply left out. History appears only as counts
 and times, without heart-rate readings, unless **Detailed log** (Advanced) is on: it adds the
-first history records of each connection with their readings.
+first history records of each connection with their readings. After a download it also says what
+the band's step count came to that day and the day before, and once, after the update that
+brought steps, for the days already stored.
 
 ## Your data
 
@@ -258,6 +261,12 @@ first history records of each connection with their readings.
   no wrist band reads stages the way a sleep lab does, so stages feed no score; look at the
   pattern over several nights. The approach follows the stager described by the
   [whoop-rs](https://github.com/tanarchytan/whoop-rs) project; its fitted weights are not used.
+- **Steps** come from a running count in the records a WHOOP 5.0 band already stores each second;
+  Ember adds up how much it rises from midnight to midnight, while the band is on the wrist. They
+  arrive with each download, so today's count is as old as the last one. Other projects read the
+  field the same way, but this project knows of no check of it against counted steps, and one
+  such check on a WHOOP 4.0's similar count found it 5 to 41% high. Compare a walk with your phone's count, and
+  type in the phone's number where the band's is off. Steps do not change the calorie target.
 - **Workout energy.** A gym session uses the MET values for resistance training; an ice hockey
   game uses 10.0 MET and a practice 8.0 MET; a round of golf 4.3 MET carrying the bag, 4.5 with a
   push cart and 3.5 in a golf cart (4.5, "golf, general", for a round that doesn't say), from the

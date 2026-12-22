@@ -22,6 +22,7 @@ export type CaptureRequest =
   | { kind: 'weight'; date?: ISODate }
   | { kind: 'exercise-photo'; workoutId?: string }
   | { kind: 'water'; date?: ISODate }
+  | { kind: 'steps' }
 
 interface CaptureApi {
   request: CaptureRequest | null

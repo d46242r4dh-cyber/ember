@@ -84,7 +84,7 @@ type Row = Record<string, unknown>
 
 const SETTINGS_KEY = 'settings'
 const CACHE_PREFIXES = ['ai:', 'off:', 'band:log:'] as const
-const HR_COLUMNS = ['t', 'hr', 'hrMin', 'hrMax', 'n', 'rrN', 'rrSsd', 'rrSsdN', 'rrMean', 'motion', 'src'] as const satisfies readonly (keyof HrMinute)[]
+const HR_COLUMNS = ['t', 'hr', 'hrMin', 'hrMax', 'n', 'rrN', 'rrSsd', 'rrSsdN', 'rrMean', 'motion', 'src', 'steps'] as const satisfies readonly (keyof HrMinute)[]
 /** Files above this size must start like an Ember backup before they are read into memory. */
 const LARGE_FILE_BYTES = 64 * 1024 * 1024
 const NOT_A_BACKUP = 'This file is not an Ember backup. Choose a file that was made with "Export a backup" in this app; its name starts with ember-backup.'
@@ -217,7 +217,7 @@ export async function exportBackup(now: number = Date.now()): Promise<Blob> {
     const rows = data[index] ?? []
     parts.push(`${index > 0 ? ',' : ''}${JSON.stringify(name)}:`)
     if (name === 'hrMinutes') {
-      parts.push(`{"columns":${JSON.stringify(HR_COLUMNS)},"rows":`, ...arrayParts(rows.map((row) => HR_COLUMNS.map((column) => row[column] ?? 0)), 2000), '}')
+      parts.push(`{"columns":${JSON.stringify(HR_COLUMNS)},"rows":`, ...arrayParts(rows.map((row) => HR_COLUMNS.map((column) => row[column] ?? (column === 'steps' ? null : 0))), 2000), '}')
     } else if (name === 'photos') {
       parts.push(...arrayParts(rows.map((row) => ({ ...row, data: bytesToBase64(photoBytes(row.data)) })), 1))
     } else if (name === 'kv') {
@@ -251,6 +251,8 @@ function expandHrMinutes(value: unknown): unknown {
     if (!Array.isArray(cells)) return null
     const row: Row = {}
     columns.forEach((column, i) => {
+      // A minute without a step count is written as null: unknown, not 0 steps.
+      if (column === 'steps' && !isNumber(cells[i])) return
       row[column] = cells[i]
     })
     return row

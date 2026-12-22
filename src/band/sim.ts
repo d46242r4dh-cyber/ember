@@ -144,6 +144,20 @@ export interface SimSecond {
 }
 
 /**
+ * The simulated band's running step count: about 7,100 steps spread over the hours awake, and 150
+ * a minute during the workout, wrapping like the real one. A pure function of the time, so a
+ * record that is sent twice is identical both times.
+ */
+export function simulatedStepCount(unix: number, workoutDay: number): number {
+  const date = new Date(unix * 1000)
+  const second = date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds()
+  const day = Math.floor((unix - date.getTimezoneOffset() * 60) / 86400)
+  const awake = Math.min(59_400, Math.max(0, second - 24_300))
+  const training = day > workoutDay ? 3000 : day === workoutDay ? Math.min(3000, Math.max(0, second - 63_000)) : 0
+  return Math.floor((day * 59_400 + awake) * 0.12 + training * 2.5) & 0xffff
+}
+
+/**
  * The simulated wearer at one second: asleep from 23:15 to 06:45 local time with a low, slowly
  * moving heart rate and a still wrist; awake at 60 to 85 bpm; one 50-minute workout on
  * `workoutDay` at 17:30; the band off the wrist for a shower every morning and for a
@@ -230,7 +244,7 @@ function u16(value: number): number[] {
 }
 
 /** A version-18 history record (PROTOCOL.md 4.4): 112 inner bytes, 124 on the wire. */
-function summaryRecord(unix: number, second: SimSecond): Uint8Array {
+function summaryRecord(unix: number, second: SimSecond, stepCount: number): Uint8Array {
   const inner = new Uint8Array(112)
   const view = viewOf(inner)
   inner[0] = PacketType.HISTORICAL_DATA
@@ -246,6 +260,7 @@ function summaryRecord(unix: number, second: SimSecond): Uint8Array {
   view.setFloat32(37, second.accel[0], true)
   view.setFloat32(41, second.accel[1], true)
   view.setFloat32(45, second.accel[2], true)
+  view.setUint16(49, stepCount, true)
   inner[55] = second.activity
   view.setInt16(61, 301, true)
   view.setInt16(63, 305, true)
@@ -877,7 +892,7 @@ export class SimTransport implements Transport {
     if (this.consoleLines > 0) line()
     for (let unix = from; unix < to; unix++) {
       // The band's own clock stamps the record; the wearer is simulated at the true time.
-      let frame = summaryRecord(unix + this.clockError, simulatedSecond(unix, this.seed, this.workoutDay))
+      let frame = summaryRecord(unix + this.clockError, simulatedSecond(unix, this.seed, this.workoutDay), simulatedStepCount(unix, this.workoutDay))
       this.recordsSent += 1
       count += 1
       if (this.faults.corruptRecord === this.recordsSent) {

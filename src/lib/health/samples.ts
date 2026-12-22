@@ -29,6 +29,23 @@ export const MOTION_MIN_VALUES = 20
 /** Movement is the change of the gravity vector between seconds at most this far apart (openvitals allows 2 s). */
 export const MOTION_PAIR_MAX_GAP_S = 2
 
+/** The band's step count is a running u16: the value after 65535 is 0 (PROTOCOL.md 4.4). */
+export const STEP_COUNT_WRAP = 65_536
+/** Two step counts are compared only when their seconds are at most this far apart. */
+export const STEP_PAIR_MAX_GAP_S = 5
+/**
+ * The most steps one such pair can add. A band credits the start of a walk in one go once it is
+ * sure of it (11 to 13 at once on a WHOOP 4.0, OpenStrap), so this is well above one second's
+ * steps; anything larger is the count starting again at 0, not walking.
+ */
+export const STEP_MAX_JUMP = 100
+
+/** Steps added between two readings of the band's running count; 0 when the change cannot be steps. */
+export function stepsBetween(before: number, after: number): number {
+  const added = (after - before + STEP_COUNT_WRAP) % STEP_COUNT_WRAP
+  return added <= STEP_MAX_JUMP ? added : 0
+}
+
 /** True when the heart rate is a usable on-wrist reading. */
 export function isWornHr(hr: number): boolean {
   return isNum(hr) && hr >= HR_VALID_MIN && hr <= HR_VALID_MAX
@@ -50,6 +67,8 @@ export function normaliseSamples(samples: readonly BandSample[]): BandSample[] {
     const accelOk = Array.isArray(a) && a.length === 3 && a.every(isNum)
     const clean: BandSample = { ts, hr: isWornHr(s.hr) ? s.hr : 0, rr }
     if (accelOk) clean.accel = [a[0], a[1], a[2]]
+    const steps = s.stepCount
+    if (isNum(steps) && Number.isInteger(steps) && steps >= 0 && steps < STEP_COUNT_WRAP) clean.stepCount = steps
     bySecond.set(ts, clean)
   }
   return [...bySecond.values()].sort((x, y) => x.ts - y.ts)
@@ -181,6 +200,8 @@ interface MinuteAcc {
   ssdN: number
   moveSum: number
   moveN: number
+  /** Undefined until a second of the minute carries a step count. */
+  steps: number | undefined
 }
 
 /**
@@ -195,6 +216,8 @@ interface MinuteAcc {
  *   seconds, in milli-g (research notes 2.3). -1 when unknown: no acceleration
  *   in the minute, or fewer than 20 values (openvitals sleep.py). A missing or
  *   all-zero vector is unknown, never stillness (OpenStrap van_hees).
+ * - steps: what the band's running step count rose by, booked to the later second. Absent
+ *   when no second of the minute carried a count.
  */
 export function aggregateMinutes(samples: readonly BandSample[], src: 'history' | 'live'): HrMinute[] {
   const ordered = normaliseSamples(samples)
@@ -203,7 +226,7 @@ export function aggregateMinutes(samples: readonly BandSample[], src: 'history' 
     const t = Math.floor(ts / 60) * MINUTE_MS
     let m = acc.get(t)
     if (!m) {
-      m = { hrSum: 0, hrMin: Infinity, hrMax: 0, n: 0, rrN: 0, rrSum: 0, ssd: 0, ssdN: 0, moveSum: 0, moveN: 0 }
+      m = { hrSum: 0, hrMin: Infinity, hrMax: 0, n: 0, rrN: 0, rrSum: 0, ssd: 0, ssdN: 0, moveSum: 0, moveN: 0, steps: undefined }
       acc.set(t, m)
     }
     return m
@@ -223,6 +246,10 @@ export function aggregateMinutes(samples: readonly BandSample[], src: 'history' 
     if (g && g0 && prev && s.ts - prev.ts <= MOTION_PAIR_MAX_GAP_S) {
       m.moveSum += Math.hypot(g[0] - g0[0], g[1] - g0[1], g[2] - g0[2])
       m.moveN += 1
+    }
+    if (s.stepCount !== undefined) {
+      const close = prev?.stepCount !== undefined && s.ts - prev.ts <= STEP_PAIR_MAX_GAP_S
+      m.steps = (m.steps ?? 0) + (close ? stepsBetween(prev?.stepCount ?? 0, s.stepCount) : 0)
     }
     prev = s
   }
@@ -253,6 +280,7 @@ export function aggregateMinutes(samples: readonly BandSample[], src: 'history' 
       rrSsdN: m.ssdN,
       rrMean: m.rrN > 0 ? round1(m.rrSum / m.rrN) : 0,
       motion: m.moveN >= MOTION_MIN_VALUES ? round2((m.moveSum / m.moveN) * 1000) : -1,
+      ...(m.steps !== undefined ? { steps: m.steps } : {}),
       src,
     }))
 }
@@ -268,7 +296,8 @@ function usableGravity(s: BandSample): [number, number, number] | undefined {
  * Combine two rows for the same minute (live data and history overlap). The row
  * with more on-wrist seconds wins whole; with equal coverage history wins, and
  * between two rows of the same source the later argument (the newer one) wins.
- * The loser only contributes its movement index when the winner has none.
+ * The loser only contributes its movement index when the winner has none, and its steps: a
+ * row made from part of a minute can only have counted fewer, so the higher count is kept.
  */
 export function mergeMinute(a: HrMinute, b: HrMinute): HrMinute {
   let winner = b
@@ -277,8 +306,10 @@ export function mergeMinute(a: HrMinute, b: HrMinute): HrMinute {
     winner = a
     loser = b
   }
-  if (winner.motion < 0 && loser.motion >= 0) return { ...winner, motion: loser.motion }
-  return { ...winner }
+  const merged: HrMinute = { ...winner }
+  if (winner.motion < 0 && loser.motion >= 0) merged.motion = loser.motion
+  if (loser.steps !== undefined) merged.steps = Math.max(winner.steps ?? 0, loser.steps)
+  return merged
 }
 
 /** True when two minute rows hold the same values. */
@@ -294,6 +325,7 @@ export function sameMinute(a: HrMinute, b: HrMinute): boolean {
     a.rrSsdN === b.rrSsdN &&
     a.rrMean === b.rrMean &&
     a.motion === b.motion &&
+    a.steps === b.steps &&
     a.src === b.src
   )
 }

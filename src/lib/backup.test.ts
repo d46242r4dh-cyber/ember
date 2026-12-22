@@ -178,7 +178,8 @@ describe('round trip', () => {
   })
 
   it('writes heart-rate minutes compactly and restores them exactly', async () => {
-    const rows = [minute(60_000, 61), minute(120_000, 64), { ...minute(180_000, 0, 0), src: 'live' as const, motion: -1 }]
+    // A minute without a step count comes back without one, not with 0 steps.
+    const rows = [{ ...minute(60_000, 61), steps: 42 }, { ...minute(120_000, 64), steps: 0 }, { ...minute(180_000, 0, 0), src: 'live' as const, motion: -1 }]
     await db.hrMinutes.bulkPut(rows)
     const blob = await exportBackup(NOW)
     const json = await parse(blob)

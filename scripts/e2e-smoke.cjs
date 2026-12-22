@@ -141,6 +141,7 @@ async function setup(browser) {
   await page.waitForTimeout(500)
   check('today: shows calories left', /kcal left/i.test(await bodyText(page)))
   await checkFits(page, 'today')
+  check('today: steps wait for a count', /STEPS[\s\S]*of 10,000[\s\S]*No count yet today/i.test(await bodyText(page)))
   await shot(page, 'today-new')
 
   // Weigh-in from the Log menu
@@ -250,6 +251,28 @@ async function sample(browser) {
   const today = await bodyText(page)
   check('sample: Today shows meals and body figures', /Meals/.test(today) && /RECOVERY/i.test(today))
   await shot(page, 'today-sample')
+
+  // Steps: the card on Today, and its sheet with the week, a typed count and the goal.
+  const stepsCard = page.getByRole('button', { name: /^Steps/ })
+  check('steps: Today shows the count against the goal', /[\d,]+\s*of 10,000/.test(await stepsCard.innerText()))
+  await stepsCard.click()
+  const steps = page.getByRole('dialog', { name: 'Steps' })
+  await steps.getByText(/Counted by your band/).waitFor({ timeout: 10000 })
+  check('steps: the sheet shows the week and its average', (await steps.getByRole('button', { name: /^Yesterday/ }).count()) === 1 && /Average before today: [\d,]+ a day/.test(await steps.innerText()))
+  await checkFits(page, 'steps')
+  await shot(page, 'steps')
+  await steps.getByLabel("Type in today's steps").fill('12345')
+  await steps.getByRole('button', { name: 'Save steps' }).click()
+  check('steps: a typed count is shown instead of the band count', await seen(page, /12,345[\s\S]*You typed this in[\s\S]*Your band counted [\d,]+\./))
+  await steps.getByRole('button', { name: 'Increase Daily goal' }).click()
+  check('steps: the goal can be changed', await seen(page, /12,345[\s\S]*of 10,500/))
+  await steps.getByRole('button', { name: /^Yesterday/ }).click()
+  check('steps: a bar opens its day', await seen(page, /Type in steps for Yesterday/i))
+  await steps.getByRole('button', { name: /^Today/ }).click()
+  await steps.getByRole('button', { name: "Use the band's count" }).click()
+  check("steps: the band's count comes back", await seen(page, /Counted by your band, up to/))
+  await steps.getByRole('button', { name: 'Close' }).click()
+  await steps.waitFor({ state: 'detached', timeout: 5000 })
   for (const [route, pattern] of [
     ['/progress', /Weight/],
     ['/train', /This week/i],
@@ -619,6 +642,7 @@ async function band(browser) {
   await page.getByRole('button', { name: 'Copy log' }).first().click()
   check('band: Copy log says the log was copied', await seen(page, /Log copied/, 5000))
   check('band: Copy log copies the log as text', /^Ember band diagnostics/.test(await page.evaluate(() => window.__copiedLog || '')))
+  check('band: the log says what the band counted in steps', /steps: band count for \d{4}-\d\d-\d\d \S+/.test(await page.evaluate(() => window.__copiedLog || '')))
   // The alarm on the Today screen: with the band connected it is set right there.
   await go(page, '/today')
   const todayAlarm = await seen(page, /Band alarm[\s\S]*Wake time[\s\S]*When it goes off, it keeps buzzing until you double-tap the band/, 10000)
