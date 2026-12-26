@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { Info } from 'lucide-react'
+import { useCapture } from '@/app/capture'
 import { formatDuration, formatTime } from '@/lib/dates'
 import { baselineLabel, explain, recoveryStatus, sleepCaveat, sleepStatus, strainStatus, type HealthMetric } from '@/lib/health/explain'
 import { SLEEP_NEED_BASELINE_MIN } from '@/lib/health/sleepscore'
@@ -266,15 +267,24 @@ function NightDetail({ session, naps, minutes, title, onInfo }: { session: Sleep
 }
 
 function NapRows({ naps }: { naps: readonly SleepSession[] }) {
+  const { open } = useCapture()
+  const unsure = naps.find((nap) => nap.method !== 'manual')
   return (
     <div className="stack stack--tight">
       <Rule />
       <Rows>
         {naps.map((nap) => (
-          <Row key={nap.id} label={`Possible nap, ${formatTime(nap.start)} to ${formatTime(nap.end)}`} value={formatDuration(nap.asleepMin)} />
+          <ListRow
+            key={nap.id}
+            title={nap.method === 'manual' ? 'Nap' : 'Possible nap'}
+            subtitle={`${formatTime(nap.start)} to ${formatTime(nap.end)}`}
+            end={formatDuration(nap.asleepMin)}
+            chevron
+            onClick={() => open({ kind: 'nap', editId: nap.id })}
+          />
         ))}
       </Rows>
-      {naps[0] ? <p className="t-small t-faint">{sleepCaveat(naps[0])}</p> : null}
+      {unsure ? <p className="t-small t-faint">{sleepCaveat(unsure)}</p> : null}
     </div>
   )
 }

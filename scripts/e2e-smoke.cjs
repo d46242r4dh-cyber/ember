@@ -273,6 +273,42 @@ async function sample(browser) {
   check("steps: the band's count comes back", await seen(page, /Counted by your band, up to/))
   await steps.getByRole('button', { name: 'Close' }).click()
   await steps.waitFor({ state: 'detached', timeout: 5000 })
+  // Naps: the timer, a nap typed in, and removing it.
+  await page.getByRole('button', { name: 'Start nap', exact: true }).click()
+  check('nap: the timer runs and survives a reload', (await seen(page, /Tap when you wake up/)) && (await page.reload({ waitUntil: 'networkidle' }), await seen(page, /Tap when you wake up/)))
+  await checkFits(page, 'nap: running')
+  await shot(page, 'nap-running')
+  await page.getByRole('button', { name: "I'm awake", exact: true }).click()
+  check('nap: a tap by mistake saves nothing', (await seen(page, /under a minute/)) && (await seen(page, /Log nap/)))
+  await page.getByRole('button', { name: 'Log nap', exact: true }).click()
+  const napSheet = page.getByRole('dialog', { name: 'Log a nap' })
+  // Yesterday, so the check does not depend on the time of day.
+  const yesterday = await page.evaluate(() => { const d = new Date(); d.setDate(d.getDate() - 1); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-') })
+  await napSheet.getByLabel('Day you woke up').fill(yesterday)
+  await napSheet.getByLabel('Lay down').fill('03:00')
+  await napSheet.getByLabel('Woke up', { exact: true }).fill('03:30')
+  await napSheet.getByRole('button', { name: 'Save nap' }).click()
+  check('nap: a nap inside the night is refused', await seen(page, /already have a sleep logged/))
+  await napSheet.getByLabel('Lay down').fill('14:00')
+  await napSheet.getByLabel('Woke up', { exact: true }).fill('14:40')
+  await checkFits(page, 'nap: sheet')
+  await shot(page, 'nap-sheet')
+  await napSheet.getByRole('button', { name: 'Save nap' }).click()
+  check('nap: a typed nap is saved', await seen(page, /Nap saved, /))
+  await napSheet.waitFor({ state: 'detached', timeout: 5000 })
+  await go(page, '/recover')
+  await page.getByRole('button', { name: 'Previous day' }).click()
+  await page.waitForTimeout(500)
+  await shot(page, 'nap-recover')
+  const napRow = page.getByRole('button', { name: /^Nap/ })
+  const listed = await napRow.waitFor({ timeout: 5000 }).then(() => true, () => false)
+  check('nap: Recover lists it', listed, (await bodyText(page)).replace(/\s+/g, ' ').slice(0, 300))
+  if (listed) {
+    await napRow.click()
+    await page.getByRole('button', { name: 'Remove nap' }).click()
+    check('nap: it can be removed', (await seen(page, /Nap removed/)) && (await napRow.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)))
+  }
+
   for (const [route, pattern] of [
     ['/progress', /Weight/],
     ['/train', /This week/i],

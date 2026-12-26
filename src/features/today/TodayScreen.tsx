@@ -12,6 +12,7 @@ import { useNow } from '@/features/train/hooks'
 import { BackupNudge } from './BackupNudge'
 import { CoachNote } from './CoachNote'
 import { kgToGo } from './goal'
+import { NapCard } from './NapCard'
 import { StepsCard } from './StepsCard'
 import { Button, Card, Dial, IconButton, ListRow, MacroRow, Photo, Ring, Rows, Rule, Screen, Section, Skeleton, Stat, Stats, Tile } from '@/ui'
 
@@ -127,6 +128,8 @@ export function TodayScreen(_props: Record<string, never>) {
       <BodyCard health={health} />
 
       <StepsCard today={today} />
+
+      <NapCard today={today} />
 
       <TodayAlarm />
 

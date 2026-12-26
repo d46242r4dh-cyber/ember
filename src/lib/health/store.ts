@@ -79,6 +79,33 @@ function mainOf(sessions: readonly SleepSession[]): SleepSession | undefined {
   return mains.find((s) => s.method === 'manual') ?? mains[0]
 }
 
+/** kv keys of spans the person said were no nap: { start, end }. */
+export const NOT_NAP_PREFIX = 'nap:not:'
+
+const overlapMs = (a: TimeSpan, b: TimeSpan) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start))
+/** Whether `other` covers more than half of `span`. */
+const mostlyIn = (span: TimeSpan, other: TimeSpan) => overlapMs(span, other) * 2 > span.end - span.start
+
+/**
+ * Store a nap with the person's times, in place of the nap `replaces` and of
+ * detected naps it overlaps. `nap` is null when a main sleep or another nap the
+ * person marked is there already. Pass `days` to recomputeHealth.
+ */
+export async function putNap(start: number, end: number, replaces?: string): Promise<{ nap: SleepSession | null; days: ISODate[] }> {
+  return db.transaction('rw', db.hrMinutes, db.sleeps, async () => {
+    const date = toISODate(end)
+    const span = { start: Math.floor(start / MINUTE_MS) * MINUTE_MS, end: Math.ceil(end / MINUTE_MS) * MINUTE_MS }
+    const old = replaces === undefined ? undefined : await db.sleeps.get(replaces)
+    const near = (await db.sleeps.where('date').between(addDays(date, -1), addDays(date, 1), true, true).toArray()).filter((s) => s.id !== old?.id && overlapMs(s, span) > 0)
+    if (near.some((s) => !s.isNap || !isAuto(s))) return { nap: null, days: [] }
+    const found = manualSleep(await loadMinutes(span.start, span.end), date, span.start, span.end, true, `nap-by-hand:${span.start}`)
+    if (!found) return { nap: null, days: [] }
+    await db.sleeps.bulkDelete([...near.map((s) => s.id), ...(old ? [old.id] : [])])
+    await db.sleeps.put(found.session)
+    return { nap: found.session, days: [...new Set([date, ...near.map((s) => s.date), ...(old ? [old.date] : [])])] }
+  })
+}
+
 /**
  * Recompute sleeps and daily summaries for the given local days and the day
  * after each (a night belongs to the day of waking), then let changed
@@ -98,7 +125,10 @@ export async function recomputeHealth(days: readonly ISODate[], now: number = Da
   if (targets.size === 0) return { nights }
   const ordered = [...targets].sort()
 
-  await db.transaction('rw', [db.hrMinutes, db.sleeps, db.dailyHealth, db.profile, db.weights], async () => {
+  await db.transaction('rw', [db.hrMinutes, db.sleeps, db.dailyHealth, db.profile, db.weights, db.kv], async () => {
+    const notNaps = (await db.kv.where('key').startsWith(NOT_NAP_PREFIX).toArray())
+      .map((row) => row.value as Partial<TimeSpan> | null)
+      .filter((span): span is TimeSpan => typeof span?.start === 'number' && typeof span.end === 'number')
     // Phase A: find the sleeps of each target day.
     const summaryDays = new Set<ISODate>(ordered)
     for (const day of ordered) {
@@ -109,11 +139,20 @@ export async function recomputeHealth(days: readonly ISODate[], now: number = Da
 
       const fresh: SleepSession[] = []
       const taken: TimeSpan[] = stored.filter((s) => !isAuto(s)).map((s) => ({ start: s.start, end: s.end }))
+      // Naps the person marked keep their times; the band may have brought more to measure them by.
+      const marked = stored.filter((s) => s.isNap && !isAuto(s))
+      for (const nap of marked) {
+        const again = manualSleep(rows, day, nap.start, nap.end, true, nap.id)
+        if (again) fresh.push(again.session)
+      }
       if (manualMain) {
         const again = manualSleep(rows, day, manualMain.start, manualMain.end, false, manualMain.id)
         if (again) fresh.push(again.session)
       } else {
-        const night = detectNight(rows, day, now)
+        const seen = detectNight(rows, day, now)
+        // A long nap the person marked, today or the evening before, is not the night.
+        const earlier = (await db.sleeps.where('date').equals(addDays(day, -1)).toArray()).filter((s) => s.isNap && !isAuto(s))
+        const night = seen && ![...earlier, ...marked].some((nap) => mostlyIn(seen.session, nap)) ? seen : null
         if (night) taken.push({ start: night.session.start, end: night.session.end })
         // An unfinished night is not stored: its numbers would be scored on half a night.
         if (night?.finished) fresh.push(night.session)
@@ -123,7 +162,7 @@ export async function recomputeHealth(days: readonly ISODate[], now: number = Da
       // Tonight's sleep, however far it has got, is not a nap of today.
       const upcoming = detectNight(rows, addDays(day, 1), now)
       if (upcoming) taken.push({ start: upcoming.session.start, end: upcoming.session.end })
-      for (const nap of detectNaps(rows, day, taken)) fresh.push(nap.session)
+      for (const nap of detectNaps(rows, day, taken)) if (!notNaps.some((span) => mostlyIn(nap.session, span))) fresh.push(nap.session)
 
       const freshIds = new Set(fresh.map((s) => s.id))
       const stale = stored.filter((s) => isAuto(s) && !freshIds.has(s.id)).map((s) => s.id)

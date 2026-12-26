@@ -267,6 +267,10 @@ brought steps, for the days already stored.
   field the same way, but this project knows of no check of it against counted steps, and one
   such check on a WHOOP 4.0's similar count found it 5 to 41% high. Compare a walk with your phone's count, and
   type in the phone's number where the band's is off. Steps do not change the calorie target.
+- **Naps.** Start and end one with a tap on Today, or type the times. The band does not know what
+  you are doing; Ember marks the span and measures how much of it you slept from movement and heart
+  rate once the band has synced. It also asks about still stretches of 20 minutes to 6 hours that
+  look like a nap. A nap lowers the sleep you need the next night and does not change last night's.
 - **Workout energy.** A gym session uses the MET values for resistance training; an ice hockey
   game uses 10.0 MET and a practice 8.0 MET; a round of golf 4.3 MET carrying the bag, 4.5 with a
   push cart and 3.5 in a golf cart (4.5, "golf, general", for a round that doesn't say), from the

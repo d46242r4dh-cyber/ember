@@ -25,6 +25,7 @@ const loaders = {
   FoodScreen: () => import('@/features/food/FoodScreen').then((m) => ({ default: m.FoodScreen })),
   MealFlow: () => import('@/features/food/MealFlow').then((m) => ({ default: m.MealFlow })),
   WaterSheet: () => import('@/features/food/WaterSheet').then((m) => ({ default: m.WaterSheet })),
+  NapSheet: () => import('@/features/today/NapSheet').then((m) => ({ default: m.NapSheet })),
   StepsSheet: () => import('@/features/today/StepsSheet').then((m) => ({ default: m.StepsSheet })),
   TrainScreen: () => import('@/features/train/TrainScreen').then((m) => ({ default: m.TrainScreen })),
   WorkoutScreen: () => import('@/features/train/WorkoutScreen').then((m) => ({ default: m.WorkoutScreen })),
@@ -42,6 +43,7 @@ const TodayScreen = lazy(loaders.TodayScreen)
 const FoodScreen = lazy(loaders.FoodScreen)
 const MealFlow = lazy(loaders.MealFlow)
 const WaterSheet = lazy(loaders.WaterSheet)
+const NapSheet = lazy(loaders.NapSheet)
 const StepsSheet = lazy(loaders.StepsSheet)
 const TrainScreen = lazy(loaders.TrainScreen)
 const WorkoutScreen = lazy(loaders.WorkoutScreen)
@@ -195,6 +197,8 @@ function CaptureHost() {
       return <WaterSheet {...(request.date ? { date: request.date } : {})} onClose={close} />
     case 'steps':
       return <StepsSheet onClose={close} />
+    case 'nap':
+      return <NapSheet {...(request.editId ? { editId: request.editId } : {})} {...(request.start ? { start: request.start } : {})} onClose={close} />
   }
 }
 

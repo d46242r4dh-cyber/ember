@@ -23,6 +23,8 @@ export type CaptureRequest =
   | { kind: 'exercise-photo'; workoutId?: string }
   | { kind: 'water'; date?: ISODate }
   | { kind: 'steps' }
+  /** Log a nap by its times, or change the one with `editId`. `start` fills in the start: a timer left running. */
+  | { kind: 'nap'; editId?: string; start?: number }
 
 interface CaptureApi {
   request: CaptureRequest | null
